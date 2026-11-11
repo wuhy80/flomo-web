@@ -688,6 +688,8 @@ export function FlomoApp({
               todos={snapshot.todos}
               onAdd={session.addTodo?.bind(session)}
               onAddFields={session.addTodoFields?.bind(session)}
+              aiConfig={aiConfig}
+              onOpenSettings={() => setView({ kind: 'settings' })}
               onEdit={session.editTodo?.bind(session)}
               onUpdate={session.updateTodo?.bind(session)}
               onToggle={session.toggleTodo?.bind(session)}

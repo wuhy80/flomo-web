@@ -1382,6 +1382,197 @@ a.fl-button {
 
 .fl-todo-add input::placeholder { color: var(--flomo-text-faint); }
 
+/* The ✨ AI 拆分 toggle, the 详情 toggle's louder sibling: green-tinted to
+   mark it as the smart entry, quiet otherwise. */
+.fl-todo-ai-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--flomo-green-soft);
+  background: var(--flomo-green-soft);
+  color: var(--flomo-green);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin-right: 6px;
+}
+
+.fl-todo-ai-toggle:hover { border-color: var(--flomo-green); }
+
+/* AI 拆分对话框:遮罩 + 居中卡片,上半是纪要输入,下半是可勾选可编辑的
+   任务草稿清单——「创建」之前一切都是草稿。 */
+.fl-todo-ai-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(18, 26, 22, 0.42);
+}
+
+.fl-todo-ai {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--flomo-bg);
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25);
+  padding: 18px 20px;
+}
+
+.fl-todo-ai h3 { font-size: 16px; font-weight: 600; }
+
+.fl-todo-ai-text {
+  width: 100%;
+  min-height: 170px;
+  resize: vertical;
+  border: 1px solid var(--flomo-border-strong);
+  border-radius: var(--flomo-radius-sm);
+  background: var(--flomo-bg);
+  color: var(--flomo-text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  outline: 0;
+}
+
+.fl-todo-ai-text:focus {
+  border-color: var(--flomo-green);
+  box-shadow: 0 0 0 3px var(--flomo-green-soft);
+}
+
+.fl-todo-ai-group { display: flex; flex-direction: column; gap: 6px; }
+.fl-todo-ai-group + .fl-todo-ai-group { margin-top: 4px; }
+
+.fl-todo-ai-review {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fl-todo-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--flomo-border);
+  border-radius: 10px;
+}
+
+.fl-todo-ai-row-sub { margin-left: 28px; border-style: dashed; }
+
+.fl-todo-ai-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--flomo-text);
+}
+
+.fl-todo-ai-row input[type="checkbox"] { flex: none; accent-color: var(--flomo-green); }
+
+.fl-todo-ai-row select,
+.fl-todo-ai-row input[type="date"] {
+  flex: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--flomo-text);
+  border: 1px solid var(--flomo-border-strong);
+  border-radius: 6px;
+  background: var(--flomo-input-bg);
+  padding: 3px 6px;
+  outline: 0;
+}
+
+.fl-todo-ai-notes {
+  margin-left: 40px;
+  font-size: 12px;
+  color: var(--flomo-text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fl-todo-ai-setup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--flomo-text-soft);
+}
+
+.fl-todo-ai-setup-btn {
+  border: 1px solid var(--flomo-border-strong);
+  background: var(--flomo-bg);
+  color: var(--flomo-text);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fl-todo-ai-setup-btn:hover { border-color: var(--flomo-green); color: var(--flomo-green); }
+
+.fl-todo-ai-error {
+  font-size: 12.5px;
+  color: var(--flomo-danger);
+  white-space: pre-wrap;
+}
+
+.fl-todo-ai-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.fl-todo-ai-note {
+  margin-right: auto;
+  font-size: 11.5px;
+  color: var(--flomo-text-faint);
+}
+
+.fl-todo-ai-ghost {
+  border: 1px solid var(--flomo-border-strong);
+  background: var(--flomo-bg);
+  color: var(--flomo-text-soft);
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fl-todo-ai-ghost:hover { color: var(--flomo-text); }
+.fl-todo-ai-ghost:disabled { opacity: 0.5; cursor: default; }
+
+.fl-todo-ai-run {
+  border: 0;
+  background: var(--flomo-green);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 20px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fl-todo-ai-run:hover:not(:disabled) { filter: brightness(1.05); }
+.fl-todo-ai-run:disabled { opacity: 0.5; cursor: default; }
+
 /* The 详情 toggle at the input row's end: quiet until opened, then green. */
 .fl-todo-detail-toggle {
   flex: none;

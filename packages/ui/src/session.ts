@@ -180,8 +180,10 @@ export interface FlomoSession {
    * Add a task with composer chips' fields baked in — one entry, one undo of
    * attention. Optional and separate from {@linkcode addTodo} so a backend can
    * support the plain row without the chips; the view hides what it cannot do.
+   * Returns the stored task, so a batch creator (the AI splitter) can hang
+   * subtasks off the new parent.
    */
-  addTodoFields?(fields: TodoQuickFields, parentId?: string | null): void
+  addTodoFields?(fields: TodoQuickFields, parentId?: string | null): Todo
   /** Rewrite a task's detail fields; null clears one. */
   updateTodo?(id: string, patch: TodoPatch): void
   /** Replace a task's title. */

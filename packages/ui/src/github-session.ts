@@ -19,6 +19,7 @@ import {
   GitHubContentsStore,
   GitHubError,
   describeImportResult,
+  findTodo,
   parseMemosJson,
   tagStats,
   WrongPasswordError,
@@ -351,11 +352,8 @@ export class GitHubVaultSession implements FlomoSession {
   }
 
   /** {@inheritDoc FlomoSession.addTodoFields} */
-  addTodoFields(
-    fields: TodoQuickFields,
-    parentId?: string | null,
-  ): void {
-    this.mutate((vault) => {
+  addTodoFields(fields: TodoQuickFields, parentId?: string | null): Todo {
+    return this.mutate((vault) => {
       const todo = vault.addTodo(fields.content, parentId ?? null)
       // One dirty shard either way — the debounce coalesces the add and the
       // patch into the same write, so the chips cost nothing on the wire.
@@ -364,6 +362,7 @@ export class GitHubVaultSession implements FlomoSession {
       if (fields.priority !== undefined) patch.priority = fields.priority
       if (fields.notes !== undefined) patch.notes = fields.notes
       if (Object.keys(patch).length > 0) vault.updateTodo(todo.id, patch)
+      return findTodo(vault.todos(), todo.id) ?? todo
     })
   }
 

@@ -23,6 +23,9 @@ import { QUADRANTS, findTodo, flattenTodos, groupCompletedByDay, splitTodos, tod
 import { isTypingTarget } from './shortcuts.ts'
 import type { CompletedDayGroup, Todo, TodoPatch, TodoPriority } from '@flomo/core'
 import type { TodoQuickFields } from './session.ts'
+import type { AiConfig } from './ai-insights.ts'
+import { requestTaskSplit } from './ai-tasks.ts'
+import type { SplitPriority } from './ai-tasks.ts'
 
 import { MarkdownBody } from './MarkdownBody.tsx'
 import { groupArchivedByMonth } from './archive.ts'
@@ -35,8 +38,9 @@ export interface TodoHandlers {
   /**
    * Add a task with the composer chips' fields — shown only when present, so a
    * backend that speaks plain {@linkcode onAdd} never sees a chip it cannot honour.
+   * Returns the stored task; the AI splitter hangs subtasks off the returned id.
    */
-  onAddFields?: (fields: TodoQuickFields, parentId?: string | null) => void
+  onAddFields?: (fields: TodoQuickFields, parentId?: string | null) => Todo
   /** Replace a task's title. */
   onEdit?: (id: string, content: string) => void
   /** Rewrite a task's detail fields; null clears one. */
@@ -62,6 +66,10 @@ export interface TodoHandlers {
 export interface TodoViewProps extends TodoHandlers {
   /** The whole forest, in stored order; grouping happens here. */
   todos: readonly Todo[]
+  /** The AI service settings; present when the host speaks the AI protocol. */
+  aiConfig?: AiConfig
+  /** Open the host's settings page, so the AI dialog can route to setup. */
+  onOpenSettings?: () => void
 }
 
 /**
@@ -726,6 +734,269 @@ function TodoRow({
   )
 }
 
+/** One editable row of the split review: the draft plus its selection state. */
+interface AiRow {
+  title: string
+  notes?: string
+  priority?: SplitPriority
+  due?: string
+  subtasks: Array<{ title: string }>
+  subSelected: boolean[]
+  selected: boolean
+}
+
+/**
+ * The AI split dialog: paste a meeting note, let the configured provider
+ * propose tasks, edit them in place, then create the checked ones — main
+ * tasks and their subtasks — in one batch.
+ *
+ * Nothing is created until 「创建」: the review list is the confirmation the
+ * model's output always needs. The dialog needs both an AI config and a
+ * todo-capable backend; the composer hides the entry when either is missing.
+ * @param props - the AI settings, the task creator, and close.
+ * @returns the dialog element.
+ */
+function AiSplitDialog({
+  aiConfig,
+  onAddFields,
+  onOpenSettings,
+  onClose,
+}: {
+  aiConfig?: AiConfig
+  onAddFields?: (fields: TodoQuickFields, parentId?: string | null) => Todo
+  onOpenSettings?: () => void
+  onClose: () => void
+}): React.ReactElement {
+  const [text, setText] = useState('')
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [rows, setRows] = useState<AiRow[] | null>(null)
+  const configured = (aiConfig?.apiKey ?? '').trim() !== ''
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !running) onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [running, onClose])
+
+  const run = async (): Promise<void> => {
+    if (running || aiConfig === undefined || text.trim() === '') return
+    setError(null)
+    setRunning(true)
+    try {
+      const drafts = await requestTaskSplit(aiConfig, text.trim(), dateKeyOf(new Date()))
+      if (drafts.length === 0) {
+        setError('AI 没有拆出可执行的任务，试试换一段行动项更明确的纪要。')
+        setRows(null)
+      } else {
+        setRows(
+          drafts.map((draft) => ({
+            title: draft.title,
+            notes: draft.notes,
+            priority: draft.priority,
+            due: draft.due,
+            subtasks: draft.subtasks,
+            subSelected: draft.subtasks.map(() => true),
+            selected: true,
+          })),
+        )
+      }
+    } catch (caught) {
+      setError(
+        caught instanceof TypeError && /fetch/i.test(caught.message)
+          ? '请求被浏览器跨域拦截：该服务商不允许网页直连。已验证可直连：智谱 GLM、DeepSeek 官方、Moonshot。'
+          : caught instanceof Error
+            ? caught.message
+            : '拆分失败，请重试。',
+      )
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const patchRow = (at: number, patch: Partial<AiRow>): void => {
+    setRows((current) => current?.map((row, at2) => (at2 === at ? { ...row, ...patch } : row)) ?? null)
+  }
+  const patchSub = (at: number, subAt: number, title: string): void => {
+    setRows((current) =>
+      current?.map((row, at2) =>
+        at2 === at
+          ? { ...row, subtasks: row.subtasks.map((sub, si) => (si === subAt ? { title } : sub)) }
+          : row,
+      ) ?? null,
+    )
+  }
+  const toggleSub = (at: number, subAt: number): void => {
+    setRows((current) =>
+      current?.map((row, at2) =>
+        at2 === at
+          ? { ...row, subSelected: row.subSelected.map((on, si) => (si === subAt ? !on : on)) }
+          : row,
+      ) ?? null,
+    )
+  }
+
+  const create = (): void => {
+    if (rows === null || onAddFields === undefined) return
+    let created = 0
+    for (const row of rows) {
+      if (!row.selected) continue
+      const parent = onAddFields({
+        content: row.title.trim(),
+        notes: row.notes,
+        priority: row.priority,
+        due: row.due,
+      })
+      created += 1
+      row.subtasks.forEach((sub, subAt) => {
+        if (!row.subSelected[subAt]) return
+        onAddFields({ content: sub.title.trim() }, parent.id)
+        created += 1
+      })
+    }
+    if (created > 0) onClose()
+  }
+
+  const taskCount = rows?.filter((row) => row.selected).length ?? 0
+  const subCount =
+    rows?.reduce((sum, row) => sum + (row.selected ? row.subSelected.filter(Boolean).length : 0), 0) ?? 0
+
+  return (
+    <div
+      className="fl-todo-ai-mask"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !running) onClose()
+      }}
+    >
+      <div className="fl-todo-ai" role="dialog" aria-label="AI 拆分任务">
+        <h3>✨ AI 拆分任务</h3>
+
+        {rows === null ? (
+          <>
+            <textarea
+              className="fl-todo-ai-text"
+              value={text}
+              placeholder="粘贴会议纪要或工作笔记，AI 提取其中的行动项，拆成任务后由你确认创建…"
+              aria-label="要拆分的纪要文本"
+              onChange={(event) => setText(event.target.value)}
+            />
+            {!configured ? (
+              <div className="fl-todo-ai-setup">
+                还没有配置 AI 服务。先到「设置 → AI 服务」填写 API Key（支持智谱 GLM、DeepSeek、Moonshot 等预设）。
+                {onOpenSettings ? (
+                  <button type="button" className="fl-todo-ai-setup-btn" onClick={onOpenSettings}>
+                    打开设置
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {error !== null ? <div className="fl-todo-ai-error">{error}</div> : null}
+            <div className="fl-todo-ai-foot">
+              <span className="fl-todo-ai-note">纪要文本会明文发送到你配置的 AI 服务{aiConfig ? `（${aiConfig.model}）` : ''}</span>
+              <button type="button" className="fl-todo-ai-ghost" onClick={onClose} disabled={running}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="fl-todo-ai-run"
+                onClick={run}
+                disabled={running || !configured || text.trim() === ''}
+              >
+                {running ? '正在拆分…' : '开始拆分'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="fl-todo-ai-review">
+              {rows.map((row, at) => (
+                <div className="fl-todo-ai-group" key={at}>
+                  <div className="fl-todo-ai-row">
+                    <input
+                      type="checkbox"
+                      checked={row.selected}
+                      aria-label={`创建任务：${row.title}`}
+                      onChange={() => patchRow(at, { selected: !row.selected })}
+                    />
+                    <input
+                      type="text"
+                      value={row.title}
+                      aria-label="任务标题"
+                      onChange={(event) => patchRow(at, { title: event.target.value })}
+                    />
+                    <select
+                      value={row.priority ?? ''}
+                      aria-label="优先级"
+                      onChange={(event) =>
+                        patchRow(at, {
+                          priority: event.target.value === '' ? undefined : (event.target.value as SplitPriority),
+                        })
+                      }
+                    >
+                      <option value="">无优先级</option>
+                      <option value="P1">P1</option>
+                      <option value="P2">P2</option>
+                      <option value="P3">P3</option>
+                    </select>
+                    <input
+                      type="date"
+                      value={row.due ?? ''}
+                      aria-label="期望结束日期"
+                      onChange={(event) =>
+                        patchRow(at, { due: event.target.value === '' ? undefined : event.target.value })
+                      }
+                    />
+                  </div>
+                  {row.notes !== undefined ? (
+                    <div className="fl-todo-ai-notes" title={row.notes}>
+                      {row.notes}
+                    </div>
+                  ) : null}
+                  {row.subtasks.map((sub, subAt) => (
+                    <div className="fl-todo-ai-row fl-todo-ai-row-sub" key={subAt}>
+                      <input
+                        type="checkbox"
+                        checked={row.subSelected[subAt]}
+                        aria-label={`创建子任务：${sub.title}`}
+                        onChange={() => toggleSub(at, subAt)}
+                      />
+                      <input
+                        type="text"
+                        value={sub.title}
+                        aria-label="子任务标题"
+                        onChange={(event) => patchSub(at, subAt, event.target.value)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+            {error !== null ? <div className="fl-todo-ai-error">{error}</div> : null}
+            <div className="fl-todo-ai-foot">
+              <span className="fl-todo-ai-note">
+                将创建 {taskCount} 个任务{subCount > 0 ? `（含 ${subCount} 条子任务）` : ''}
+              </span>
+              <button type="button" className="fl-todo-ai-ghost" onClick={() => setRows(null)}>
+                返回重拆
+              </button>
+              <button
+                type="button"
+                className="fl-todo-ai-run"
+                onClick={create}
+                disabled={onAddFields === undefined || taskCount === 0}
+              >
+                创建选中的任务
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
  * The Things-style head: a big 「今天 ★」 title, a quiet greeting line, and a
  * round add button that drops the caret into the composer. Pure display —
@@ -788,6 +1059,8 @@ export function TodoView({
   onMoveUnder,
   onMoveBeside,
   onClearCompleted,
+  aiConfig,
+  onOpenSettings,
 }: TodoViewProps): React.ReactElement {
   const [draft, setDraft] = useState('')
   const [quick, setQuick] = useState<{ due?: string; priority?: TodoPriority | null; notes?: string }>({})
@@ -809,6 +1082,8 @@ export function TodoView({
    * keeps the input open so several subtasks land in one sitting. */
   const [subQuickId, setSubQuickId] = useState<string | null>(null)
   const [subDraft, setSubDraft] = useState('')
+  /** The AI split dialog: pasted notes in, confirmed drafts out. */
+  const [aiOpen, setAiOpen] = useState(false)
   const draftInput = useRef<HTMLInputElement>(null)
 
   const handlers: TodoHandlers = { onAdd, onAddFields, onEdit, onUpdate, onToggle, onRemove, onIndent, onOutdent, onMove, onMoveUnder, onMoveBeside, onClearCompleted }
@@ -1314,6 +1589,16 @@ export function TodoView({
                 if (event.key === 'Enter') submitDraft()
               }}
             />
+            {aiConfig !== undefined && onAddFields !== undefined ? (
+              <button
+                type="button"
+                className="fl-todo-ai-toggle"
+                title="把会议纪要粘贴给 AI,自动拆成任务"
+                onClick={() => setAiOpen(true)}
+              >
+                ✨ AI 拆分
+              </button>
+            ) : null}
             {onAddFields ? (
               <button
                 type="button"
@@ -1600,6 +1885,15 @@ export function TodoView({
           })}
         </div>
       )}
+
+      {aiOpen ? (
+        <AiSplitDialog
+          aiConfig={aiConfig}
+          onAddFields={onAddFields}
+          onOpenSettings={onOpenSettings}
+          onClose={() => setAiOpen(false)}
+        />
+      ) : null}
     </div>
   )
 }
