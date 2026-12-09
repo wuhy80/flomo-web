@@ -25,6 +25,14 @@ export interface StorageConfig {
   bucket: string
   accessKeyId: string
   secretAccessKey: string
+  /**
+   * Signing region.
+   *
+   * `auto` is what R2 wants; providers that really do have regions (B2's
+   * `us-west-004`, for instance) put theirs in the credential scope, and a
+   * mismatch there fails with SignatureDoesNotMatch rather than a useful error.
+   */
+  region?: string
   /** Key prefix inside the bucket; lets one bucket host several notebooks. */
   prefix?: string
 }

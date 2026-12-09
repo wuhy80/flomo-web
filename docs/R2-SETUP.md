@@ -1,21 +1,72 @@
-# 把图片存到 Cloudflare R2
+# 把图片存到对象存储
 
 站点本身不需要后端：图片在浏览器里加密后，用一个**只对这一个桶有效**的令牌直传
-R2，仓库里只留 `r2/日期/文件名` 的引用。免费额度 10 GB、出网免费，个人笔记够用很多年。
+对象存储，仓库里只留 `r2/日期/文件名` 的引用。
 
-下面两种做法选一个。**方案 A 一条命令**，方案 B 全手动（大约 6 次点击）。
+两种存储都行，按"有没有国际银行卡"选：
+
+| 方案 | 需要银行卡 | 免费额度 | 国内速度 |
+|---|---|---|---|
+| **Cloudflare R2** | ✅ 必须绑卡才能开通 | 10 GB/月，出网免费 | 一般 |
+| **Backblaze B2** | ❌ 不需要 | 10 GB，出网 3 倍存储内免费 | 较慢（美/欧） |
+
+先用 B2 也能跑通全部流程；之后要换 R2，改设置即可（旧对象记得一起迁）。
 
 ---
 
-## 前置：开通 R2
+## 方案一：Backblaze B2（不需要银行卡）
 
-1. 注册/登录 <https://dash.cloudflare.com>；
-2. 左侧 **R2 Object Storage** → 首次会要求绑定支付方式（免费额度内不扣费，但必须有卡）；
-3. 开通后停在 R2 Overview 页。
+### 1. 注册并建桶
+
+1. 打开 <https://www.backblaze.com/cloud-storage> → **Sign up for free**（只需邮箱，不绑卡）；
+2. 左侧 **Buckets** → **Create a Bucket**：
+   - Bucket Unique Name：例如 `wuhy80-flomo`
+   - **Files in bucket are private**（保持私有，图片本身是密文）
+   - 记下创建后显示的区域，例如 `us-west-004`。
+
+### 2. 放行浏览器跨域
+
+桶左侧 → **Bucket Settings** → **CORS Rules** → **Add CORS Rule**：
+
+- `Allowed Origins`：`https://wuhy80.github.io`
+- `Allowed Operations`：`s3_get, s3_head, s3_put`
+- `Allowed Headers`：`*`
+- `Expose Headers`：`ETag`
+- `Max Age`：`3600`
+
+### 3. 建应用密钥
+
+左侧 **Application Keys** → **Add a New Application Key**：
+
+- Name：`flomo-web`
+- Allow access to：只选上面那个桶
+- 权限：**Read and Write**
+- 创建后**立刻复制 `keyID` 和 `applicationKey`**（后者只显示一次）。
+
+### 4. 填进站点
+
+打开 <https://wuhy80.github.io/flomo-web/> → 解锁 → **设置 → 图片存储 → 启用对象存储**：
+
+| 字段 | 值 |
+|---|---|
+| 端点 | `https://s3.us-west-004.backblazeb2.com`（把区域换成你的） |
+| 桶名 | `wuhy80-flomo` |
+| Access Key ID | 第 3 步的 `keyID` |
+| Secret Access Key | 第 3 步的 `applicationKey` |
+| 区域 | `us-west-004`（**别填 auto**，签名会失败） |
+| 键前缀 | 留空，或 `flomo/` |
+
+保存后粘一张新图验证，再点「历史图片迁移」。
 
 ---
 
-## 方案 A：一条命令（推荐）
+## 方案二：Cloudflare R2（需要银行卡）
+
+> 开通 R2 时必须在 Cloudflare 绑定支付方式；免费额度内不扣费，但没有卡就过不去。
+
+---
+
+### A. 一条命令（推荐）
 
 ### A1. 建一个"能管 R2"的临时 API 令牌
 
@@ -52,7 +103,7 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node scripts/setup-r2.mjs
 
 ---
 
-## 方案 B：全手动
+### B. 全手动
 
 | 步骤 | 链接 |
 |---|---|

@@ -42,6 +42,7 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
   const [bucket, setBucket] = useState(initial?.bucket ?? '')
   const [accessKeyId, setAccessKeyId] = useState(initial?.accessKeyId ?? '')
   const [secretAccessKey, setSecretAccessKey] = useState(initial?.secretAccessKey ?? '')
+  const [region, setRegion] = useState(initial?.region ?? '')
   const [prefix, setPrefix] = useState(initial?.prefix ?? '')
   const [error, setError] = useState<string | null>(null)
 
@@ -62,6 +63,7 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
       bucket: bucket.trim(),
       accessKeyId: accessKeyId.trim(),
       secretAccessKey: secretAccessKey.trim(),
+      ...(region.trim() === '' ? {} : { region: region.trim() }),
       ...(prefix.trim() === '' ? {} : { prefix: prefix.trim().replace(/\/?$/, '/') }),
     })
     setOpen(false)
@@ -78,7 +80,13 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
           : '未启用：图片加密后存在仓库里（会随时间让仓库变大）。'}
       </p>
       <p className="fl-recovery-hint">
-        还没有桶？
+        没有国际银行卡的话，可以用 <strong>Backblaze B2</strong>（免费 10 GB，注册不绑卡）：
+        建桶后在 Application Keys 里生成 keyID/applicationKey，端点填
+        <code>https://s3.&lt;区域&gt;.backblazeb2.com</code>，区域填 <code>us-west-004</code> 这类，
+        <strong>不要填 auto</strong>。完整步骤见仓库里的 <code>docs/R2-SETUP.md</code>。
+      </p>
+      <p className="fl-recovery-hint">
+        用 Cloudflare R2 时：
         <a
           className="fl-md-a"
           href="https://dash.cloudflare.com/?to=/:account/r2/overview"
@@ -98,7 +106,6 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
           API Tokens ↗
         </a>
         里建，权限选 Object Read &amp; Write 并限定到这一个桶。
-        仓库根目录的 <code>docs/R2-SETUP.md</code> 有一键脚本和排错表。
       </p>
 
       {open ? (
@@ -139,6 +146,16 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
               value={secretAccessKey}
               spellCheck={false}
               onChange={(event) => setSecretAccessKey(event.target.value)}
+            />
+          </label>
+          <label className="fl-field">
+            <span className="fl-field-label">区域（R2 填 auto；Backblaze B2 填 us-west-004 这类）</span>
+            <input
+              className="fl-input"
+              value={region}
+              spellCheck={false}
+              placeholder="auto"
+              onChange={(event) => setRegion(event.target.value)}
             />
           </label>
           <label className="fl-field">
@@ -187,6 +204,7 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
               setBucket('')
               setAccessKeyId('')
               setSecretAccessKey('')
+              setRegion('')
               setPrefix('')
               onSave(null)
             }}
