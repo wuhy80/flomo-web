@@ -727,6 +727,57 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
   margin: 0.4em 0;
 }
 
+/* Clicking a picture opens it full screen; the cursor is the only affordance it
+   needs, and it must not imply the image itself is editable. */
+.fl-zoomable { cursor: zoom-in; }
+
+.fl-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: rgba(18, 18, 20, 0.86);
+  cursor: zoom-out;
+}
+
+.fl-lightbox img {
+  max-width: min(92vw, 100%);
+  max-height: 88vh;
+  margin: auto;
+  border-radius: 6px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  cursor: zoom-in;
+}
+
+/* Second click: natural pixels, scrollable when the picture is larger than the
+   viewport. The auto margins keep it reachable on both axes. */
+.fl-lightbox[data-natural='true'] {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.fl-lightbox[data-natural='true'] img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.fl-lightbox-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  letter-spacing: 0.2px;
+  pointer-events: none;
+  user-select: none;
+}
+
 .fl-md-table {
   display: block;
   max-width: 100%;

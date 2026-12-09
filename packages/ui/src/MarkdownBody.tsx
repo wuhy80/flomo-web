@@ -16,6 +16,8 @@ import type { KeyboardEvent, MouseEvent } from 'react'
 import { parseBlocks, tokenizeInline } from '@flomo/core'
 import type { Block, InlineToken, ListItem } from '@flomo/core'
 
+import { ImageLightbox, ImageZoomContext, useImageZoom } from './ImageLightbox.tsx'
+
 export interface MarkdownBodyProps {
   /** The raw markdown-ish body. */
   content: string
@@ -50,6 +52,9 @@ export function MarkdownBody({
   onTaskToggle,
   readImage,
 }: MarkdownBodyProps): React.ReactElement {
+  const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null)
+  const openZoom = useCallback((src: string, alt: string) => setZoomed({ src, alt }), [])
+
   const nodes = parseBlocks(content).map((block: Block, index) => {
     const inline = (text: string): React.ReactNode[] =>
       renderTokens(tokenizeInline(text), onTagClick, onLinkClick, onMemoOpen, readImage)
@@ -128,7 +133,14 @@ export function MarkdownBody({
         )
     }
   })
-  return <>{nodes}</>
+  return (
+    <ImageZoomContext.Provider value={openZoom}>
+      {nodes}
+      {zoomed === null ? null : (
+        <ImageLightbox src={zoomed.src} alt={zoomed.alt} onClose={() => setZoomed(null)} />
+      )}
+    </ImageZoomContext.Provider>
+  )
 }
 
 /**
@@ -255,7 +267,7 @@ function renderTokens(
       case 'image': {
         const href = safeUrl(token.url)
         if (href !== null) {
-          return <img key={key} className="fl-md-img" src={href} alt={token.value} loading="lazy" />
+          return <WebImage key={key} href={href} alt={token.value} />
         }
         // Not a web URL: a media ref from the vault, decryptable only through
         // the session. Without a loader or a target there is nothing to show.
@@ -343,7 +355,48 @@ function MediaImage({
 
   if (failed) return <span className="fl-md-img fl-media-failed">图片加载失败</span>
   if (src === null) return <span className="fl-md-img fl-media-loading" aria-label={alt} />
-  return <img className="fl-md-img" src={src} alt={alt} loading="lazy" />
+  return <ZoomableImage src={src} alt={alt} />
+}
+
+/**
+ * An `http(s)` image: the plain case, with the same click-to-zoom affordance as
+ * a vault attachment so the two never feel like different kinds of picture.
+ * @param props - the URL and its alt text.
+ * @returns the image element.
+ */
+function WebImage({ href, alt }: { href: string; alt: string }): React.ReactElement {
+  return <ZoomableImage src={href} alt={alt} />
+}
+
+/**
+ * One image in the body, clickable for a full-screen look.
+ *
+ * Zoom is delivered through context, which is null where the body is rendered
+ * without a lightbox (the AI-insight view), so the picture simply stays inert
+ * there rather than opening something that cannot close.
+ * @param props - the resolved source and its alt text.
+ * @returns the image element.
+ */
+function ZoomableImage({ src, alt }: { src: string; alt: string }): React.ReactElement {
+  const zoom = useImageZoom()
+  return (
+    <img
+      className={zoom === null ? 'fl-md-img' : 'fl-md-img fl-zoomable'}
+      src={src}
+      alt={alt}
+      loading="lazy"
+      {...(zoom === null
+        ? {}
+        : {
+            onClick: (event: React.MouseEvent) => {
+              // A triple click on the body opens the editor; an image click is
+              // not that gesture, and must not count toward it.
+              event.stopPropagation()
+              zoom(src, alt)
+            },
+          })}
+    />
+  )
 }
 
 /**
