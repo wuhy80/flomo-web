@@ -1201,6 +1201,23 @@ describe('markdown inline', () => {
     assert.equal(markupOf({ type: 'mdlink', value: '官方', url: 'https://flomo.app' }), '[官方](https://flomo.app)')
   })
 
+  it('tokenises a vault media ref as an image, not as prose', () => {
+    // What the composer writes after an upload: no scheme, just day/name.
+    assert.deepEqual(tokenizeInline('![图片](2026-12-09/j6zzN9Wb.jpg)'), [
+      { type: 'image', value: '图片', url: '2026-12-09/j6zzN9Wb.jpg' },
+    ])
+    assert.equal(
+      markupOf({ type: 'image', value: '图片', url: '2026-12-09/j6zzN9Wb.jpg' }),
+      '![图片](2026-12-09/j6zzN9Wb.jpg)',
+    )
+  })
+
+  it('leaves a bracketed aside that is not an image as prose', () => {
+    assert.deepEqual(tokenizeInline('![见下文](表格里)'), [
+      { type: 'text', value: '![见下文](表格里)' },
+    ])
+  })
+
   it('autolinks a bare URL and leaves trailing punctuation in the text', () => {
     assert.deepEqual(tokenizeInline('来源 https://dedao.cn/书。下一句'), [
       { type: 'text', value: '来源 ' },

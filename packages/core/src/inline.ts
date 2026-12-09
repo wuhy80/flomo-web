@@ -37,7 +37,10 @@ function inlinePattern(): RegExp {
       '\\[\\[([^[\\]\\n]+)\\]\\]',
       '@\\[([^\\]@\\s]+)\\]',
       '<u>([^<\\n]+)</u>',
-      '!\\[([^\\]\\n]*)\\]\\((https?://[^)\\s]+)\\)',
+      // An image target is either a web URL or a vault media ref — the
+      // `YYYY-MM-DD/name.jpg` shape the composer writes after an upload. The
+      // extension is part of the pattern so `![a](见下文)` stays prose.
+      '!\\[([^\\]\\n]*)\\]\\((https?://[^)\\s]+|[\\w./-]+\\.(?:jpe?g|png|gif|webp|avif|bmp))\\)',
       '\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)',
       '\\*\\*([^*\\n]+)\\*\\*',
       '~~([^~\\n]+)~~',
