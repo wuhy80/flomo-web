@@ -20,6 +20,7 @@ import {
   GitHubError,
   describeImportResult,
   findTodo,
+  isExternalMediaRef,
   parseMemosJson,
   tagStats,
   WrongPasswordError,
@@ -315,6 +316,45 @@ export class GitHubVaultSession implements FlomoSession {
       this.vault = null
       this.update({ status: 'locked', error: `重新初始化失败：${describeError(error)}` })
     }
+  }
+
+  /** {@inheritDoc FlomoSession.migrateMedia} */
+  async migrateMedia(
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<{ migrated: number; failed: number }> {
+    const vault = this.vault
+    if (vault === null) throw new Error('请先解锁保险库。')
+    if (this.media === null) throw new Error('还没有配置对象存储。')
+
+    const refs = vault.imageRefs().filter((ref) => !isExternalMediaRef(ref))
+    const replacements = new Map<string, string>()
+    const moved: Array<{ ref: string; sha: string }> = []
+    let failed = 0
+
+    for (const ref of refs) {
+      try {
+        const { bytes, sha } = await vault.readSealedMedia(ref)
+        const slash = ref.lastIndexOf('/')
+        const day = ref.slice(0, slash)
+        const name = ref.slice(slash + 1)
+        replacements.set(ref, await this.media.put(day, name, bytes))
+        moved.push({ ref, sha })
+      } catch {
+        // One unreadable picture must not abort the other three hundred.
+        failed += 1
+      }
+      onProgress?.(replacements.size + failed, refs.length)
+    }
+
+    if (replacements.size > 0) {
+      vault.rewriteMediaRefs(replacements)
+      await vault.flush()
+      // Only after the refs are persisted: deleting first would leave the body
+      // pointing at a file that no longer exists if the flush failed.
+      for (const item of moved) await vault.dropRepositoryMedia(item.ref, item.sha)
+    }
+
+    return { migrated: replacements.size, failed }
   }
 
   /** {@inheritDoc FlomoSession.dismissRecovery} */

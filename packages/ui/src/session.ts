@@ -122,6 +122,21 @@ export interface FlomoSession {
    * the offline ciphertext cache. No repository change, no data loss.
    */
   resetLocal?(): void
+  /**
+   * Move every image still in the repository into object storage.
+   *
+   * Uploads the sealed ciphertext as-is, rewrites the refs that point at it, and
+   * only then removes the repository copies — in that order, so an interrupted
+   * run leaves the notebook readable rather than half-migrated.
+   *
+   * Absent on backends that have no bucket to move pictures to.
+   * @param onProgress - called after each image with the running count.
+   * @returns how many moved and how many could not be read.
+   */
+  migrateMedia?(onProgress?: (done: number, total: number) => void): Promise<{
+    migrated: number
+    failed: number
+  }>
   /** Clear the just-created recovery code after the user has stored it. */
   dismissRecovery(): void
   /** Re-probe the remote, e.g. after fixing credentials. */

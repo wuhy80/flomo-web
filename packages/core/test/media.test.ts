@@ -89,3 +89,61 @@ describe('images with a bucket', () => {
     await assert.rejects(() => vault.readImage('r2/2026-12-09/abc.jpg'), /对象存储/)
   })
 })
+
+describe('migrating repository media', () => {
+  /** Build a vault with one inline ref and one legacy attachments entry. */
+  async function seeded(): Promise<{
+    store: MemoryStore
+    vault: FlomoVault
+    inline: string
+    legacy: string
+  }> {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const inline = await vault.addImage(new Uint8Array([1]), 'image/png', '2026-12-01')
+    const legacy = await vault.addImage(new Uint8Array([2]), 'image/png', '2026-12-02')
+    vault.add(`看图 ![图片](${inline}) #日记`, [legacy])
+    await vault.flush()
+    return { store, vault, inline, legacy }
+  }
+
+  it('finds refs in the body and in the older attachments list, once each', async () => {
+    const { vault, inline, legacy } = await seeded()
+    const refs = vault.imageRefs()
+    assert.deepEqual(new Set(refs), new Set([inline, legacy]))
+    assert.equal(refs.length, 2)
+  })
+
+  it('reads the sealed bytes without decrypting them', async () => {
+    const { vault, inline } = await seeded()
+    const { bytes, sha } = await vault.readSealedMedia(inline)
+    assert.ok(bytes.length > 0)
+    assert.match(sha, /^sha-/)
+  })
+
+  it('rewrites both kinds of ref and drops the old blobs', async () => {
+    const { store, vault, inline, legacy } = await seeded()
+    const inlineSha = (await vault.readSealedMedia(inline)).sha
+    const legacySha = (await vault.readSealedMedia(legacy)).sha
+
+    const replacements = new Map([
+      [inline, `r2/${inline}`],
+      [legacy, `r2/${legacy}`],
+    ])
+    const changed = vault.rewriteMediaRefs(replacements)
+    assert.equal(changed, 1, 'one memo carried both refs')
+
+    const memo = vault.all()[0]
+    assert.match(memo?.content ?? '', /r2\/2026-12-01\//)
+    assert.deepEqual(memo?.images, [`r2/${legacy}`])
+
+    await vault.flush()
+    // Deletion is a separate, explicit step — exactly what the migration does
+    // after the rewritten refs are safely persisted.
+    assert.equal(await vault.dropRepositoryMedia(inline, inlineSha), true)
+    assert.equal(await vault.dropRepositoryMedia(legacy, legacySha), true)
+    assert.equal(store.raw(`media/${inline}`), undefined, 'the body ref blob is gone')
+    assert.equal(store.raw(`media/${legacy}`), undefined, 'the attachment blob is gone')
+  })
+})
+

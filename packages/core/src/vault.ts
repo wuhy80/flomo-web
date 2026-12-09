@@ -582,6 +582,107 @@ export class FlomoVault {
   }
 
   /**
+   * Every media ref the notebook mentions, repository and bucket alike.
+   *
+   * Covers both places a ref can live: inline `![图片](ref)` in the body, and the
+   * older `images[]` list the attachment tiles read. Migration needs the union,
+   * or a pre-inline image would be left behind in the repository.
+   * @returns the unique refs, in first-seen order.
+   */
+  imageRefs(): string[] {
+    const seen = new Set<string>()
+    for (const memo of this.memos.values()) {
+      for (const ref of memo.images ?? []) seen.add(ref)
+      for (const match of memo.content.matchAll(/!\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
+        const ref = match[1]
+        if (ref !== undefined) seen.add(ref)
+      }
+    }
+    return [...seen]
+  }
+
+  /**
+   * Read one sealed image out of the repository, without decrypting it.
+   *
+   * Migration moves ciphertext verbatim: the bytes are already sealed under the
+   * vault key, so decrypting and re-sealing would only risk a rewrite.
+   * @param ref - a repository media ref (`YYYY-MM-DD/name.ext`).
+   * @returns the sealed payload and its blob sha.
+   * @throws {VaultHeaderError} when the ref is not a repository ref or is absent.
+   */
+  async readSealedMedia(ref: string): Promise<{ bytes: Uint8Array; sha: string }> {
+    if (isExternalMediaRef(ref)) {
+      throw new VaultHeaderError('这张图片已经不在仓库里了。')
+    }
+    if (this.store.readBlob === undefined) throw new Error('当前存储不支持图片。')
+    if (!/^[\d-]+\/[\w.-]+$/.test(ref) || ref.includes('..')) {
+      throw new VaultHeaderError(`图片引用不合法：${ref}`)
+    }
+    const file = await this.store.readBlob(`${MEDIA_DIR}/${ref}`)
+    if (file === null) throw new VaultHeaderError(`图片不存在：${ref}`)
+    return { bytes: file.bytes, sha: file.sha }
+  }
+
+  /**
+   * Point every mention of a ref at its replacement.
+   *
+   * Used by migration after the object has been uploaded: the body keeps
+   * rendering through the same `![图片](ref)` shape, only the ref now starts with
+   * `r2/`. `updatedAt` deliberately does not move — moving a picture is not an
+   * edit the reader made, and bumping it would reshuffle the review views.
+   * @param replacements - old ref to new ref.
+   * @returns how many memos changed.
+   */
+  rewriteMediaRefs(replacements: ReadonlyMap<string, string>): number {
+    if (replacements.size === 0) return 0
+    let changed = 0
+    for (const [id, memo] of this.memos) {
+      let content = memo.content
+      for (const [from, to] of replacements) {
+        if (content.includes(from)) content = content.split(from).join(to)
+      }
+      const images = memo.images?.map((ref) => replacements.get(ref) ?? ref)
+      const imagesChanged =
+        images !== undefined &&
+        memo.images !== undefined &&
+        images.some((ref, index) => ref !== memo.images?.[index])
+      if (content === memo.content && !imagesChanged) continue
+      const updated: Memo = {
+        ...memo,
+        content,
+        tags: parseTags(content),
+        ...(images === undefined ? {} : { images }),
+      }
+      this.memos.set(id, updated)
+      this.dirty.add(monthOf(memo.createdAt))
+      changed += 1
+    }
+    return changed
+  }
+
+  /**
+   * Remove one sealed image from the repository, after it has been copied out.
+   *
+   * Best effort by contract: a blob that cannot be deleted leaves the repository
+   * slightly larger, which is not worth failing a completed migration over.
+   * @param ref - the repository ref that was migrated.
+   * @param sha - the blob sha the delete must match.
+   * @returns true when the object is gone.
+   */
+  async dropRepositoryMedia(ref: string, sha: string): Promise<boolean> {
+    if (this.store.deleteText === undefined) return false
+    try {
+      await this.store.deleteText(`${MEDIA_DIR}/${ref}`, {
+        sha,
+        message: `flomo: move ${ref} to object storage`,
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * Replace a memo's body, re-parsing its tags.
    * @param id - the memo to edit.
    * @param content - the new body.

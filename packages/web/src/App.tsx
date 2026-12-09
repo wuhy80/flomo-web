@@ -22,6 +22,7 @@ import {
 } from './oauth.ts'
 import { SetupForm } from './SetupForm.tsx'
 import { StorageForm } from './StorageForm.tsx'
+import { MediaMigration } from './MediaMigration.tsx'
 
 /**
  * Renew an OAuth token this far before it lapses, so a save does not race the
@@ -327,6 +328,9 @@ export function App(): React.ReactElement {
                 setConfig(next)
               }}
             />
+            {config.storage === undefined ? null : (
+              <MediaMigration session={session} enabled />
+            )}
           </div>
         )
       }}
