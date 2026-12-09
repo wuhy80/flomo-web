@@ -227,22 +227,65 @@ export function createR2MediaStore(
     }
   }
 
+  /**
+   * Turn a failed response into an error that names the cause.
+   *
+   * S3-compatible services answer failures with an XML `<Code>` — a bare HTTP
+   * status is nearly useless when the two likely causes (a wrong region and a
+   * missing CORS rule) both surface as 403.
+   * @param response - the failed response.
+   * @param action - what was being attempted.
+   * @returns the error to throw.
+   */
+  const describeFailure = async (response: Response, action: string): Promise<Error> => {
+    let code = ''
+    try {
+      const text = await response.text()
+      code = /<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? ''
+    } catch {
+      /* body already consumed or not XML; the status still says something */
+    }
+    const hint =
+      response.status === 403
+        ? code === 'SignatureDoesNotMatch'
+          ? '（密钥或区域不匹配：区域要填桶端点里的那段，不能填 auto）'
+          : '（多半是桶的 CORS 没放行本站来源，或令牌没有这个桶的写权限）'
+        : ''
+    return new Error(
+      `${action}失败（HTTP ${response.status}${code === '' ? '' : ` ${code}`}）${hint}：` +
+        `${config.endpoint} / ${config.bucket}`,
+    )
+  }
+
   return {
     async put(day: string, name: string, bytes: Uint8Array): Promise<string> {
       const key = `${prefix}${day}/${name}`
       const { url, headers } = await target('PUT', key, bytes, 'application/octet-stream')
-      const response = await fetchImpl(url, { method: 'PUT', headers, body: bytes as unknown as BodyInit })
-      if (!response.ok) {
-        throw new Error(`图片上传失败（HTTP ${response.status}），请检查 CORS 与令牌权限。`)
+      let response: Response
+      try {
+        response = await fetchImpl(url, { method: 'PUT', headers, body: bytes as unknown as BodyInit })
+      } catch {
+        // A rejected fetch here is almost always CORS, because a signed request
+        // that left the browser would have produced a status instead.
+        throw new Error(
+          `连不上对象存储（浏览器拒绝了跨域请求）：请确认 ${config.endpoint} 的桶 ` +
+            `${config.bucket} 已放行本站来源的 PUT/GET，且端点地址拼写正确。`,
+        )
       }
+      if (!response.ok) throw await describeFailure(response, '图片上传')
       return `${EXTERNAL_MEDIA_PREFIX}${day}/${name}`
     },
 
     async get(ref: string): Promise<Uint8Array> {
       const relative = ref.slice(EXTERNAL_MEDIA_PREFIX.length)
       const { url, headers } = await target('GET', `${prefix}${relative}`, null)
-      const response = await fetchImpl(url, { method: 'GET', headers })
-      if (!response.ok) throw new Error(`图片读取失败（HTTP ${response.status}）。`)
+      let response: Response
+      try {
+        response = await fetchImpl(url, { method: 'GET', headers })
+      } catch {
+        throw new Error('连不上对象存储（跨域被拒或网络不通），图片暂时读不出来。')
+      }
+      if (!response.ok) throw await describeFailure(response, '图片读取')
       return new Uint8Array(await response.arrayBuffer())
     },
   }

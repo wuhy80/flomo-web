@@ -336,7 +336,15 @@ export function Composer({
           else if (image.kind === 'remote-url') links.push(image.url)
         }
         if (files.length > 0) await attachFiles(files)
-        if (links.length > 0) insertLinks(links)
+        if (links.length > 0) {
+          insertLinks(links)
+          // The picture could not be fetched, so it went in as a link. Say so:
+          // otherwise a site that blocks hotlinking looks like a broken paste.
+          setImageError(
+            '这张图来自别的网站，浏览器不允许直接抓取（CORS），已按远程链接插入；' +
+              '如果显示不出来，请截图或先「图片另存为」再上传。',
+          )
+        }
       })()
     },
     [attachFiles, insertLinks],

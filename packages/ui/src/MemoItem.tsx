@@ -252,7 +252,12 @@ export function MemoItem({
           else if (image.kind === 'remote-url') links.push(image.url)
         }
         if (files.length > 0) await attachFiles(files)
-        if (links.length > 0) insertAtCaret(links.map((url) => `![图片](${url})`).join('\n'))
+        if (links.length > 0) {
+          insertAtCaret(links.map((url) => `![图片](${url})`).join('\n'))
+          setImageError(
+            '这张图来自别的网站，浏览器不允许直接抓取（CORS），已按远程链接插入。',
+          )
+        }
       })()
     },
     [onAddImage, attachFiles, insertAtCaret],
