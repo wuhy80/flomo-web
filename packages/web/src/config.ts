@@ -12,6 +12,24 @@
 import type { OAuthSession } from './oauth.ts'
 
 /**
+ * Optional object storage for images.
+ *
+ * The same trade as the PAT beside it: a bucket-scoped token in this browser's
+ * storage. It buys a repository that stays small — Git never forgets a blob, so
+ * screenshots kept in Git would sit in history forever.
+ */
+export interface StorageConfig {
+  /** Account endpoint, e.g. `https://<account>.r2.cloudflarestorage.com`. */
+  endpoint: string
+  /** Bucket scoped to the token. */
+  bucket: string
+  accessKeyId: string
+  secretAccessKey: string
+  /** Key prefix inside the bucket; lets one bucket host several notebooks. */
+  prefix?: string
+}
+
+/**
  * The data repository a GitHub sign-in connects to.
  *
  * The owner is never asked for: it is whichever account GitHub says signed in,
@@ -54,9 +72,23 @@ export interface WebConfig {
   refreshToken?: string
   /** Epoch milliseconds when the OAuth token lapses; absent means it does not. */
   expiresAt?: number
+  /** Where new images go; absent keeps them in the repository. */
+  storage?: StorageConfig
 }
 
 const STORAGE_KEY = 'flomo-sim:config:v1'
+
+/**
+ * Whether a parsed value is a complete storage configuration.
+ * @param value - the value from `localStorage`.
+ * @returns true when every required field is a non-empty string.
+ */
+function isStorageConfig(value: unknown): value is StorageConfig {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  const filled = (key: string): boolean => typeof v[key] === 'string' && (v[key] as string).length > 0
+  return filled('endpoint') && filled('bucket') && filled('accessKeyId') && filled('secretAccessKey')
+}
 
 /**
  * Pick the storage area for a config.
@@ -164,6 +196,9 @@ export function loadConfig(): WebConfig | null {
           ...(typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)
             ? { expiresAt: parsed.expiresAt }
             : {}),
+          // A half-written storage block must degrade to "keep images in the
+          // repository", never to a session that cannot upload at all.
+          ...(isStorageConfig(parsed.storage) ? { storage: parsed.storage } : {}),
         }
       }
     } catch {

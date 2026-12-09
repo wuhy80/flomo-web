@@ -7,10 +7,11 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { createR2MediaStore } from '@flomo/core'
 import { FlomoApp, GitHubVaultSession, browserCacheArea, tokenDaysLeft } from '@flomo/ui'
 
 import { clearConfig, configFromLogin, loadConfig, saveConfig } from './config.ts'
-import type { WebConfig } from './config.ts'
+import type { StorageConfig, WebConfig } from './config.ts'
 import { TOKEN_CREATE_URL } from './connection-rules.ts'
 import {
   beginLogin,
@@ -20,6 +21,7 @@ import {
   takeCallback,
 } from './oauth.ts'
 import { SetupForm } from './SetupForm.tsx'
+import { StorageForm } from './StorageForm.tsx'
 
 /**
  * Renew an OAuth token this far before it lapses, so a save does not race the
@@ -169,6 +171,9 @@ export function App(): React.ReactElement {
             ...(config.branch ? { branch: config.branch } : {}),
             // Ciphertext only, so offline reading costs nothing in secrecy.
             cache: browserCacheArea(),
+            // Images follow the storage the reader configured; without one they
+            // keep going into the repository, exactly as before.
+            ...(config.storage ? { media: createR2MediaStore(config.storage) } : {}),
           })
         : null,
     [config],
@@ -312,6 +317,16 @@ export function App(): React.ReactElement {
             <p className="fl-recovery-hint">
               断开只会清除这台设备上保存的 token，仓库里的笔记不受影响。
             </p>
+            <StorageForm
+              initial={config.storage}
+              onSave={(storage) => {
+                const next: WebConfig = { ...config }
+                if (storage === null) delete next.storage
+                else next.storage = storage
+                saveConfig(next)
+                setConfig(next)
+              }}
+            />
           </div>
         )
       }}

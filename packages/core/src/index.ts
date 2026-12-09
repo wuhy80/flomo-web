@@ -159,6 +159,13 @@ export {
   VaultHeaderError,
   WrongPasswordError,
 } from './vault.ts'
+export {
+  EXTERNAL_MEDIA_PREFIX,
+  createR2MediaStore,
+  isExternalMediaRef,
+} from './r2.ts'
+export type { ExternalMediaStore, R2Config } from './r2.ts'
+
 export type { CreatedVault, ReinitializedVault, TextStore } from './vault.ts'
 
 export type {

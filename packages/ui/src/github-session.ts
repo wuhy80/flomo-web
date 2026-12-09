@@ -24,7 +24,7 @@ import {
   tagStats,
   WrongPasswordError,
 } from '@flomo/core'
-import type { CacheArea, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
+import type { CacheArea, ExternalMediaStore, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
 
 import { clearTrust, loadTrust, saveTrust } from './device-trust.ts'
 import { describeError } from './session.ts'
@@ -50,6 +50,15 @@ export interface GitHubSessionOptions {
    * this costs nothing in secrecy.
    */
   cache?: CacheArea
+  /**
+   * Where to put newly attached images.
+   *
+   * Omit to keep them in the repository, which is the original behaviour and
+   * still the right one for a notebook with a handful of pictures. Supplying a
+   * bucket moves the ciphertext out of Git history, where it would otherwise
+   * stay forever.
+   */
+  media?: ExternalMediaStore
 }
 
 /** Default debounce: long enough to batch a burst of typing, short enough to feel safe. */
@@ -75,6 +84,7 @@ export class GitHubVaultSession implements FlomoSession {
   private readonly autoSaveMs: number
   private readonly listeners = new Set<() => void>()
   private readonly repository: string
+  private readonly media: ExternalMediaStore | null
 
   private vault: FlomoVault | null = null
   private snapshot: SessionSnapshot = {
@@ -117,12 +127,26 @@ export class GitHubVaultSession implements FlomoSession {
       : null
 
     this.store = this.caching ?? inner
+    this.media = options.media ?? null
     this.autoSaveMs = options.autoSaveMs ?? DEFAULT_AUTOSAVE_MS
   }
 
   /** @returns the repository slug, for display in the UI. */
   get slug(): string {
     return this.repository
+  }
+
+  /**
+   * Take ownership of an opened vault, wiring the media sink it should use.
+   *
+   * One place rather than five: every path that unlocks (password, recovery,
+   * remembered key, re-initialization) must end up with the same media routing,
+   * and missing one would silently keep putting new images in the repository.
+   * @param vault - the vault that just opened.
+   */
+  private adopt(vault: FlomoVault): void {
+    vault.attachMediaStore(this.media)
+    this.vault = vault
   }
 
   /**
@@ -188,7 +212,7 @@ export class GitHubVaultSession implements FlomoSession {
           try {
             const vault = await FlomoVault.openWithRecovery(this.store, trust.key)
             await vault.loadAll()
-            this.vault = vault
+            this.adopt(vault)
             this.syncFromVault({
               status: 'unlocked',
               error: null,
@@ -218,7 +242,7 @@ export class GitHubVaultSession implements FlomoSession {
     try {
       const { vault, recoveryCode } = await FlomoVault.create(this.store, password)
       if (options?.remember) saveTrust(vault.rawKeyBase64)
-      this.vault = vault
+      this.adopt(vault)
       this.syncFromVault({ status: 'unlocked', error: null, authFailed: false, recoveryCode })
     } catch (error) {
       this.vault = null
@@ -240,7 +264,7 @@ export class GitHubVaultSession implements FlomoSession {
       const vault = await FlomoVault.open(this.store, password)
       await vault.loadAll()
       if (options?.remember) saveTrust(vault.rawKeyBase64)
-      this.vault = vault
+      this.adopt(vault)
       this.syncFromVault({ status: 'unlocked', error: null, authFailed: false })
     } catch (error) {
       const message =
@@ -256,7 +280,7 @@ export class GitHubVaultSession implements FlomoSession {
       const vault = await FlomoVault.openWithRecovery(this.store, code)
       await vault.loadAll()
       if (options?.remember) saveTrust(vault.rawKeyBase64)
-      this.vault = vault
+      this.adopt(vault)
       this.syncFromVault({ status: 'unlocked', error: null, authFailed: false })
     } catch (error) {
       const message =
@@ -285,7 +309,7 @@ export class GitHubVaultSession implements FlomoSession {
       // throw on ciphertext it cannot decrypt.
       await vault.loadAll()
       if (options?.remember) saveTrust(vault.rawKeyBase64)
-      this.vault = vault
+      this.adopt(vault)
       this.syncFromVault({ status: 'unlocked', error: null, recoveryCode })
     } catch (error) {
       this.vault = null

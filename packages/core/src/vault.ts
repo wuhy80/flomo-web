@@ -40,6 +40,8 @@ import {
   CHECK_PLAINTEXT,
 } from './crypto.ts'
 import type { GitHubDirEntry } from './github.ts'
+import { isExternalMediaRef } from './r2.ts'
+import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, stripCompleted, TODO_FILE, updateTodoAt } from './todos.ts'
 import type { TodoDocument } from './todos.ts'
 import { dayOf, monthOf } from './time.ts'
@@ -188,12 +190,31 @@ export class FlomoVault {
   private todosDirty = false
   /** Serializes writes so two saves can never interleave their round trips. */
   private writeChain: Promise<void> = Promise.resolve()
+  /**
+   * Object storage for media, when the reader configured it.
+   *
+   * Null keeps the original behaviour — ciphertext in the repository — which is
+   * what every vault opened before this setting existed must keep doing.
+   */
+  private externalMedia: ExternalMediaStore | null = null
 
   private constructor(store: TextStore, header: VaultHeader, key: CryptoKey, rawKey: Uint8Array) {
     this.store = store
     this.header = header
     this.key = key
     this.rawKey = rawKey
+  }
+
+  /**
+   * Route new media to object storage instead of the repository.
+   *
+   * Called by the session after unlock, so it does not have to thread through
+   * the three static openers. Existing refs keep resolving to the repository
+   * either way, which is what makes switching storage safe mid-notebook.
+   * @param store - the media sink, or null to go back to the repository.
+   */
+  attachMediaStore(store: ExternalMediaStore | null): void {
+    this.externalMedia = store
   }
 
   /**
@@ -501,18 +522,24 @@ export class FlomoVault {
    * @throws when the backing store cannot hold blobs.
    */
   async addImage(bytes: Uint8Array, mime: string, day?: string): Promise<string> {
-    if (this.store.writeBlob === undefined) {
-      throw new Error('当前存储不支持图片。')
-    }
     const sealed = await sealBytes(this.key, bytes)
     const name = `${bytesToBase64(randomBytes(6)).replace(/[+/=]/g, '').slice(0, 10)}.jpg`
     const dayKey = day ?? dayOf(new Date().toISOString())
-    await this.store.writeBlob(`${MEDIA_DIR}/${dayKey}/${name}`, new TextEncoder().encode(JSON.stringify({
-      v: 1,
-      mime,
-      iv: sealed.iv,
-      ct: sealed.ct,
-    })), { message: `flomo: media ${dayKey}/${name}` })
+    const payload = new TextEncoder().encode(
+      JSON.stringify({ v: 1, mime, iv: sealed.iv, ct: sealed.ct }),
+    )
+    // Object storage first when the reader opted into it: the repository then
+    // keeps only the ref, which is what stops a screenshot habit from growing
+    // the Git history without bound.
+    if (this.externalMedia !== null) {
+      return await this.externalMedia.put(dayKey, name, payload)
+    }
+    if (this.store.writeBlob === undefined) {
+      throw new Error('当前存储不支持图片。')
+    }
+    await this.store.writeBlob(`${MEDIA_DIR}/${dayKey}/${name}`, payload, {
+      message: `flomo: media ${dayKey}/${name}`,
+    })
     return `${dayKey}/${name}`
   }
 
@@ -524,17 +551,26 @@ export class FlomoVault {
    * @throws {DecryptError} when the ciphertext does not authenticate.
    */
   async readImage(ref: string): Promise<{ bytes: Uint8Array; mime: string }> {
-    if (this.store.readBlob === undefined) {
-      throw new Error('当前存储不支持图片。')
+    let payload: Uint8Array
+    if (isExternalMediaRef(ref)) {
+      if (this.externalMedia === null) {
+        throw new VaultHeaderError('这张图片存在对象存储里，但本设备还没配置。')
+      }
+      payload = await this.externalMedia.get(ref)
+    } else {
+      if (this.store.readBlob === undefined) {
+        throw new Error('当前存储不支持图片。')
+      }
+      if (!/^[\d-]+\/[\w.-]+$/.test(ref) || ref.includes('..')) {
+        throw new VaultHeaderError(`图片引用不合法：${ref}`)
+      }
+      const file = await this.store.readBlob(`${MEDIA_DIR}/${ref}`)
+      if (file === null) throw new VaultHeaderError('图片不存在，可能已被删除。')
+      payload = file.bytes
     }
-    if (!/^[\d-]+\/[\w.-]+$/.test(ref) || ref.includes('..')) {
-      throw new VaultHeaderError(`图片引用不合法：${ref}`)
-    }
-    const file = await this.store.readBlob(`${MEDIA_DIR}/${ref}`)
-    if (file === null) throw new VaultHeaderError('图片不存在，可能已被删除。')
     let parsed: { v?: number; mime?: string; iv?: string; ct?: string }
     try {
-      parsed = JSON.parse(new TextDecoder().decode(file.bytes)) as typeof parsed
+      parsed = JSON.parse(new TextDecoder().decode(payload)) as typeof parsed
     } catch {
       throw new VaultHeaderError('图片数据无法识别。')
     }
