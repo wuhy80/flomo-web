@@ -77,6 +77,29 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
           ? `已启用：新图片上传到 ${initial?.bucket}，仓库里只留引用。`
           : '未启用：图片加密后存在仓库里（会随时间让仓库变大）。'}
       </p>
+      <p className="fl-recovery-hint">
+        还没有桶？
+        <a
+          className="fl-md-a"
+          href="https://dash.cloudflare.com/?to=/:account/r2/overview"
+          target="_blank"
+          rel="noreferrer"
+        >
+          打开 R2 控制台 ↗
+        </a>
+        （建桶后 CORS 放行 <code>https://wuhy80.github.io</code> 的 GET/PUT）；
+        令牌在
+        <a
+          className="fl-md-a"
+          href="https://dash.cloudflare.com/?to=/:account/r2/api-tokens"
+          target="_blank"
+          rel="noreferrer"
+        >
+          API Tokens ↗
+        </a>
+        里建，权限选 Object Read &amp; Write 并限定到这一个桶。
+        仓库根目录的 <code>docs/R2-SETUP.md</code> 有一键脚本和排错表。
+      </p>
 
       {open ? (
         <>
