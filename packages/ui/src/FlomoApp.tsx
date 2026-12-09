@@ -421,8 +421,9 @@ export function FlomoApp({
       onOpen: handleOpen,
       onAnnotate: handleAnnotate,
       readImage: handleReadImage,
+      onAddImage: handleAddImage,
     }),
-    [session, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage],
+    [session, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
   )
 
   const handleShortcut = useCallback(

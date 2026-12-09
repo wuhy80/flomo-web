@@ -9,10 +9,12 @@
 
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, MouseEvent } from 'react'
+import type { ChangeEvent, ClipboardEvent, KeyboardEvent, MouseEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { continueListOnEnter, createFormatTools, flipTaskLine } from './format-tools.ts'
+import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
+import type { PreparedImage } from './image-attach.ts'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import { clockOf, dayOf } from '@flomo/core'
@@ -38,6 +40,12 @@ export interface MemoItemProps {
   onAnnotate: (memo: Memo) => void
   /** Fetches and decrypts one attached image. Absent: attachments render inert. */
   readImage?: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
+  /**
+   * Uploads one image while editing, so a paste inside the editor behaves like a
+   * paste in the capture box. Absent on backends without media support, which
+   * hides the button and leaves a paste to the browser's default.
+   */
+  onAddImage?: (bytes: Uint8Array, mime: string) => Promise<string>
 }
 
 /**
@@ -93,13 +101,17 @@ export function MemoItem({
   onOpen,
   onAnnotate,
   readImage,
+  onAddImage,
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(memo.content)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [busyImage, setBusyImage] = useState(false)
+  const [imageError, setImageError] = useState<string | null>(null)
   const menuWrap = useRef<HTMLDivElement>(null)
   const editArea = useRef<HTMLTextAreaElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
 
   // The edit box grows with its draft, exactly like the capture box does: an
   // auto-height pass on every draft change, capped by the stylesheet.
@@ -165,6 +177,94 @@ export function MemoItem({
   }, [])
   const tools = useMemo(() => createFormatTools(() => editArea.current, commitDraft), [commitDraft])
   const tableTool = useTableTool(() => editArea.current, commitDraft)
+
+  /** Insert a run of text at the caret, keeping the draft and caret in step. */
+  const insertAtCaret = useCallback(
+    (snippet: string) => {
+      const el = editArea.current
+      if (el === null) return
+      const start = el.selectionStart ?? el.value.length
+      const end = el.selectionEnd ?? start
+      const base = el.value
+      commitDraft(base.slice(0, start) + snippet + base.slice(end), start + snippet.length)
+    },
+    [commitDraft],
+  )
+
+  /**
+   * Upload images and inline them where the caret is.
+   *
+   * The editor had no way to attach anything, which made "edit this memo and add
+   * a picture" require deleting and retyping it. This is the same pipeline the
+   * capture box uses, against the same session.
+   */
+  const attachFiles = useCallback(
+    async (files: Iterable<File>): Promise<void> => {
+      if (onAddImage === undefined) return
+      const prepared: PreparedImage[] = []
+      let refusal: string | null = null
+      for (const file of files) {
+        const result = await prepareImage(file)
+        if (typeof result === 'string') refusal = result
+        else prepared.push(result)
+      }
+      setImageError(refusal)
+      if (prepared.length === 0) return
+      setBusyImage(true)
+      try {
+        const refs: string[] = []
+        for (const image of prepared) {
+          refs.push(await onAddImage(image.bytes, image.mime))
+        }
+        insertAtCaret(refs.map((ref) => `![图片](${ref})`).join('\n'))
+      } catch (error) {
+        setImageError(error instanceof Error ? error.message : '图片上传失败，请重试。')
+      } finally {
+        setBusyImage(false)
+      }
+    },
+    [onAddImage, insertAtCaret],
+  )
+
+  /**
+   * Handle an image pasted into the editor.
+   *
+   * Mirrors the capture box: real files, `data:` URLs from copied HTML and
+   * remote URLs are all accepted; only an unfetchable remote image falls back to
+   * a markdown link.
+   */
+  const onPaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+      if (onAddImage === undefined) return
+      const pasted = readClipboardImages(event.clipboardData)
+      if (pasted.length === 0) return
+      event.preventDefault()
+      void (async () => {
+        const files: File[] = []
+        const links: string[] = []
+        for (const image of pasted) {
+          if (image.kind === 'file') {
+            files.push(image.file)
+            continue
+          }
+          const file = await fileFromImageUrl(image.url)
+          if (file !== null) files.push(file)
+          else if (image.kind === 'remote-url') links.push(image.url)
+        }
+        if (files.length > 0) await attachFiles(files)
+        if (links.length > 0) insertAtCaret(links.map((url) => `![图片](${url})`).join('\n'))
+      })()
+    },
+    [onAddImage, attachFiles, insertAtCaret],
+  )
+
+  const onPickFiles = useCallback(
+    (event: ChangeEvent<HTMLInputElement>): void => {
+      void attachFiles(event.target.files ?? [])
+      event.target.value = ''
+    },
+    [attachFiles],
+  )
 
   const beginEdit = useCallback(() => {
     setDraft(memo.content)
@@ -243,14 +343,53 @@ export function MemoItem({
             autoFocus
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={onPaste}
             aria-label="编辑 MEMO"
           />
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/*"
+            multiple
+            className="fl-visually-hidden"
+            onChange={onPickFiles}
+          />
           <div className="fl-memo-edit-bar">
-            <FormatToolsBar tools={tools} table={{ onClick: tableTool.openTable }} />
+            <FormatToolsBar
+              tools={tools}
+              table={{ onClick: tableTool.openTable }}
+              imageSlot={
+                onAddImage === undefined ? undefined : (
+                  <button
+                    type="button"
+                    className="fl-tool"
+                    title="添加图片"
+                    aria-label="添加图片"
+                    disabled={busyImage}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    {busyImage ? (
+                      <span className="fl-spinner" />
+                    ) : (
+                      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                        <rect x="2" y="3" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                        <circle cx="5.8" cy="6.4" r="1.2" fill="currentColor" />
+                        <path d="m4 11.5 3-3 2.2 2.2 1.8-1.8 2 2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                      </svg>
+                    )}
+                  </button>
+                )
+              }
+            />
             <span className="fl-edit-count" aria-hidden="true">
               {draft.length} 字
             </span>
             <span className="fl-memo-edit-actions">
+              {imageError !== null ? (
+                <span className="fl-attach-error" role="alert">
+                  {imageError}
+                </span>
+              ) : null}
               <button
                 type="button"
                 className="fl-button fl-button-ghost"

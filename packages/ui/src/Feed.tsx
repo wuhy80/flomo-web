@@ -30,6 +30,8 @@ export interface FeedProps {
   onAnnotate: MemoItemProps['onAnnotate']
   /** Fetches and decrypts one attached image; absent renders attachments inert. */
   readImage?: MemoItemProps['readImage']
+  /** Uploads an image pasted or picked inside the editor. */
+  onAddImage?: MemoItemProps['onAddImage']
 }
 
 /**
@@ -60,6 +62,7 @@ export function Feed({
   onOpen,
   onAnnotate,
   readImage,
+  onAddImage,
 }: FeedProps): React.ReactElement {
   if (memos.length === 0) {
     return <div className="fl-empty">{emptyText}</div>
@@ -79,6 +82,7 @@ export function Feed({
           onOpen={onOpen}
           onAnnotate={onAnnotate}
           readImage={readImage}
+          onAddImage={onAddImage}
         />
       ))}
     </div>

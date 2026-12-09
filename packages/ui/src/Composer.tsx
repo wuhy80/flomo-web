@@ -18,6 +18,8 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { continueListOnEnter, createFormatTools } from './format-tools.ts'
+import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
+import type { PreparedImage } from './image-attach.ts'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import { dayOf, memoFragmentAtCaret, suggestTags, tagFragmentAtCaret } from '@flomo/core'
@@ -25,65 +27,6 @@ import type { Memo, TagFragment, TagStat } from '@flomo/core'
 
 /** Largest height the textarea grows to before it starts scrolling. */
 const MAX_HEIGHT = 320
-
-/** Longest image edge kept from a paste or pick; larger ones are scaled down. */
-const MAX_EDGE = 2048
-
-/** Largest raw image accepted, in bytes; pastes beyond it are refused. */
-const MAX_BYTES = 8 * 1024 * 1024
-
-/** One image that passed validation and downscaling, awaiting upload. */
-interface PreparedImage {
-  bytes: Uint8Array
-  mime: string
-}
-
-/**
- * Downscale an image through a canvas so a phone photo does not become a
- * multi-megabyte upload.
- * @param bitmap - the decoded image.
- * @param mime - the output MIME type.
- * @returns the re-encoded bytes, and whether anything was downscaled.
- */
-async function downscale(bitmap: ImageBitmap, mime: string): Promise<Uint8Array | null> {
-  const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height))
-  if (scale >= 1) return null
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
-  const context = canvas.getContext('2d')
-  if (context === null) return null
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, mime === 'image/png' ? 'image/png' : 'image/jpeg', 0.85),
-  )
-  if (blob === null) return null
-  return new Uint8Array(await blob.arrayBuffer())
-}
-
-/**
- * Turn a picked or pasted file into uploadable bytes.
- * @param file - the image file.
- * @returns the bytes and MIME, or a human-readable refusal.
- */
-async function prepareImage(file: File): Promise<PreparedImage | string> {
-  if (!file.type.startsWith('image/')) return '只能添加图片文件。'
-  if (file.size > MAX_BYTES) return '图片超过 8MB，请压缩后再试。'
-  let bytes = new Uint8Array(await file.arrayBuffer())
-  let mime = file.type
-  try {
-    const bitmap = await createImageBitmap(file)
-    const smaller = await downscale(bitmap, mime)
-    if (smaller !== null) {
-      bytes = smaller
-      mime = mime === 'image/png' ? 'image/png' : 'image/jpeg'
-    }
-    bitmap.close()
-  } catch {
-    // Undecodable or no canvas: the raw bytes are still worth a try.
-  }
-  return { bytes, mime }
-}
 
 export interface ComposerProps {
   /** Called with the trimmed body on commit; images live in the body itself. */
@@ -345,17 +288,58 @@ export function Composer({
     [onAddImage, commitValue],
   )
 
+  /**
+   * Inline remote images that could not be fetched as markdown links.
+   *
+   * Only reached when the source refuses a CORS-free fetch; losing the picture
+   * entirely would be worse than a link that may go stale.
+   * @param urls - the remote image URLs.
+   */
+  const insertLinks = useCallback(
+    (urls: readonly string[]): void => {
+      const el = textarea.current
+      if (el === null) return
+      const start = el.selectionStart ?? el.value.length
+      const end = el.selectionEnd ?? start
+      const snippet = urls.map((url) => `![图片](${url})`).join('\n')
+      const base = el.value
+      commitValue(base.slice(0, start) + snippet + base.slice(end), start + snippet.length)
+    },
+    [commitValue],
+  )
+
+  /**
+   * Take whatever an image paste carries and turn it into attachments.
+   *
+   * A paste can arrive as files, as a `data:` URL inside copied HTML, or as a
+   * remote URL. Files upload directly; the URL shapes are fetched and uploaded
+   * too, so the note keeps working when the source page goes away. Only a remote
+   * image that refuses to be fetched degrades to a plain markdown link.
+   * @param event - the paste event.
+   */
   const onPaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-      const files = [...(event.clipboardData?.files ?? [])].filter((file) =>
-        file.type.startsWith('image/'),
-      )
-      if (files.length === 0) return
+      const pasted = readClipboardImages(event.clipboardData)
+      if (pasted.length === 0) return
       // The paste must not also drop the image's filename into the text.
       event.preventDefault()
-      void attachFiles(files)
+      void (async () => {
+        const files: File[] = []
+        const links: string[] = []
+        for (const image of pasted) {
+          if (image.kind === 'file') {
+            files.push(image.file)
+            continue
+          }
+          const file = await fileFromImageUrl(image.url)
+          if (file !== null) files.push(file)
+          else if (image.kind === 'remote-url') links.push(image.url)
+        }
+        if (files.length > 0) await attachFiles(files)
+        if (links.length > 0) insertLinks(links)
+      })()
     },
-    [attachFiles],
+    [attachFiles, insertLinks],
   )
 
   const onPickFiles = useCallback(
