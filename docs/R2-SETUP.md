@@ -31,11 +31,40 @@
 
 桶左侧 → **Bucket Settings** → **CORS Rules** → **Add CORS Rule**：
 
-- `Allowed Origins`：`https://wuhy80.github.io`
-- `Allowed Operations`：`s3_get, s3_head, s3_put`
-- `Allowed Headers`：`*`
-- `Expose Headers`：`ETag`
+- `Allowed Origins`：`https://wuhy80.github.io`（**带协议、不带结尾斜杠**）
+- `Allowed Operations`：`s3_get`、`s3_head`、`s3_put`
+- `Allowed Headers`：**逐个列出**，不要只写 `*`：
+  `authorization`、`content-type`、`x-amz-content-sha256`、`x-amz-date`
+- `Expose Headers`：`etag`
 - `Max Age`：`3600`
+
+> 为什么必须列头：上传是带 `Authorization` 的 PUT，浏览器会先发一个 `OPTIONS`
+> 预检，并在 `Access-Control-Request-Headers` 里点名这四个头。规则里少一个，
+> 预检就失败，控制台只给一句 “CORS error”，很难看出缺的是哪个。
+
+如果界面里改不动，用 B2 CLI：
+
+```bash
+b2 bucket update <桶名> --cors-rules '[{
+  "corsRuleName": "flomo-web",
+  "allowedOrigins": ["https://wuhy80.github.io"],
+  "allowedOperations": ["s3_get", "s3_head", "s3_put"],
+  "allowedHeaders": ["authorization", "content-type", "x-amz-content-sha256", "x-amz-date"],
+  "exposeHeaders": ["etag"],
+  "maxAgeSeconds": 3600
+}]'
+```
+
+配完可以用一条命令验预检：
+
+```bash
+curl -i -X OPTIONS "https://s3.<区域>.backblazeb2.com/<桶名>/flomo/probe.jpg" \
+  -H "Origin: https://wuhy80.github.io" \
+  -H "Access-Control-Request-Method: PUT" \
+  -H "Access-Control-Request-Headers: authorization,content-type,x-amz-content-sha256,x-amz-date"
+```
+
+响应里出现 `Access-Control-Allow-Origin: https://wuhy80.github.io` 才算配好。
 
 ### 3. 建应用密钥
 
