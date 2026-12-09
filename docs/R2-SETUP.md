@@ -22,7 +22,10 @@
 2. 左侧 **Buckets** → **Create a Bucket**：
    - Bucket Unique Name：例如 `wuhy80-flomo`
    - **Files in bucket are private**（保持私有，图片本身是密文）
-   - 记下创建后显示的区域，例如 `us-west-004`。
+   - 记下区域：**Buckets 列表里每个桶都有一个 Endpoint**，形如
+     `s3.us-west-004.backblazeb2.com`，**中间那段 `us-west-004` 就是区域**。
+     点进桶的详情页也能看到同一个 Endpoint。
+     一个 B2 账号只有一个区域，所以所有桶的区域都一样。
 
 ### 2. 放行浏览器跨域
 
