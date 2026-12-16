@@ -90,6 +90,35 @@ describe('images with a bucket', () => {
   })
 })
 
+describe('replacing an image in place', () => {
+  it('rewrites repository bytes under the same ref', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const ref = await vault.addImage(new Uint8Array([1, 2, 3]), 'image/png', '2026-12-09')
+
+    await vault.replaceImage(ref, new Uint8Array([9, 9]), 'image/webp')
+
+    const read = await vault.readImage(ref)
+    assert.deepEqual([...read.bytes], [9, 9])
+    assert.equal(read.mime, 'image/webp')
+  })
+
+  it('replaces the object when the ref lives in a bucket', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const media = fakeMedia()
+    vault.attachMediaStore(media)
+    const ref = await vault.addImage(new Uint8Array([1, 2, 3]), 'image/png', '2026-12-09')
+
+    await vault.replaceImage(ref, new Uint8Array([4, 4]), 'image/webp')
+
+    const read = await vault.readImage(ref)
+    assert.deepEqual([...read.bytes], [4, 4])
+    assert.equal(read.mime, 'image/webp')
+    assert.equal(media.puts.length, 2, 'the second put overwrote the same name')
+  })
+})
+
 describe('migrating repository media', () => {
   /** Build a vault with one inline ref and one legacy attachments entry. */
   async function seeded(): Promise<{

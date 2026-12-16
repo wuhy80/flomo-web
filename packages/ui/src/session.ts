@@ -137,6 +137,21 @@ export interface FlomoSession {
     migrated: number
     failed: number
   }>
+  /**
+   * Re-encode every stored image in place with the current encoder (WebP).
+   *
+   * Only images that come out meaningfully smaller are rewritten; refs and memo
+   * text do not change. Works for repository and bucket images alike.
+   * Absent on backends that do not own their images.
+   * @param onProgress - called after each image with the running count.
+   * @returns how many were rewritten, skipped or failed, and bytes saved.
+   */
+  recompressMedia?(onProgress?: (done: number, total: number) => void): Promise<{
+    compressed: number
+    skipped: number
+    failed: number
+    savedBytes: number
+  }>
   /** Clear the just-created recovery code after the user has stored it. */
   dismissRecovery(): void
   /** Re-probe the remote, e.g. after fixing credentials. */

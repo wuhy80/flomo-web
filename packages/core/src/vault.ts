@@ -40,7 +40,7 @@ import {
   CHECK_PLAINTEXT,
 } from './crypto.ts'
 import type { GitHubDirEntry } from './github.ts'
-import { isExternalMediaRef } from './r2.ts'
+import { EXTERNAL_MEDIA_PREFIX, isExternalMediaRef } from './r2.ts'
 import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, stripCompleted, TODO_FILE, updateTodoAt } from './todos.ts'
 import type { TodoDocument } from './todos.ts'
@@ -541,6 +541,45 @@ export class FlomoVault {
       message: `flomo: media ${dayKey}/${name}`,
     })
     return `${dayKey}/${name}`
+  }
+
+  /**
+   * Re-encode one existing image in place, keeping its ref.
+   *
+   * Used by the "recompress old images" pass after the encoder switched to
+   * WebP: the memo keeps pointing at the same name, only the sealed bytes under
+   * it change. The caller decides whether the new bytes are worth keeping.
+   * @param ref - the existing media ref (repository or bucket).
+   * @param bytes - the new, already-encoded image bytes.
+   * @param mime - the new image's MIME type.
+   * @throws when the image is not where the ref says it is.
+   */
+  async replaceImage(ref: string, bytes: Uint8Array, mime: string): Promise<void> {
+    const sealed = await sealBytes(this.key, bytes)
+    const payload = new TextEncoder().encode(
+      JSON.stringify({ v: 1, mime, iv: sealed.iv, ct: sealed.ct }),
+    )
+    const name = ref.slice(ref.lastIndexOf('/') + 1)
+    if (isExternalMediaRef(ref)) {
+      if (this.externalMedia === null) {
+        throw new VaultHeaderError('这张图片存在对象存储里，但本设备还没配置。')
+      }
+      const day = ref.slice(EXTERNAL_MEDIA_PREFIX.length, ref.lastIndexOf('/'))
+      await this.externalMedia.put(day, name, payload)
+      return
+    }
+    if (this.store.writeBlob === undefined || this.store.readBlob === undefined) {
+      throw new Error('当前存储不支持图片。')
+    }
+    if (!/^[\d-]+\/[\w.-]+$/.test(ref) || ref.includes('..')) {
+      throw new VaultHeaderError(`图片引用不合法：${ref}`)
+    }
+    const existing = await this.store.readBlob(`${MEDIA_DIR}/${ref}`)
+    if (existing === null) throw new VaultHeaderError('图片不存在，可能已被删除。')
+    await this.store.writeBlob(`${MEDIA_DIR}/${ref}`, payload, {
+      sha: existing.sha,
+      message: `flomo: recompress ${ref}`,
+    })
   }
 
   /**

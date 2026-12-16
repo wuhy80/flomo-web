@@ -28,6 +28,7 @@ import {
 import type { CacheArea, ExternalMediaStore, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
 
 import { clearTrust, loadTrust, saveTrust } from './device-trust.ts'
+import { prepareImage } from './image-attach.ts'
 import { describeError } from './session.ts'
 import type {
   FlomoSession,
@@ -355,6 +356,49 @@ export class GitHubVaultSession implements FlomoSession {
     }
 
     return { migrated: replacements.size, failed }
+  }
+
+  /** {@inheritDoc FlomoSession.recompressMedia} */
+  async recompressMedia(
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<{ compressed: number; skipped: number; failed: number; savedBytes: number }> {
+    const vault = this.vault
+    if (vault === null) throw new Error('请先解锁保险库。')
+
+    const refs = vault.imageRefs()
+    let compressed = 0
+    let skipped = 0
+    let failed = 0
+    let savedBytes = 0
+
+    for (const ref of refs) {
+      try {
+        const { bytes, mime } = await vault.readImage(ref)
+        const name = ref.slice(ref.lastIndexOf('/') + 1)
+        const prepared = await prepareImage(
+          new File([bytes as unknown as BlobPart], name, { type: mime }),
+        )
+        if (typeof prepared === 'string') {
+          skipped += 1
+        } else {
+          const saved = bytes.length - prepared.bytes.length
+          // Rewriting costs a new commit (and leaves the old blob in history for
+          // repository files), so a rounding-error saving is not worth it.
+          if (saved >= 16 * 1024 && saved >= bytes.length * 0.15) {
+            await vault.replaceImage(ref, prepared.bytes, prepared.mime)
+            compressed += 1
+            savedBytes += saved
+          } else {
+            skipped += 1
+          }
+        }
+      } catch {
+        failed += 1
+      }
+      onProgress?.(compressed + skipped + failed, refs.length)
+    }
+
+    return { compressed, skipped, failed, savedBytes }
   }
 
   /** {@inheritDoc FlomoSession.dismissRecovery} */

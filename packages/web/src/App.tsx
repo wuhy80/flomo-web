@@ -23,6 +23,7 @@ import {
 import { SetupForm } from './SetupForm.tsx'
 import { StorageForm } from './StorageForm.tsx'
 import { MediaMigration } from './MediaMigration.tsx'
+import { MediaRecompress } from './MediaRecompress.tsx'
 
 /**
  * Renew an OAuth token this far before it lapses, so a save does not race the
@@ -331,6 +332,7 @@ export function App(): React.ReactElement {
             {config.storage === undefined ? null : (
               <MediaMigration session={session} enabled />
             )}
+            <MediaRecompress session={session} />
           </div>
         )
       }}
