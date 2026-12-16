@@ -400,9 +400,24 @@ export class GitHubContentsStore {
     if (!response.ok) {
       throw new GitHubError(await this.describe(response), response.status, path)
     }
-    const body = (await response.json()) as { content?: string; sha?: string }
-    if (typeof body.content !== 'string' || typeof body.sha !== 'string') {
-      throw new GitHubError('响应缺少 content/sha 字段。', response.status, path)
+    const body = (await response.json()) as { content?: string; sha?: string; encoding?: string }
+    if (typeof body.sha !== 'string') {
+      throw new GitHubError('响应缺少 sha 字段。', response.status, path)
+    }
+    // The Contents API inlines base64 only for files up to 1 MB; anything larger
+    // comes back as `content: ""` with `encoding: "none"`. A downscaled photo
+    // plus base64 easily crosses that line, so fall back to the raw media type,
+    // which streams the bytes at any size the API accepts.
+    if (typeof body.content !== 'string' || body.content === '' || body.encoding === 'none') {
+      const raw = await this.doFetch(
+        this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`),
+        { headers: { ...this.headers(), Accept: 'application/vnd.github.raw' } },
+      )
+      if (raw.status === 404) return null
+      if (!raw.ok) {
+        throw new GitHubError(await this.describe(raw), raw.status, path)
+      }
+      return { bytes: new Uint8Array(await raw.arrayBuffer()), sha: body.sha }
     }
     return { bytes: decodeBytes(body.content), sha: body.sha }
   }

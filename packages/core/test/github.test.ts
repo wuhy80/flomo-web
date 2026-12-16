@@ -411,4 +411,30 @@ describe('contents client', () => {
       'a directory listing must not be silently read as an empty file',
     )
   })
+
+  it('falls back to the raw media type when the contents API inlines nothing', async () => {
+    // What GitHub does for any file over 1 MB: `content: ""`, `encoding: "none"`.
+    // A downscaled photo crosses that line easily, so the reader has to ask for
+    // the bytes a second time instead of reporting a corrupt response.
+    const accepts: Array<string | null> = []
+    const big = client({
+      fetchImpl: (async (_input: unknown, init?: RequestInit) => {
+        const accept = new Headers(init?.headers as HeadersInit).get('Accept')
+        accepts.push(accept)
+        if (accept === 'application/vnd.github.raw') {
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        }
+        return new Response(
+          JSON.stringify({ content: '', encoding: 'none', sha: 'sha-big' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }) as unknown as typeof fetch,
+    })
+
+    const blob = await big.readBlob('media/2026-12-16/photo.jpg')
+    assert.deepEqual([...(blob?.bytes ?? [])], [1, 2, 3])
+    assert.equal(blob?.sha, 'sha-big', 'the sha still comes from the JSON answer')
+    assert.equal(accepts.length, 2, 'generic JSON first, raw bytes second')
+    assert.equal(accepts[1], 'application/vnd.github.raw')
+  })
 })
