@@ -117,50 +117,37 @@ export function TagManager({ tags, onAdd, onRemove }: TagManagerProps): React.Re
           还没有标签。在上面输入一个名字，或在笔记里写 #标签。
         </p>
       ) : (
-        <ul
-          style={{
-            listStyle: 'none',
-            margin: '12px 0 0',
-            padding: 0,
-            maxHeight: 360,
-            overflowY: 'auto',
-          }}
-        >
-          {tags.map((stat) => (
-            <li
-              key={stat.tag}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 0',
-                borderBottom: '1px dashed var(--flomo-border)',
-              }}
-            >
-              <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-                #{stat.tag}
-                {stat.count === 0 ? (
-                  <span className="fl-review-note"> · 未使用</span>
-                ) : null}
+        <>
+          <div className="fl-tag-cloud" role="list" aria-label="全部标签">
+            {tags.map((stat) => (
+              <span key={stat.tag} className="fl-tag-chip" role="listitem">
+                <span className="fl-tag-chip-name">#{stat.tag}</span>
+                <span
+                  className="fl-tag-chip-count"
+                  title={stat.count === 0 ? '还没有笔记使用' : `${stat.count} 条笔记`}
+                >
+                  {stat.count === 0 ? '未使用' : stat.count}
+                </span>
+                <button
+                  type="button"
+                  className="fl-tag-chip-del"
+                  aria-label={`删除标签 ${stat.tag}`}
+                  title={`删除标签 #${stat.tag}`}
+                  onClick={() => {
+                    setNotice(null)
+                    setError(null)
+                    setPending(stat)
+                  }}
+                >
+                  ×
+                </button>
               </span>
-              <span className="fl-review-note" style={{ whiteSpace: 'nowrap' }}>
-                {stat.count} 条
-              </span>
-              <button
-                type="button"
-                className="fl-button"
-                aria-label={`删除标签 ${stat.tag}`}
-                onClick={() => {
-                  setNotice(null)
-                  setError(null)
-                  setPending(stat)
-                }}
-              >
-                删除
-              </button>
-            </li>
-          ))}
-        </ul>
+            ))}
+          </div>
+          <p className="fl-recovery-hint" style={{ marginTop: 8 }}>
+            共 {tags.length} 个标签。鼠标悬停到某个标签上，点它右上角的 × 即可删除（会先弹出确认）。
+          </p>
+        </>
       )}
 
       {pending !== null ? (

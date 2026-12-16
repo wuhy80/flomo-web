@@ -3621,6 +3621,71 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
 }
 
+/* Tag manager vocabulary: chips flow several to a line with no scroll box.
+   The delete cross sits on the chip's top-right corner and shows on hover or
+   keyboard focus; touch screens, where hover does not exist, show it always. */
+.fl-tag-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 8px;
+  margin-top: 14px;
+}
+
+.fl-tag-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  padding: 5px 12px 5px 10px;
+  border-radius: 999px;
+  background: var(--flomo-input-bg);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--flomo-text);
+}
+
+.fl-tag-chip-name { overflow-wrap: anywhere; }
+
+.fl-tag-chip-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--flomo-text-soft);
+}
+
+.fl-tag-chip-del {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--flomo-danger);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.fl-tag-chip:hover .fl-tag-chip-del,
+.fl-tag-chip:focus-within .fl-tag-chip-del {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .fl-tag-chip-del { opacity: 0.85; pointer-events: auto; }
+}
+
 /* ── misc ────────────────────────────────────────────────────────────── */
 
 .fl-loading { padding: 80px 0; text-align: center; color: var(--flomo-text-faint); font-size: 14px; }
