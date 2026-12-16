@@ -38,6 +38,7 @@ import { Sidebar } from './Sidebar.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
 import { TodoView } from './TodoView.tsx'
+import { TagManager } from './TagManager.tsx'
 import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
 import { UnlockGate } from './UnlockGate.tsx'
@@ -993,6 +994,16 @@ export function FlomoApp({
                 ) : null}
               </div>
               {renderSettingsExtra?.()}
+              {session.addTag !== undefined && session.removeTag !== undefined ? (
+                <div className="fl-card-lg" style={{ marginTop: 16 }}>
+                  <h3 className="fl-settings-title">标签管理</h3>
+                  <TagManager
+                    tags={snapshot.tags}
+                    onAdd={(tag) => session.addTag!(tag)}
+                    onRemove={(tag) => session.removeTag!(tag)}
+                  />
+                </div>
+              ) : null}
               <div className="fl-card-lg" style={{ marginTop: 16 }}>
                 <h3 className="fl-settings-title">AI 洞察服务</h3>
                 <p className="fl-review-note">

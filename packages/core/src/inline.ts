@@ -200,6 +200,32 @@ export function tokenizeInline(content: string): InlineToken[] {
 }
 
 /**
+ * Source spans of every tag token in a piece of text.
+ *
+ * The tokenizer itself returns values without offsets; deleting a tag from a
+ * memo body needs to know exactly which characters made up the token, including
+ * the case where trailing punctuation was deliberately left outside it
+ * (`#深度工作。` → the tag is `深度工作`, the stop is not consumed).
+ * @param content - the text to scan (already free of fenced blocks, if the
+ * caller wants the same view {@link parseTags} has).
+ * @returns tag value and the `[start, end)` range of `#value` for each token.
+ */
+export function tagSpans(content: string): Array<{ start: number; end: number; value: string }> {
+  const spans: Array<{ start: number; end: number; value: string }> = []
+  for (const match of content.matchAll(inlinePattern())) {
+    // Only the tag alternative writes into capture group 15; the others leave it
+    // undefined. Group order is fixed by inlinePattern above.
+    const tag = match[15]
+    if (tag === undefined) continue
+    const value = tag.replace(TRAILING_PUNCTUATION, '')
+    if (value.length === 0) continue
+    const start = match.index ?? 0
+    spans.push({ start, end: start + 1 + value.length, value })
+  }
+  return spans
+}
+
+/**
  * The source text a token was written as.
  *
  * Used by callers that need the original markup back — a renderer that only

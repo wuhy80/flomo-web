@@ -166,7 +166,13 @@ export {
 } from './r2.ts'
 export type { ExternalMediaStore, R2Config } from './r2.ts'
 
-export type { CreatedVault, ReinitializedVault, TextStore } from './vault.ts'
+export type {
+  CreatedVault,
+  ReinitializedVault,
+  TagAddResult,
+  TagRemoveResult,
+  TextStore,
+} from './vault.ts'
 
 export type {
   Memo,

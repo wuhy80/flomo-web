@@ -22,6 +22,7 @@ import {
   findTodo,
   isExternalMediaRef,
   parseMemosJson,
+  tagKey,
   tagStats,
   WrongPasswordError,
 } from '@flomo/core'
@@ -194,6 +195,18 @@ export class GitHubVaultSession implements FlomoSession {
   private syncFromVault(patch: Partial<SessionSnapshot> = {}): void {
     const memos: Memo[] = this.vault ? this.vault.all() : []
     const tags: TagStat[] = tagStats(memos)
+    if (this.vault) {
+      // Tags minted from the manager that no memo carries yet: appended with a
+      // zero count so the sidebar, completion and the manager all agree on the
+      // vocabulary. The loop also skips one that a memo started using since.
+      const known = new Set(tags.map((stat) => tagKey(stat.tag)))
+      for (const tag of this.vault.addedTags()) {
+        const key = tagKey(tag)
+        if (known.has(key)) continue
+        known.add(key)
+        tags.push({ tag, count: 0 })
+      }
+    }
     const todos: Todo[] = this.vault ? this.vault.todos() : []
     this.update({ memos, tags, todos, ...patch })
   }
@@ -481,6 +494,16 @@ export class GitHubVaultSession implements FlomoSession {
   /** {@inheritDoc FlomoSession.add} */
   add(content: string, images?: string[]): Memo {
     return this.mutate((vault) => vault.add(content, images))
+  }
+
+  /** {@inheritDoc FlomoSession.addTag} */
+  addTag(tag: string): { tag: string; added: boolean } {
+    return this.mutate((vault) => vault.addTag(tag))
+  }
+
+  /** {@inheritDoc FlomoSession.removeTag} */
+  removeTag(tag: string): { tag: string; memos: number; listed: boolean } {
+    return this.mutate((vault) => vault.removeTag(tag))
   }
 
   /** {@inheritDoc FlomoSession.addImage} */

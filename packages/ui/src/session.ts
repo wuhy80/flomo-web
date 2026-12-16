@@ -15,7 +15,15 @@
  */
 
 import { GitHubError } from '@flomo/core'
-import type { Memo, TagStat, Todo, TodoPatch, TodoPriority } from '@flomo/core'
+import type {
+  Memo,
+  TagAddResult,
+  TagRemoveResult,
+  TagStat,
+  Todo,
+  TodoPatch,
+  TodoPriority,
+} from '@flomo/core'
 
 /**
  * The fields a quick add can set in the same breath as the title — the
@@ -191,6 +199,24 @@ export interface FlomoSession {
    * @returns totals, per-MIME breakdown and the estimate trials.
    */
   mediaStats?(onProgress?: (done: number, total: number) => void): Promise<ImageStats>
+  /**
+   * Add a tag to the vocabulary without writing it on a memo.
+   *
+   * An existing tag is a no-op that reports its stored spelling. The tag shows
+   * up in `snapshot.tags` with count 0 until a memo uses it.
+   * Absent on backends that only index tags from memo bodies.
+   * @param tag - the typed name (`#` optional).
+   * @returns the stored spelling and whether it was added.
+   */
+  addTag?(tag: string): TagAddResult
+  /**
+   * Delete a tag everywhere: strip it from every memo that carries it and drop
+   * it from the hand-added vocabulary.
+   * Absent on backends without a tag manager.
+   * @param tag - the tag to delete (case-insensitive).
+   * @returns how many memos changed and whether a listed entry was removed.
+   */
+  removeTag?(tag: string): TagRemoveResult
   /** Clear the just-created recovery code after the user has stored it. */
   dismissRecovery(): void
   /** Re-probe the remote, e.g. after fixing credentials. */

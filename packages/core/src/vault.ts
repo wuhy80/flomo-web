@@ -45,7 +45,7 @@ import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, stripCompleted, TODO_FILE, updateTodoAt } from './todos.ts'
 import type { TodoDocument } from './todos.ts'
 import { dayOf, monthOf } from './time.ts'
-import { parseTags } from './tags.ts'
+import { TAGS_FILE, deleteTag, normaliseTagName, parseTags, tagKey, tagNameProblem } from './tags.ts'
 import type { Memo, Shard, ShardIndex, Todo, TodoPatch, VaultHeader } from './types.ts'
 
 /** Default directory holding the monthly shards. */
@@ -150,6 +150,24 @@ function parseShard(text: string, month: string): Shard {
   }
 }
 
+/** Result of adding a tag in the tag manager. */
+export interface TagAddResult {
+  /** The stored spelling (existing one when nothing was added). */
+  tag: string
+  /** False when the tag already existed on a memo or in the vocabulary. */
+  added: boolean
+}
+
+/** Result of deleting a tag everywhere. */
+export interface TagRemoveResult {
+  /** The spelling that was deleted. */
+  tag: string
+  /** How many memos had the tag removed from their body. */
+  memos: number
+  /** Whether a hand-added, unused tag entry was dropped as well. */
+  listed: boolean
+}
+
 /** Result of creating a vault: the instance plus the one-time recovery code. */
 export interface CreatedVault {
   vault: FlomoVault
@@ -188,6 +206,17 @@ export class FlomoVault {
   private todoItems: Todo[] = []
   private todoSha: string | null = null
   private todosDirty = false
+  /**
+   * Tags minted from the tag manager that no memo carries (yet).
+   *
+   * Tags normally exist only as an index over memo bodies, which left no way
+   * to create one ahead of use or to keep one after its last memo was edited.
+   * This list is that vocabulary's spare part; it rides in its own sealed
+   * `tags.json` so an older reader simply ignores it.
+   */
+  private manualTags: string[] = []
+  private tagsSha: string | null = null
+  private tagsDirty = false
   /** Serializes writes so two saves can never interleave their round trips. */
   private writeChain: Promise<void> = Promise.resolve()
   /**
@@ -359,7 +388,10 @@ export class FlomoVault {
     }
 
     const archiveDir = `${DATA_DIR}/bak-${archiveStamp(now)}`
-    const archivedFiles: Array<{ path: string; name: string }> = [{ path: TODO_FILE, name: 'todo.json' }]
+    const archivedFiles: Array<{ path: string; name: string }> = [
+      { path: TODO_FILE, name: 'todo.json' },
+      { path: TAGS_FILE, name: 'tags.json' },
+    ]
     for (const entry of await store.listDir(DATA_DIR)) {
       if (/^\d{4}-\d{2}\.json$/.test(entry.name)) {
         archivedFiles.push({ path: entry.path, name: entry.name })
@@ -453,6 +485,25 @@ export class FlomoVault {
       this.todoSha = todoFile.sha
     }
 
+    // The tag vocabulary is an optional sealed document too: a vault that never
+    // used the tag manager has neither the file nor any missing-tag warnings.
+    this.manualTags = []
+    this.tagsSha = null
+    this.tagsDirty = false
+    const tagsFile = await this.store.readText(TAGS_FILE)
+    if (tagsFile) {
+      const doc = JSON.parse(tagsFile.text) as Partial<{ v: number; iv: string; ct: string }>
+      if (doc.v !== 1 || typeof doc.iv !== 'string' || typeof doc.ct !== 'string') {
+        throw new VaultHeaderError('tags.json 结构无法识别。')
+      }
+      const plain = await openSealed(this.key, { iv: doc.iv, ct: doc.ct })
+      const list = JSON.parse(plain) as unknown
+      if (Array.isArray(list)) {
+        this.manualTags = list.filter((item): item is string => typeof item === 'string')
+      }
+      this.tagsSha = tagsFile.sha
+    }
+
     this.dirty.clear()
     return this.memos.size
   }
@@ -478,6 +529,78 @@ export class FlomoVault {
    */
   todos(): Todo[] {
     return [...this.todoItems]
+  }
+
+  /** @returns the tags created by hand that currently have no memo using them. */
+  addedTags(): string[] {
+    return [...this.manualTags]
+  }
+
+  /**
+   * Add a tag to the vocabulary from the tag manager.
+   *
+   * The name goes through the same syntax the inline tokenizer accepts, so a
+   * hand-added tag is indistinguishable from one written in a memo. Adding a
+   * tag that already exists on a memo (or was added before) is a no-op that
+   * reports the existing spelling rather than failing.
+   * @param raw - the typed name; a leading `#` and surrounding space are fine.
+   * @returns the stored spelling and whether anything was added.
+   * @throws {Error} with a user-facing reason when the name cannot be a tag.
+   */
+  addTag(raw: string): TagAddResult {
+    const tag = normaliseTagName(raw)
+    const problem = tagNameProblem(tag)
+    if (problem !== null) throw new Error(problem)
+    const key = tagKey(tag)
+    for (const memo of this.memos.values()) {
+      const existing = memo.tags.find((name) => tagKey(name) === key)
+      if (existing !== undefined) return { tag: existing, added: false }
+    }
+    const existing = this.manualTags.find((name) => tagKey(name) === key)
+    if (existing !== undefined) return { tag: existing, added: false }
+    this.manualTags.push(tag)
+    this.tagsDirty = true
+    return { tag, added: true }
+  }
+
+  /**
+   * Delete a tag everywhere: strip it from every memo that carries it, then
+   * drop it from the hand-added vocabulary.
+   *
+   * Only real tag tokens are removed — fenced code, inline code and URLs that
+   * happen to contain `#name` are untouched. `updatedAt` deliberately does not
+   * move: deleting a tag is housekeeping like re-encoding media, not an edit to
+   * the note's own text. The change lands with the normal autosave.
+   * @param raw - the tag to delete (case-insensitive).
+   * @returns the spelling used, how many memos changed, and whether it had been
+   * listed by hand without any memo carrying it.
+   */
+  removeTag(raw: string): TagRemoveResult {
+    const wanted = normaliseTagName(raw)
+    const key = tagKey(wanted)
+    let display = wanted
+    let memos = 0
+    let found = false
+    for (const [id, memo] of this.memos) {
+      const original = memo.tags.find((name) => tagKey(name) === key)
+      if (original === undefined) continue
+      if (!found) {
+        display = original
+        found = true
+      }
+      const content = deleteTag(memo.content, original)
+      if (content === memo.content) continue
+      this.memos.set(id, { ...memo, content, tags: parseTags(content) })
+      this.dirty.add(monthOf(memo.createdAt))
+      memos += 1
+    }
+    const listed = this.manualTags.find((name) => tagKey(name) === key)
+    if (listed !== undefined) {
+      if (!found) display = listed
+      this.manualTags = this.manualTags.filter((name) => tagKey(name) !== key)
+      this.tagsDirty = true
+    }
+    return { tag: display, memos, listed: listed !== undefined }
   }
 
   /**
@@ -1007,7 +1130,7 @@ export class FlomoVault {
    * about shards.
    */
   get hasPendingWrites(): boolean {
-    return this.dirty.size > 0 || this.todosDirty
+    return this.dirty.size > 0 || this.todosDirty || this.tagsDirty
   }
 
   /**
@@ -1099,6 +1222,18 @@ export class FlomoVault {
         })
         this.todoSha = sha
         this.todosDirty = false
+      }
+
+      // The hand-added tag vocabulary, same envelope as the checklist.
+      if (this.tagsDirty) {
+        const body = await seal(this.key, JSON.stringify(this.manualTags))
+        const doc = { v: 1, iv: body.iv, ct: body.ct, updatedAt: new Date().toISOString() }
+        const sha = await this.store.writeText(TAGS_FILE, `${JSON.stringify(doc)}\n`, {
+          sha: this.tagsSha ?? undefined,
+          message: 'flomo: update tags',
+        })
+        this.tagsSha = sha
+        this.tagsDirty = false
       }
       return written
     }

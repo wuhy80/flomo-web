@@ -9,7 +9,16 @@
  */
 
 import { isInsideFence, proseText } from './blocks.ts'
-import { flattenTokens, markupOf, tokenizeInline } from './inline.ts'
+import { flattenTokens, markupOf, tagSpans, tokenizeInline } from './inline.ts'
+
+/** Repository file holding the tags that exist without being used on a memo. */
+export const TAGS_FILE = 'tags.json'
+
+/** Characters a tag may never end with; the tokenizer trims them as punctuation. */
+const TRAILING_PUNCT = /[，。！？；：、,.!?;:)\]）】》"'”’…]$/u
+
+/** A fence line; kept in sync with blocks.ts's own detector. */
+const FENCE_LINE = /^```/
 
 /**
  * Extract the distinct tags from a memo body, in first-appearance order.
@@ -36,6 +45,93 @@ export function parseTags(content: string): string[] {
  */
 export function tagKey(tag: string): string {
   return tag.toLocaleLowerCase()
+}
+
+/**
+ * Clean up a tag name typed by a person.
+ * @param raw - whatever was typed; a leading `#` and surrounding space are fine.
+ * @returns the name without `#` or surrounding whitespace.
+ */
+export function normaliseTagName(raw: string): string {
+  let name = raw.trim()
+  while (name.startsWith('#')) name = name.slice(1).trim()
+  return name
+}
+
+/**
+ * Check a cleaned tag name against the syntax the tokenizer accepts.
+ * @param name - output of {@link normaliseTagName}.
+ * @returns a user-facing reason it cannot be a tag, or null when it can.
+ */
+export function tagNameProblem(name: string): string | null {
+  if (name === '') return '标签不能为空。'
+  if (/\s/u.test(name)) return '标签名中不能有空格。'
+  if (name.includes('#')) return '标签名中不能再包含 #。'
+  if (TRAILING_PUNCT.test(name)) return '标签名不能以标点结尾。'
+  return null
+}
+
+/**
+ * Remove every occurrence of one tag from a memo body, leaving the rest alone.
+ *
+ * Only real tag tokens are touched: fenced code (and the fence lines
+ * themselves), inline code, URLs, and headings' `#` are not tags to the
+ * tokenizer and stay exactly as written. On a line where a tag was removed, the
+ * space it leaves before punctuation or at the end is tidied up
+ * (`读了 #书。` → `读了。`); other lines are returned byte-for-byte.
+ * @param content - the memo body.
+ * @param tag - the tag to strip (case-insensitive, as everywhere else).
+ * @returns the new body, or the same string when nothing matched.
+ */
+export function deleteTag(content: string, tag: string): string {
+  const key = tagKey(tag)
+  const spans = tagSpans(content).filter((span) => tagKey(span.value) === key)
+  if (spans.length === 0) return content
+
+  const lines = content.split('\n')
+  const out: string[] = []
+  let offset = 0
+  let open = false
+  let changed = false
+
+  for (const line of lines) {
+    const lineStart = offset
+    const lineEnd = lineStart + line.length
+    offset = lineEnd + 1
+    if (FENCE_LINE.test(line)) {
+      open = !open
+      out.push(line)
+      continue
+    }
+    if (open) {
+      out.push(line)
+      continue
+    }
+    const here = spans.filter((span) => span.start >= lineStart && span.start < lineEnd)
+    if (here.length === 0) {
+      out.push(line)
+      continue
+    }
+    let result = ''
+    let cursor = lineStart
+    for (const span of here) {
+      if (span.start < cursor) continue
+      result += content.slice(cursor, span.start)
+      cursor = span.end
+    }
+    result += content.slice(cursor, lineEnd)
+    // The removed token sat in prose, so this line is not code: tidy the gap it
+    // left without touching any other line.
+    result = result
+      .replace(/[ \t]+$/u, '')
+      .replace(/[ \t]+([，。！？；：、,.!?;:)\]）】》"'”’…])/gu, '$1')
+      .replace(/[ \t]{2,}/gu, ' ')
+    if (result.trim() === '') result = ''
+    out.push(result)
+    changed = true
+  }
+
+  return changed ? out.join('\n') : content
 }
 
 /** One tag and how often it appears across the corpus. */
