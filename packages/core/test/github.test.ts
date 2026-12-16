@@ -412,20 +412,31 @@ describe('contents client', () => {
     )
   })
 
-  it('falls back to the raw media type when the contents API inlines nothing', async () => {
+  it('reads a file over 1 MB through the git blobs API, not a raw content reload', async () => {
     // What GitHub does for any file over 1 MB: `content: ""`, `encoding: "none"`.
-    // A downscaled photo crosses that line easily, so the reader has to ask for
-    // the bytes a second time instead of reporting a corrupt response.
-    const accepts: Array<string | null> = []
+    // Reloading the contents endpoint with the raw media type is what the docs
+    // suggest, but it answered with the metadata document itself — fields named
+    // name/path/sha/size/url/... then got decoded as the picture. The git blob
+    // endpoint keyed by sha is unambiguous, so that is what the fallback uses.
+    const urls: string[] = []
     const big = client({
-      fetchImpl: (async (_input: unknown, init?: RequestInit) => {
-        const accept = new Headers(init?.headers as HeadersInit).get('Accept')
-        accepts.push(accept)
-        if (accept === 'application/vnd.github.raw') {
-          return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+      fetchImpl: (async (input: unknown) => {
+        const url = String(input)
+        urls.push(url)
+        if (url.includes('/git/blobs/')) {
+          return new Response(
+            JSON.stringify({ content: Buffer.from([1, 2, 3]).toString('base64'), encoding: 'base64' }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
         }
         return new Response(
-          JSON.stringify({ content: '', encoding: 'none', sha: 'sha-big' }),
+          JSON.stringify({
+            content: '',
+            encoding: 'none',
+            sha: 'sha-big',
+            name: 'photo.jpg',
+            path: 'media/2026-12-16/photo.jpg',
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       }) as unknown as typeof fetch,
@@ -433,8 +444,8 @@ describe('contents client', () => {
 
     const blob = await big.readBlob('media/2026-12-16/photo.jpg')
     assert.deepEqual([...(blob?.bytes ?? [])], [1, 2, 3])
-    assert.equal(blob?.sha, 'sha-big', 'the sha still comes from the JSON answer')
-    assert.equal(accepts.length, 2, 'generic JSON first, raw bytes second')
-    assert.equal(accepts[1], 'application/vnd.github.raw')
+    assert.equal(blob?.sha, 'sha-big', 'the sha still comes from the contents answer')
+    assert.equal(urls.length, 2, 'contents JSON first, git blob second')
+    assert.match(urls[1] ?? '', /\/git\/blobs\/sha-big$/)
   })
 })

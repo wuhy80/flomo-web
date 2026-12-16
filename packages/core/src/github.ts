@@ -405,19 +405,26 @@ export class GitHubContentsStore {
       throw new GitHubError('响应缺少 sha 字段。', response.status, path)
     }
     // The Contents API inlines base64 only for files up to 1 MB; anything larger
-    // comes back as `content: ""` with `encoding: "none"`. A downscaled photo
-    // plus base64 easily crosses that line, so fall back to the raw media type,
-    // which streams the bytes at any size the API accepts.
+    // comes back as `content: ""` with `encoding: "none"`. Asking the same
+    // endpoint for `Accept: application/vnd.github.raw` is supposed to stream
+    // the bytes, but some setups answer that with the JSON metadata document
+    // instead (its fields — name/path/sha/size/url/html_url/git_url/download_url
+    // — then end up decoded as if they were the picture). The Git Blobs API is
+    // keyed by the sha we already hold and always answers base64, so use that.
     if (typeof body.content !== 'string' || body.content === '' || body.encoding === 'none') {
-      const raw = await this.doFetch(
-        this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`),
-        { headers: { ...this.headers(), Accept: 'application/vnd.github.raw' } },
+      const blob = await this.doFetch(
+        this.url(`/repos/${this.owner}/${this.repo}/git/blobs/${body.sha}`),
+        { headers: { ...this.headers(), Accept: 'application/vnd.github+json' } },
       )
-      if (raw.status === 404) return null
-      if (!raw.ok) {
-        throw new GitHubError(await this.describe(raw), raw.status, path)
+      if (blob.status === 404) return null
+      if (!blob.ok) {
+        throw new GitHubError(await this.describe(blob), blob.status, path)
       }
-      return { bytes: new Uint8Array(await raw.arrayBuffer()), sha: body.sha }
+      const blobBody = (await blob.json()) as { content?: string; encoding?: string }
+      if (typeof blobBody.content !== 'string' || blobBody.encoding !== 'base64') {
+        throw new GitHubError('Git blob 响应缺少 base64 内容。', blob.status, path)
+      }
+      return { bytes: decodeBytes(blobBody.content), sha: body.sha }
     }
     return { bytes: decodeBytes(body.content), sha: body.sha }
   }
