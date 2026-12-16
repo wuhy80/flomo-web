@@ -574,8 +574,19 @@ export class FlomoVault {
     } catch {
       throw new VaultHeaderError('图片数据无法识别。')
     }
-    if (parsed.v !== 1 || typeof parsed.iv !== 'string' || typeof parsed.ct !== 'string') {
-      throw new VaultHeaderError('图片数据结构无法识别。')
+    // `v` is a version marker, not part of the seal: a payload that only carries
+    // iv/ct is still openable, and rejecting it would strand otherwise fine
+    // media. Anything else gets named by its fields, because "structure" alone
+    // gives nobody anything to act on.
+    if (
+      typeof parsed.iv !== 'string' ||
+      typeof parsed.ct !== 'string' ||
+      (parsed.v !== undefined && parsed.v !== 1)
+    ) {
+      const keys = Object.keys(parsed as Record<string, unknown>).slice(0, 8).join('、')
+      throw new VaultHeaderError(
+        `图片数据结构无法识别（字段：${keys === '' ? '空对象' : keys}）。`,
+      )
     }
     const bytes = await openBytes(this.key, { iv: parsed.iv, ct: parsed.ct })
     return { bytes, mime: typeof parsed.mime === 'string' ? parsed.mime : 'image/jpeg' }
