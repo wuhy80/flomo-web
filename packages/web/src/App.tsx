@@ -319,16 +319,28 @@ export function App(): React.ReactElement {
             <p className="fl-recovery-hint">
               断开只会清除这台设备上保存的 token，仓库里的笔记不受影响。
             </p>
-            <StorageForm
-              initial={config.storage}
-              onSave={(storage) => {
-                const next: WebConfig = { ...config }
-                if (storage === null) delete next.storage
-                else next.storage = storage
-                saveConfig(next)
-                setConfig(next)
-              }}
-            />
+          </div>
+        )
+      }}
+      renderMediaSettings={() => {
+        if (!config) return null
+        const saveStorage = (storage: StorageConfig | null): void => {
+          const next: WebConfig = { ...config }
+          if (storage === null) delete next.storage
+          else next.storage = storage
+          saveConfig(next)
+          setConfig(next)
+        }
+        return (
+          <div className="fl-card-lg">
+            <div className="fl-recovery-title" style={{ color: 'var(--flomo-text)' }}>
+              图片处理
+            </div>
+            <p className="fl-review-note" style={{ marginTop: 8 }}>
+              图片仍会先在本地加密再上传。这里选择新图放到哪里（对象存储或仓库）、
+              把仓库里的旧图迁到桶里，以及把旧格式重新压成 WebP、查看当前占用。
+            </p>
+            <StorageForm initial={config.storage} onSave={saveStorage} />
             {config.storage === undefined ? null : (
               <MediaMigration session={session} enabled />
             )}

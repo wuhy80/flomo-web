@@ -58,8 +58,14 @@ export interface FlomoAppProps {
   brand?: string
   /** Hide the settings row when the host owns configuration. */
   showSettings?: boolean
-  /** Extra settings content supplied by the host. */
+  /** Extra settings content supplied by the host (general tab). */
   renderSettingsExtra?: () => React.ReactNode
+  /**
+   * Host-supplied image handling, shown on its own settings tab: object-storage
+   * configuration, migration and recompression live here in the web app. Absent
+   * on hosts that do not own their media, where the tab disappears too.
+   */
+  renderMediaSettings?: () => React.ReactNode
   /**
    * Rendered when the backend has no repository configured yet.
    *
@@ -125,6 +131,7 @@ export function FlomoApp({
   brand = 'flomo',
   showSettings = true,
   renderSettingsExtra,
+  renderMediaSettings,
   renderUnconfigured,
   onResetConnection,
   tokenExpiresAt = null,
@@ -199,6 +206,22 @@ export function FlomoApp({
   // has actually mounted with it, then dropped — so a later remount of the
   // composer never resurrects text the user may already have sent or edited.
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig())
+  /** Which settings tab is showing; only ever set by clicking a tab button. */
+  const [settingsTab, setSettingsTab] = useState<'general' | 'media' | 'tags'>('general')
+  const hasTagManager = session.addTag !== undefined && session.removeTag !== undefined
+  const settingsTabs: Array<{ id: 'general' | 'media' | 'tags'; label: string }> = [
+    { id: 'general', label: '通用' },
+    ...(renderMediaSettings !== undefined ? [{ id: 'media' as const, label: '图片处理' }] : []),
+    ...(hasTagManager ? [{ id: 'tags' as const, label: '标签管理' }] : []),
+  ]
+  // A host without one of the features cannot land on its tab (e.g. preferences
+  // carried over from another build); fall back rather than render nothing.
+  const activeSettingsTab =
+    settingsTab === 'media' && renderMediaSettings === undefined
+      ? 'general'
+      : settingsTab === 'tags' && !hasTagManager
+        ? 'general'
+        : settingsTab
   const [aiSaved, setAiSaved] = useState(false)
   const [reviewScope, setReviewScope] = useState<ReviewScope>(() => loadReviewScope())
   const [composePreset, setComposePreset] = useState<string | null>(() => {
@@ -915,6 +938,28 @@ export function FlomoApp({
 
           {view.kind === 'settings' ? (
             <>
+              <div className="fl-settings-tabs" role="tablist" aria-label="设置分类">
+                {settingsTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    id={`settings-tab-${tab.id}`}
+                    aria-selected={activeSettingsTab === tab.id}
+                    aria-controls={`settings-panel-${tab.id}`}
+                    data-active={activeSettingsTab === tab.id ? 'true' : 'false'}
+                    onClick={() => setSettingsTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {activeSettingsTab === 'general' ? (
+                <div
+                  role="tabpanel"
+                  id="settings-panel-general"
+                  aria-labelledby="settings-tab-general"
+                >
               <div className="fl-card-lg">
                 <div className="fl-stats-strip" style={{ marginTop: 0 }}>
                   <span>
@@ -994,16 +1039,6 @@ export function FlomoApp({
                 ) : null}
               </div>
               {renderSettingsExtra?.()}
-              {session.addTag !== undefined && session.removeTag !== undefined ? (
-                <div className="fl-card-lg" style={{ marginTop: 16 }}>
-                  <h3 className="fl-settings-title">标签管理</h3>
-                  <TagManager
-                    tags={snapshot.tags}
-                    onAdd={(tag) => session.addTag!(tag)}
-                    onRemove={(tag) => session.removeTag!(tag)}
-                  />
-                </div>
-              ) : null}
               <div className="fl-card-lg" style={{ marginTop: 16 }}>
                 <h3 className="fl-settings-title">AI 洞察服务</h3>
                 <p className="fl-review-note">
@@ -1070,6 +1105,35 @@ export function FlomoApp({
                   {aiSaved ? <span className="fl-recovery-hint">已保存 ✓</span> : null}
                 </div>
               </div>
+                </div>
+              ) : null}
+              {activeSettingsTab === 'media' && renderMediaSettings !== undefined ? (
+                <div
+                  role="tabpanel"
+                  id="settings-panel-media"
+                  aria-labelledby="settings-tab-media"
+                >
+                  {renderMediaSettings()}
+                </div>
+              ) : null}
+              {activeSettingsTab === 'tags' &&
+              session.addTag !== undefined &&
+              session.removeTag !== undefined ? (
+                <div
+                  role="tabpanel"
+                  id="settings-panel-tags"
+                  aria-labelledby="settings-tab-tags"
+                >
+                  <div className="fl-card-lg">
+                    <h3 className="fl-settings-title">标签管理</h3>
+                    <TagManager
+                      tags={snapshot.tags}
+                      onAdd={(tag) => session.addTag!(tag)}
+                      onRemove={(tag) => session.removeTag!(tag)}
+                    />
+                  </div>
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>

@@ -2,10 +2,12 @@
  * The tag manager in Settings: add a tag to the vocabulary, delete a tag
  * everywhere it appears.
  *
- * Deletion is the destructive one, so each row asks for confirmation inline
- * before anything is written; a tag that a memo still carries says how many
- * notes will lose it. Adding an existing tag is harmless and just reports the
- * spelling already stored.
+ * Deletion is the destructive one, so pressing 删除 opens a floating
+ * confirmation dialog over the page: it names the tag, says how many notes will
+ * lose it, and only the dialog's own 删除 button performs the change. Escape,
+ * clicking the backdrop or 取消 all dismiss without writing anything; 取消 is
+ * focused by default so Enter never deletes by accident. Adding an existing tag
+ * is harmless and just reports the spelling already stored.
  *
  * @module @flomo/ui/TagManager
  */
@@ -27,13 +29,14 @@ export interface TagManagerProps {
 /**
  * The tag management card body.
  * @param props - the list and the two mutations.
- * @returns the form, the vocabulary list and status lines.
+ * @returns the form, the vocabulary list, status lines and the delete dialog.
  */
 export function TagManager({ tags, onAdd, onRemove }: TagManagerProps): React.ReactElement {
   const [draft, setDraft] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [confirming, setConfirming] = useState<string | null>(null)
+  /** The tag whose delete dialog is open; null when no dialog is showing. */
+  const [pending, setPending] = useState<TagStat | null>(null)
 
   const add = (): void => {
     setNotice(null)
@@ -55,12 +58,12 @@ export function TagManager({ tags, onAdd, onRemove }: TagManagerProps): React.Re
     }
   }
 
-  const remove = (tag: string): void => {
+  const confirmDelete = (stat: TagStat): void => {
     setNotice(null)
     setError(null)
+    setPending(null)
     try {
-      const result = onRemove(tag)
-      setConfirming(null)
+      const result = onRemove(stat.tag)
       const parts: string[] = []
       if (result.memos > 0) parts.push(`已从 ${result.memos} 条笔记的正文中移除 #${result.tag}`)
       if (result.listed) parts.push(`已从标签列表删除 #${result.tag}`)
@@ -108,12 +111,6 @@ export function TagManager({ tags, onAdd, onRemove }: TagManagerProps): React.Re
           {error}
         </div>
       ) : null}
-      {confirming !== null ? (
-        <p className="fl-recovery-hint" style={{ marginTop: 8 }}>
-          确认删除 <strong>#{confirming}</strong>？会从所有带这个标签的笔记正文里移除它，
-          保存后其他设备同步生效。
-        </p>
-      ) : null}
 
       {tags.length === 0 ? (
         <p className="fl-recovery-hint" style={{ marginTop: 12 }}>
@@ -125,7 +122,7 @@ export function TagManager({ tags, onAdd, onRemove }: TagManagerProps): React.Re
             listStyle: 'none',
             margin: '12px 0 0',
             padding: 0,
-            maxHeight: 320,
+            maxHeight: 360,
             overflowY: 'auto',
           }}
         >
@@ -149,41 +146,101 @@ export function TagManager({ tags, onAdd, onRemove }: TagManagerProps): React.Re
               <span className="fl-review-note" style={{ whiteSpace: 'nowrap' }}>
                 {stat.count} 条
               </span>
-              {confirming === stat.tag ? (
-                <>
-                  <button
-                    type="button"
-                    className="fl-button fl-button-danger"
-                    onClick={() => remove(stat.tag)}
-                  >
-                    确认删除
-                  </button>
-                  <button
-                    type="button"
-                    className="fl-button"
-                    onClick={() => setConfirming(null)}
-                  >
-                    取消
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="fl-button"
-                  aria-label={`删除标签 ${stat.tag}`}
-                  onClick={() => {
-                    setConfirming(stat.tag)
-                    setNotice(null)
-                    setError(null)
-                  }}
-                >
-                  删除
-                </button>
-              )}
+              <button
+                type="button"
+                className="fl-button"
+                aria-label={`删除标签 ${stat.tag}`}
+                onClick={() => {
+                  setNotice(null)
+                  setError(null)
+                  setPending(stat)
+                }}
+              >
+                删除
+              </button>
             </li>
           ))}
         </ul>
       )}
+
+      {pending !== null ? (
+        <div
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPending(null)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              setPending(null)
+            }
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1300,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            background: 'rgba(20, 20, 20, 0.38)',
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tag-delete-title"
+            aria-describedby="tag-delete-desc"
+            style={{
+              width: 'min(400px, 100%)',
+              padding: 22,
+              borderRadius: 14,
+              background: 'var(--flomo-bg, #fff)',
+              color: 'var(--flomo-text, #2b2b2b)',
+              boxShadow: '0 18px 50px rgba(0, 0, 0, 0.24)',
+            }}
+          >
+            <h3
+              id="tag-delete-title"
+              className="fl-settings-title"
+              style={{ marginTop: 0, overflowWrap: 'anywhere' }}
+            >
+              删除标签 #{pending.tag}？
+            </h3>
+            <p id="tag-delete-desc" className="fl-review-note" style={{ marginTop: 8 }}>
+              {pending.count > 0
+                ? `会从 ${pending.count} 条笔记的正文里移除这个标签。`
+                : '这个标签是手动添加的，目前没有笔记使用它。'}
+              只删标签本身，代码块、行内代码和链接里的 # 不受影响；保存后其他设备同步生效。
+              删除后无法一键恢复，只能手动重新加上。
+            </p>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: 8,
+                marginTop: 18,
+              }}
+            >
+              <button
+                type="button"
+                className="fl-button"
+                autoFocus
+                onClick={() => setPending(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="fl-button fl-button-danger"
+                onClick={() => confirmDelete(pending)}
+              >
+                删除标签
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

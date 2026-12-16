@@ -3587,6 +3587,40 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 
 .fl-settings-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 
+/* The settings category switch: quiet pill tabs, the active one lifted. */
+.fl-settings-tabs {
+  display: flex;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 16px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--flomo-input-bg);
+}
+
+.fl-settings-tabs button {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--flomo-text-soft);
+  padding: 6px 18px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fl-settings-tabs button:hover { color: var(--flomo-text); }
+
+.fl-settings-tabs button[data-active="true"] {
+  background: var(--flomo-bg);
+  color: var(--flomo-text);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
 /* ── misc ────────────────────────────────────────────────────────────── */
 
 .fl-loading { padding: 80px 0; text-align: center; color: var(--flomo-text-faint); font-size: 14px; }
