@@ -12,6 +12,7 @@ import { afterEach, describe, it } from 'node:test'
 import {
   fileFromImageUrl,
   imageSourcesInHtml,
+  prepareImage,
   readClipboardImages,
 } from '../src/image-attach.ts'
 
@@ -155,5 +156,69 @@ describe('fileFromImageUrl', () => {
       throw new TypeError('Failed to fetch')
     }) as unknown as typeof fetch
     assert.equal(await fileFromImageUrl('https://example.com/x.png'), null)
+  })
+})
+
+describe('prepareImage compression', () => {
+  const originalDocument = (globalThis as Record<string, unknown>).document
+  const originalBitmap = (globalThis as Record<string, unknown>).createImageBitmap
+
+  afterEach(() => {
+    ;(globalThis as Record<string, unknown>).document = originalDocument
+    ;(globalThis as Record<string, unknown>).createImageBitmap = originalBitmap
+  })
+
+  /**
+   * Install a canvas whose encoder returns `output` bytes.
+   * @param output - what toBlob should hand back.
+   * @param type - the MIME type that encoder claims to produce.
+   */
+  function canvasReturning(output: Uint8Array, type: string): void {
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: () => {} }),
+      toBlob: (callback: (blob: Blob | null) => void, requested: string) => {
+        // Honest browser behaviour: an unsupported WebP request falls back to PNG.
+        const produced = requested === 'image/webp' && type !== 'image/webp' ? 'image/png' : type
+        callback(new Blob([output as unknown as BlobPart], { type: produced }))
+      },
+    }
+    ;(globalThis as Record<string, unknown>).document = { createElement: () => canvas }
+    ;(globalThis as Record<string, unknown>).createImageBitmap = async () => ({
+      width: 100,
+      height: 100,
+      close: () => {},
+    })
+  }
+
+  it('adopts the WebP output when it is smaller than the source PNG', async () => {
+    const output = new Uint8Array(30).fill(7)
+    canvasReturning(output, 'image/webp')
+    const source = new File([new Uint8Array(100)], 'shot.png', { type: 'image/png' })
+
+    const result = await prepareImage(source)
+    assert.equal(typeof result, 'object')
+    assert.equal((result as { mime: string }).mime, 'image/webp')
+    assert.equal((result as { bytes: Uint8Array }).bytes.length, 30)
+  })
+
+  it('keeps the original when re-encoding would make the file larger', async () => {
+    canvasReturning(new Uint8Array(500).fill(1), 'image/webp')
+    const source = new File([new Uint8Array(100).fill(2)], 'tiny.png', { type: 'image/png' })
+
+    const result = (await prepareImage(source)) as { bytes: Uint8Array; mime: string }
+    assert.equal(result.mime, 'image/png')
+    assert.equal(result.bytes.length, 100)
+    assert.equal(result.bytes[0], 2)
+  })
+
+  it('leaves an animated GIF byte-for-byte alone', async () => {
+    canvasReturning(new Uint8Array(10), 'image/webp')
+    const source = new File([new Uint8Array(100).fill(3)], 'anim.gif', { type: 'image/gif' })
+
+    const result = (await prepareImage(source)) as { bytes: Uint8Array; mime: string }
+    assert.equal(result.mime, 'image/gif')
+    assert.equal(result.bytes.length, 100)
   })
 })

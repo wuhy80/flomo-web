@@ -24,6 +24,15 @@ export const MAX_EDGE = 2048
 /** Largest raw image accepted, in bytes; pastes beyond it are refused. */
 export const MAX_BYTES = 8 * 1024 * 1024
 
+/**
+ * Re-encoded images above this size get a second pass at lower quality.
+ * Chosen well below the 8MB refusal line so a big photo still lands safely.
+ */
+const TARGET_BYTES = 1.5 * 1024 * 1024
+
+/** WebP quality for the first pass; good for screenshots, still small. */
+const QUALITY = 0.82
+
 /** One image that passed validation and downscaling, awaiting upload. */
 export interface PreparedImage {
   bytes: Uint8Array
@@ -40,26 +49,54 @@ export type PastedImage =
   | { kind: 'remote-url'; url: string }
 
 /**
- * Downscale an image through a canvas so a phone photo does not become a
- * multi-megabyte upload.
+ * Re-encode an image through a canvas so what gets encrypted stays small.
+ *
+ * Two savings stack here. Scaling caps the pixel count for a phone photo, and
+ * WebP replaces the source encoding — a PNG screenshot typically shrinks to
+ * roughly a quarter, while alpha (the reason the screenshot was a PNG) is
+ * preserved. Browsers that cannot encode WebP hand the PNG back, which is
+ * detected by its type and retried as JPEG (or left as PNG when the source may
+ * carry transparency). A result no smaller than the source is discarded by the
+ * caller, so re-encoding never makes the stored file bigger.
  * @param bitmap - the decoded image.
- * @param mime - the output MIME type.
- * @returns the re-encoded bytes, and whether anything was downscaled.
+ * @param mime - the source MIME type.
+ * @returns the candidate bytes and scale, or null when the canvas is unavailable.
  */
-async function downscale(bitmap: ImageBitmap, mime: string): Promise<Uint8Array | null> {
+async function reencode(
+  bitmap: ImageBitmap,
+  mime: string,
+): Promise<{ bytes: Uint8Array; mime: string; scaled: boolean } | null> {
   const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height))
-  if (scale >= 1) return null
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale))
   const context = canvas.getContext('2d')
   if (context === null) return null
   context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, mime === 'image/png' ? 'image/png' : 'image/jpeg', 0.85),
-  )
+
+  const toBlob = (type: string, quality?: number): Promise<Blob | null> =>
+    new Promise((resolve) => canvas.toBlob(resolve, type, quality))
+
+  let blob = await toBlob('image/webp', QUALITY)
+  if (blob === null || blob.type !== 'image/webp') {
+    // No WebP encoder: JPEG is the small answer for opaque sources, PNG stays
+    // only where the source was PNG (it may have an alpha channel to keep).
+    blob = mime === 'image/png' ? await toBlob('image/png') : await toBlob('image/jpeg', 0.85)
+  }
   if (blob === null) return null
-  return new Uint8Array(await blob.arrayBuffer())
+
+  let bytes = new Uint8Array(await blob.arrayBuffer())
+  // Still heavy after the first pass: drop quality before giving up the pixels.
+  for (const quality of [0.65, 0.5]) {
+    if (bytes.length <= TARGET_BYTES || blob.type === 'image/png') break
+    const smaller = await toBlob(blob.type, quality)
+    if (smaller === null) break
+    const next = new Uint8Array(await smaller.arrayBuffer())
+    if (next.length >= bytes.length) break
+    bytes = next
+    blob = smaller
+  }
+  return { bytes, mime: blob.type, scaled: scale < 1 }
 }
 
 /**
@@ -72,14 +109,17 @@ export async function prepareImage(file: File): Promise<PreparedImage | string> 
   if (file.size > MAX_BYTES) return '图片超过 8MB，请压缩后再试。'
   let bytes = new Uint8Array(await file.arrayBuffer())
   let mime = file.type
+  // An animated GIF or a vector is a format, not just pixels: re-encoding would
+  // flatten the animation or rasterize the SVG. Keep those byte-for-byte.
+  if (mime === 'image/gif' || mime === 'image/svg+xml') return { bytes, mime }
   try {
     const bitmap = await createImageBitmap(file)
-    const smaller = await downscale(bitmap, mime)
-    if (smaller !== null) {
-      bytes = smaller
-      mime = mime === 'image/png' ? 'image/png' : 'image/jpeg'
-    }
+    const out = await reencode(bitmap, mime)
     bitmap.close()
+    if (out !== null && (out.bytes.length < bytes.length || out.scaled)) {
+      bytes = out.bytes
+      mime = out.mime
+    }
   } catch {
     // Undecodable or no canvas: the raw bytes are still worth a try.
   }
