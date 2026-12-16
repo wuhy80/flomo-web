@@ -28,10 +28,11 @@ import {
 import type { CacheArea, ExternalMediaStore, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
 
 import { clearTrust, loadTrust, saveTrust } from './device-trust.ts'
-import { prepareImage } from './image-attach.ts'
+import { MAX_EDGE, prepareImage, trialEncode } from './image-attach.ts'
 import { describeError } from './session.ts'
 import type {
   FlomoSession,
+  ImageStats,
   SessionSnapshot,
   TodoQuickFields,
   UnlockOptions,
@@ -399,6 +400,64 @@ export class GitHubVaultSession implements FlomoSession {
     }
 
     return { compressed, skipped, failed, savedBytes }
+  }
+
+  /** {@inheritDoc FlomoSession.mediaStats} */
+  async mediaStats(onProgress?: (done: number, total: number) => void): Promise<ImageStats> {
+    const vault = this.vault
+    if (vault === null) throw new Error('请先解锁保险库。')
+
+    const refs = vault.imageRefs()
+    let failed = 0
+    let originalBytes = 0
+    let storedBytes = 0
+    const byMime = new Map<string, { count: number; bytes: number }>()
+    // Two alternatives worth quoting; the second keeps today's quality and only
+    // shrinks the pixels, so text-heavy screenshots lose the least detail.
+    const trials = [
+      { label: '质量 0.70、最长边 2048', edge: MAX_EDGE, quality: 0.7, total: 0 },
+      { label: '质量 0.82、最长边 1600', edge: 1600, quality: 0.82, total: 0 },
+    ]
+
+    let done = 0
+    for (const ref of refs) {
+      try {
+        const stored = await vault.readStoredPayload(ref)
+        storedBytes += stored.bytes.length
+        const { bytes, mime } = await vault.readImage(ref)
+        originalBytes += bytes.length
+        const bucket = byMime.get(mime) ?? { count: 0, bytes: 0 }
+        bucket.count += 1
+        bucket.bytes += bytes.length
+        byMime.set(mime, bucket)
+        for (const trial of trials) {
+          const encoded = await trialEncode(bytes, mime, trial.edge, trial.quality)
+          // Same rule as the rewrite pass: an image only counts as smaller if
+          // the trial really is smaller; otherwise keep its current size.
+          trial.total +=
+            encoded !== null && encoded.length < bytes.length ? encoded.length : bytes.length
+        }
+      } catch {
+        failed += 1
+      }
+      done += 1
+      onProgress?.(done, refs.length)
+    }
+
+    return {
+      images: refs.length,
+      failed,
+      originalBytes,
+      storedBytes,
+      byMime: [...byMime.entries()]
+        .map(([mime, value]) => ({ mime, ...value }))
+        .sort((a, b) => b.bytes - a.bytes),
+      estimates: trials.map((trial) => ({
+        label: trial.label,
+        bytes: trial.total,
+        savedBytes: Math.max(0, originalBytes - trial.total),
+      })),
+    }
   }
 
   /** {@inheritDoc FlomoSession.dismissRecovery} */

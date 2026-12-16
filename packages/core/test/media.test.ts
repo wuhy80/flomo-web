@@ -119,6 +119,33 @@ describe('replacing an image in place', () => {
   })
 })
 
+describe('reading stored payloads for stats', () => {
+  it('returns the sealed envelope and sha for a repository image', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const ref = await vault.addImage(new Uint8Array([1, 2, 3]), 'image/png', '2026-12-09')
+
+    const stored = await vault.readStoredPayload(ref)
+    assert.match(stored.sha ?? '', /^sha-/)
+    const parsed = JSON.parse(new TextDecoder().decode(stored.bytes)) as Record<string, unknown>
+    assert.equal(parsed.v, 1)
+    assert.equal(parsed.mime, 'image/png')
+    assert.ok(stored.bytes.length > 3, 'the stored form is larger than the picture itself')
+  })
+
+  it('returns the bucket payload and no sha for an r2 image', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    vault.attachMediaStore(fakeMedia())
+    const ref = await vault.addImage(new Uint8Array([1, 2, 3]), 'image/webp', '2026-12-09')
+
+    const stored = await vault.readStoredPayload(ref)
+    assert.equal(stored.sha, undefined)
+    const parsed = JSON.parse(new TextDecoder().decode(stored.bytes)) as Record<string, unknown>
+    assert.equal(parsed.mime, 'image/webp')
+  })
+})
+
 describe('migrating repository media', () => {
   /** Build a vault with one inline ref and one legacy attachments entry. */
   async function seeded(): Promise<{

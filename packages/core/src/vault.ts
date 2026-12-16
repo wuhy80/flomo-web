@@ -652,6 +652,28 @@ export class FlomoVault {
   }
 
   /**
+   * Read the sealed payload of any image, no matter where it is stored.
+   *
+   * Stats need both numbers: the bytes on disk (what the repository or bucket
+   * charges for) and, via {@link readImage}, the decrypted bytes. Keeping this
+   * separate from {@link readSealedMedia} lets the repository-only migration
+   * stay strict about refs it is allowed to touch.
+   * @param ref - the media ref a memo carries.
+   * @returns the payload exactly as stored (JSON envelope), with its sha when
+   * the repository provided one.
+   * @throws {VaultHeaderError} when the ref is invalid or the blob is absent.
+   */
+  async readStoredPayload(ref: string): Promise<{ bytes: Uint8Array; sha?: string }> {
+    if (isExternalMediaRef(ref)) {
+      if (this.externalMedia === null) {
+        throw new VaultHeaderError('这张图片存在对象存储里，但本设备还没配置。')
+      }
+      return { bytes: await this.externalMedia.get(ref) }
+    }
+    return await this.readSealedMedia(ref)
+  }
+
+  /**
    * Read one sealed image out of the repository, without decrypting it.
    *
    * Migration moves ciphertext verbatim: the bytes are already sealed under the

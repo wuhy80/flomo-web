@@ -1,11 +1,11 @@
 /**
- * One-time re-encode of images that were stored before uploads switched to
- * WebP.
+ * Settings blocks for images that were stored before uploads switched to WebP:
+ * one to re-encode them in place, one to measure what is there now and what
+ * lowering quality or the edge limit could still save.
  *
- * Only images that come out meaningfully smaller are rewritten; the ref stays
- * the same, so no memo text changes. Repository files keep their old blob in
- * Git history (only new commits get smaller), while bucket objects are replaced
- * outright — the hint says so instead of promising a smaller repository.
+ * Measurements are read-only: the estimates are trial encodes in a canvas that
+ * are never uploaded. The rewrite pass only replaces images that come out
+ * meaningfully smaller, and repository files keep their old blob in Git history.
  *
  * @module @flomo/web/MediaRecompress
  */
@@ -13,7 +13,7 @@
 import type * as React from 'react'
 import { useState } from 'react'
 
-import type { GitHubVaultSession } from '@flomo/ui'
+import type { GitHubVaultSession, ImageStats } from '@flomo/ui'
 
 export interface MediaRecompressProps {
   /** The live session; null before a repository is connected. */
@@ -27,19 +27,34 @@ export interface MediaRecompressProps {
  */
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${Math.round(bytes / 1024)} KB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** Friendly names for the formats the vault actually stores. */
+function formatName(mime: string): string {
+  if (mime === 'image/webp') return 'WebP'
+  if (mime === 'image/jpeg') return 'JPEG'
+  if (mime === 'image/png') return 'PNG'
+  if (mime === 'image/gif') return 'GIF'
+  if (mime === 'image/svg+xml') return 'SVG'
+  return mime.replace('image/', '').toUpperCase()
 }
 
 /**
- * The recompress control.
+ * The recompress + stats controls.
  * @param props - the session.
- * @returns the button and its progress line.
+ * @returns the buttons, progress lines and results.
  */
 export function MediaRecompress({ session }: MediaRecompressProps): React.ReactElement {
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [result, setResult] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const [statsRunning, setStatsRunning] = useState(false)
+  const [statsProgress, setStatsProgress] = useState<{ done: number; total: number } | null>(null)
+  const [stats, setStats] = useState<ImageStats | null>(null)
+  const [statsError, setStatsError] = useState<string | null>(null)
 
   const run = (): void => {
     if (session === null || running) return
@@ -49,9 +64,14 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
     setProgress({ done: 0, total: 0 })
     void (async () => {
       try {
-        const { compressed, skipped, failed, savedBytes } = await session.recompressMedia?.(
-          (done, total) => setProgress({ done, total }),
-        ) ?? { compressed: 0, skipped: 0, failed: 0, savedBytes: 0 }
+        const outcome = await session.recompressMedia?.((done, total) =>
+          setProgress({ done, total }),
+        )
+        if (outcome === undefined) {
+          setError('当前会话不支持重新压缩。')
+          return
+        }
+        const { compressed, skipped, failed, savedBytes } = outcome
         setResult(
           `重新压缩 ${compressed} 张，省下 ${formatBytes(savedBytes)}；` +
             `${skipped} 张已经够小，${failed} 张读取失败。`,
@@ -61,6 +81,31 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
       } finally {
         setRunning(false)
         setProgress(null)
+      }
+    })()
+  }
+
+  const measure = (): void => {
+    if (session === null || statsRunning) return
+    setStatsRunning(true)
+    setStatsError(null)
+    setStats(null)
+    setStatsProgress({ done: 0, total: 0 })
+    void (async () => {
+      try {
+        const outcome = await session.mediaStats?.((done, total) =>
+          setStatsProgress({ done, total }),
+        )
+        if (outcome === undefined) {
+          setStatsError('当前会话不支持统计。')
+          return
+        }
+        setStats(outcome)
+      } catch (caught) {
+        setStatsError(caught instanceof Error ? caught.message : '统计失败，请重试。')
+      } finally {
+        setStatsRunning(false)
+        setStatsProgress(null)
       }
     })()
   }
@@ -90,7 +135,7 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
         </div>
       ) : null}
 
-      <div style={{ marginTop: 12 }}>
+      <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <button
           type="button"
           className="fl-button fl-button-primary"
@@ -99,7 +144,66 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
         >
           {running ? '压缩中…' : '重新压缩旧图片'}
         </button>
+        <button
+          type="button"
+          className="fl-button"
+          disabled={statsRunning || session === null}
+          onClick={measure}
+        >
+          {statsRunning ? '统计中…' : '统计当前图片'}
+        </button>
       </div>
+
+      {statsProgress !== null ? (
+        <p className="fl-recovery-hint">
+          {statsProgress.total === 0
+            ? '正在读取图片列表…'
+            : `正在测量并试算 ${statsProgress.done} / ${statsProgress.total}…`}
+        </p>
+      ) : null}
+      {statsError !== null ? (
+        <div className="fl-gate-error" role="alert">
+          {statsError}
+        </div>
+      ) : null}
+      {stats !== null ? (
+        <div className="fl-review-note" style={{ marginTop: 10 }}>
+          <p>
+            共 <strong>{stats.images}</strong> 张图片
+            {stats.failed > 0 ? `（其中 ${stats.failed} 张读取失败，未计入）` : ''}：
+          </p>
+          <p>
+            解密后（图片本身）合计 <strong>{formatBytes(stats.originalBytes)}</strong>；
+            存储占用（加密后的 JSON，含 base64）合计{' '}
+            <strong>{formatBytes(stats.storedBytes)}</strong>。
+          </p>
+          {stats.byMime.length > 0 ? (
+            <p>
+              按格式：
+              {stats.byMime
+                .map((bucket) => `${formatName(bucket.mime)} ${bucket.count} 张 · ${formatBytes(bucket.bytes)}`)
+                .join(' ｜ ')}
+            </p>
+          ) : null}
+          {stats.estimates.length > 0 ? (
+            <>
+              <p style={{ marginTop: 6 }}>如果进一步降低（只是试算，不会改动任何东西）：</p>
+              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                {stats.estimates.map((estimate) => (
+                  <li key={estimate.label}>
+                    {estimate.label} → 约 {formatBytes(estimate.bytes)}，再省约{' '}
+                    <strong>{formatBytes(estimate.savedBytes)}</strong>（解密后口径）
+                  </li>
+                ))}
+              </ul>
+              <p className="fl-recovery-hint" style={{ marginTop: 6 }}>
+                试算把每张图实际编码一遍后取较小者；真正替换时仍按「至少省 16KB 且 15%」的
+                门槛，所以实际节省可能略低于估算。实际存储还要再乘约 1.34（加密 + base64）。
+              </p>
+            </>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }

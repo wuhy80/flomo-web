@@ -100,6 +100,49 @@ async function reencode(
 }
 
 /**
+ * Encode a trial variant of an already-decrypted image, for the stats panel.
+ *
+ * Never stores anything: the caller compares the result with the current bytes
+ * to answer "what if quality were 0.70" or "what if the long edge were 1600".
+ * Formats that are never re-encoded (GIF, SVG) and anything the browser cannot
+ * decode return null, which callers treat as "no change".
+ * @param bytes - the decrypted image bytes.
+ * @param mime - their MIME type.
+ * @param edge - the longest edge for this trial.
+ * @param quality - the WebP quality for this trial.
+ * @returns the encoded bytes, or null when no estimate is possible.
+ */
+export async function trialEncode(
+  bytes: Uint8Array,
+  mime: string,
+  edge: number,
+  quality: number,
+): Promise<Uint8Array | null> {
+  if (mime === 'image/gif' || mime === 'image/svg+xml') return null
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes as unknown as BlobPart], { type: mime }))
+    const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const context = canvas.getContext('2d')
+    if (context === null) {
+      bitmap.close()
+      return null
+    }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    bitmap.close()
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/webp', quality),
+    )
+    if (blob === null || blob.type !== 'image/webp') return null
+    return new Uint8Array(await blob.arrayBuffer())
+  } catch {
+    return null
+  }
+}
+
+/**
  * Turn a picked or pasted file into uploadable bytes.
  * @param file - the image file.
  * @returns the bytes and MIME, or a human-readable refusal.

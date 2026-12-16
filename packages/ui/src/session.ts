@@ -91,6 +91,34 @@ export interface UnlockOptions {
   remember?: boolean
 }
 
+/** One MIME type's share of the stored images. */
+export interface ImageStatsBucket {
+  mime: string
+  count: number
+  /** Decrypted bytes, i.e. the picture itself. */
+  bytes: number
+}
+
+/** What the notebook's images weigh right now, and what could still go. */
+export interface ImageStats {
+  /** Unique media refs found in memos (repository and bucket). */
+  images: number
+  /** Refs that could not be read; excluded from every byte total below. */
+  failed: number
+  /** Sum of decrypted image bytes. */
+  originalBytes: number
+  /** Sum of payload bytes as stored (JSON envelope + base64). */
+  storedBytes: number
+  /** Breakdown by current MIME type, largest first. */
+  byMime: ImageStatsBucket[]
+  /**
+   * Trial encodes at other settings. `bytes` is the decrypted total if every
+   * image were rewritten to the smaller of (current, trial); `savedBytes` is
+   * what that takes off `originalBytes`.
+   */
+  estimates: Array<{ label: string; bytes: number; savedBytes: number }>
+}
+
 /** The contract {@link FlomoApp} drives. */
 export interface FlomoSession {
   subscribe(listener: () => void): () => void
@@ -152,6 +180,17 @@ export interface FlomoSession {
     failed: number
     savedBytes: number
   }>
+  /**
+   * Measure the images as stored now and trial-encode a couple of alternatives.
+   *
+   * Read-only: nothing is written. Each non-GIF/SVG image is decrypted once and
+   * re-encoded in a canvas for every estimate, so this is slower than its
+   * output suggests on large notebooks.
+   * Absent on backends that do not own their images.
+   * @param onProgress - called after each image with the running count.
+   * @returns totals, per-MIME breakdown and the estimate trials.
+   */
+  mediaStats?(onProgress?: (done: number, total: number) => void): Promise<ImageStats>
   /** Clear the just-created recovery code after the user has stored it. */
   dismissRecovery(): void
   /** Re-probe the remote, e.g. after fixing credentials. */
