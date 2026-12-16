@@ -251,20 +251,17 @@ export const FLOMO_CSS = `
 /* ── main column ─────────────────────────────────────────────────────── */
 
 .fl-main {
-  /* Shrink-wraps to the feed's width (at most 70% of the viewport) so the gap
-     between the columns stays a gap instead of becoming centring space, and to
-     the feed's height so the page — not the column — is what scrolls. */
+  /* One width for every view. It used to be min(70vw, 860px) here and wider on
+     the TODO page, which made the centred sidebar and feed jump sideways every
+     time the two views were switched. The TODO width is now the house width:
+     shrink-wraps to the column (at most 86% of the viewport / 1240px) so the
+     gap between the columns stays a gap instead of becoming centring space, and
+     to the column's height so the page — not the column — is what scrolls. */
   flex: 0 1 auto;
   align-self: flex-start;
-  width: min(70vw, 860px);
+  width: min(86vw, 1240px);
   min-width: 0;
   overflow-x: hidden;
-}
-
-/* The TODO checklist reads better wide: long task titles and markdown
-   descriptions get the room the memo feed doesn't need. */
-.fl-main-wide {
-  width: min(86vw, 1240px);
 }
 
 .fl-column {

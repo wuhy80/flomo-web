@@ -550,7 +550,9 @@ export function FlomoApp({
         showSettings={showSettings}
       />
 
-      <main className={view.kind === 'todo' ? 'fl-main fl-main-wide' : 'fl-main'}>
+      {/* Same width on every view (set by .fl-main), so switching between the
+          memo feed and TODO never shifts the sidebar or reflows the page. */}
+      <main className="fl-main">
         <div className="fl-column">
           <div className="fl-column-head">
             <div className="fl-title-wrap" ref={titleMenu}>
