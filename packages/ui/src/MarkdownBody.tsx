@@ -333,7 +333,7 @@ function MediaImage({
   readImage: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
 }): React.ReactElement {
   const [src, setSrc] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
 
   useEffect(() => {
     let revoked: string | null = null
@@ -344,8 +344,11 @@ function MediaImage({
         revoked = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mime }))
         setSrc(revoked)
       })
-      .catch(() => {
-        if (live) setFailed(true)
+      .catch((reason: unknown) => {
+        if (!live) return
+        // Keep the session's own words: "存在对象存储里但没配置" and "图片不存在"
+        // need completely different fixes, and a shared "加载失败" hides which one.
+        setFailure(reason instanceof Error ? reason.message : String(reason))
       })
     return () => {
       live = false
@@ -353,7 +356,13 @@ function MediaImage({
     }
   }, [mediaRef, readImage])
 
-  if (failed) return <span className="fl-md-img fl-media-failed">图片加载失败</span>
+  if (failure !== null) {
+    return (
+      <span className="fl-md-img fl-media-failed" title={failure}>
+        {failure}
+      </span>
+    )
+  }
   if (src === null) return <span className="fl-md-img fl-media-loading" aria-label={alt} />
   return <ZoomableImage src={src} alt={alt} />
 }

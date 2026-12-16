@@ -200,13 +200,12 @@ export function StorageForm({ initial, onSave }: StorageFormProps): React.ReactE
             type="button"
             className="fl-button"
             onClick={() => {
-              setEndpoint('')
-              setBucket('')
-              setAccessKeyId('')
-              setSecretAccessKey('')
-              setRegion('')
-              setPrefix('')
+              // Deliberately keep the typed values in the form: disabling only
+              // removes the config from storage, and wiping the fields would
+              // make "turn it back on" mean re-pasting a secret that is already
+              // in front of the user.
               onSave(null)
+              setOpen(true)
             }}
           >
             改回存在仓库里

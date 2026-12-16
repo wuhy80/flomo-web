@@ -705,8 +705,12 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
   align-items: center;
   justify-content: center;
   min-height: 64px;
+  padding: 10px 14px;
   background: var(--flomo-bg-sunken);
   font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+  overflow-wrap: anywhere;
   color: var(--flomo-text-faint);
 }
 
