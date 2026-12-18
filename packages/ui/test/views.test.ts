@@ -7,7 +7,15 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { decodeViewParam, diaryTagOf, encodeViewParam, showsComposer, viewTitle } from '../src/views.ts'
+import {
+  countDiaryDays,
+  decodeViewParam,
+  diaryDayOf,
+  diaryTagOf,
+  encodeViewParam,
+  showsComposer,
+  viewTitle,
+} from '../src/views.ts'
 import type { FlomoView } from '../src/views.ts'
 
 describe('diaryTagOf', () => {
@@ -17,6 +25,41 @@ describe('diaryTagOf', () => {
 
   it('keeps zero-padded months and days', () => {
     assert.equal(diaryTagOf('2026-02-05'), '日记/2026/02/05')
+  })
+})
+
+describe('diaryDayOf', () => {
+  it('round-trips the tag the diary button writes', () => {
+    assert.equal(diaryDayOf(diaryTagOf('2026-12-18')), '2026-12-18')
+  })
+
+  it('only accepts a real, zero-padded calendar date under 日记/', () => {
+    assert.equal(diaryDayOf('日记/2026/02/30'), null, 'February never has 30 days')
+    assert.equal(diaryDayOf('日记/2026/2/5'), null, 'the button always writes two digits')
+    assert.equal(diaryDayOf('日记/2026/12'), null, 'a whole month is not a diary day')
+    assert.equal(diaryDayOf('日记/2026/12/18/extra'), null)
+    assert.equal(diaryDayOf('读书/2026/12/18'), null)
+    assert.equal(diaryDayOf('2026-12-18'), null)
+    assert.equal(diaryDayOf('日记'), null)
+  })
+})
+
+describe('countDiaryDays', () => {
+  it('counts distinct days, ignoring repeated tags and invalid dates', () => {
+    const memos = [
+      { tags: ['日记/2026/12/18', '读书'] },
+      { tags: ['日记/2026/12/18'] },
+      { tags: ['日记/2026/12/17'] },
+      { tags: ['日记/2026/02/30'] },
+      { tags: ['日记/2026/12'] },
+      { tags: [] },
+    ]
+    assert.equal(countDiaryDays(memos), 2)
+  })
+
+  it('is zero without any diary', () => {
+    assert.equal(countDiaryDays([{ tags: ['读书'] }]), 0)
+    assert.equal(countDiaryDays([]), 0)
   })
 })
 

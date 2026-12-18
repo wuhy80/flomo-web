@@ -25,6 +25,7 @@ import {
   randomWalk,
   resolveLinkTarget,
   searchMemos,
+  tagKey,
 } from '@flomo/core'
 import type { Memo } from '@flomo/core'
 
@@ -47,7 +48,15 @@ import { GITHUB_TOKEN_URL, describeTokenExpiry } from './token-status.ts'
 import { useFlomoSession } from './useFlomoSession.ts'
 import { useShortcuts } from './shortcuts.ts'
 import type { ShortcutAction } from './shortcuts.ts'
-import { decodeViewParam, encodeViewParam, showsComposer, sameView, viewTitle, diaryTagOf } from './views.ts'
+import {
+  countDiaryDays,
+  decodeViewParam,
+  encodeViewParam,
+  showsComposer,
+  sameView,
+  viewTitle,
+  diaryTagOf,
+} from './views.ts'
 import type { FlomoView } from './views.ts'
 import type { FlomoSession, UnlockOptions } from './session.ts'
 
@@ -200,6 +209,10 @@ export function FlomoApp({
 
   const [randomTick, setRandomTick] = useState(0)
   const [composeToken, setComposeToken] = useState(0)
+  /** The memo whose editor the diary button asked to open; cleared once honoured. */
+  const [editRequest, setEditRequest] = useState<string | null>(null)
+  /** The diary tag waiting for its memo to appear in the snapshot. */
+  const [diaryEditTag, setDiaryEditTag] = useState<string | null>(null)
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // The #compose= deep link: parsed once at startup, held until the capture box
@@ -314,6 +327,9 @@ export function FlomoApp({
     [snapshot.memos, snapshot.tags.length],
   )
 
+  // One pass over cached tags: distinct diary days for the sidebar badge.
+  const diaryCount = useMemo(() => countDiaryDays(snapshot.memos), [snapshot.memos])
+
   // The expiry banner only matters before the cliff; once the token has actually
   // been rejected, the auth-failed banner tells the whole story on its own.
   const tokenExpiry = useMemo(() => describeTokenExpiry(tokenExpiresAt), [tokenExpiresAt])
@@ -355,9 +371,11 @@ export function FlomoApp({
   }, [])
 
   // The day's diary lives under one nested tag, so the tag view *is* the diary
-  // page: every memo filed there shows up, and the feed's composer stays at
-  // hand. First visit of the day creates the memo — after that the button is
-  // a pure jump, which keeps one diary per day by construction.
+  // page: only that day's memo shows up there, and the feed's composer stays at
+  // hand. First visit of the day creates the single memo; later visits open
+  // that same memo straight in its editor instead of adding a second one. If
+  // older data ever produced two memos under the tag they stay visible, but the
+  // earliest one is what gets opened for editing.
   const diaryTag = diaryTagOf(dayOf(new Date()))
   const handleDiary = useCallback(() => {
     const tag = diaryTagOf(dayOf(new Date()))
@@ -366,7 +384,39 @@ export function FlomoApp({
     }
     setView({ kind: 'tag', tag })
     setQuery('')
+    // Resolved to a memo id by the effect below, once the snapshot holds the
+    // diary: the new memo of an async host only shows up a moment later.
+    setDiaryEditTag(tag)
   }, [snapshot.memos, session])
+
+  // When the snapshot has the day's memo (the existing one, or the one just
+  // created), ask the feed to open that memo's editor. Of any legacy duplicates
+  // the earliest is opened; none is ever added here, so one click cannot mint
+  // a second diary.
+  useEffect(() => {
+    if (diaryEditTag === null) return
+    if (view.kind !== 'tag' || tagKey(view.tag) !== tagKey(diaryEditTag)) {
+      setDiaryEditTag(null)
+      return
+    }
+    const memo = snapshot.memos
+      .filter((item) => hasTag(item, diaryEditTag))
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))[0]
+    if (memo === undefined) return
+    setDiaryEditTag(null)
+    setEditRequest(memo.id)
+  }, [diaryEditTag, view, snapshot.memos])
+
+  // A request belongs to the diary view it was made from. Leaving that view (or
+  // editing the memo so it no longer carries the tag) drops it, so returning
+  // through the tag list later does not suddenly reopen an editor.
+  useEffect(() => {
+    if (editRequest === null) return
+    const memo = snapshot.memos.find((item) => item.id === editRequest)
+    if (view.kind !== 'tag' || memo === undefined || !hasTag(memo, view.tag)) {
+      setEditRequest(null)
+    }
+  }, [view, editRequest, snapshot.memos])
 
   const handleAdd = useCallback(
     (content: string) => {
@@ -546,6 +596,7 @@ export function FlomoApp({
         }}
         onDiary={handleDiary}
         diaryTag={diaryTag}
+        diaryCount={diaryCount}
         brand={brand}
         showSettings={showSettings}
       />
@@ -733,6 +784,10 @@ export function FlomoApp({
           {view.kind === 'all' || view.kind === 'tag' || view.kind === 'day' ? (
             <Feed
               memos={visible}
+              // Only the diary tag view honours a pending "open the editor"
+              // request; any other view must never inherit a stale one.
+              startEditingId={view.kind === 'tag' ? (editRequest ?? undefined) : undefined}
+              onEditingStarted={() => setEditRequest(null)}
               emptyText={
                 searching || view.kind === 'tag'
                   ? '没有匹配的记录。'

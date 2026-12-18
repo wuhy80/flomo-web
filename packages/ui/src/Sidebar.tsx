@@ -37,6 +37,8 @@ export interface SidebarProps {
   onDiary?: () => void
   /** Today's diary tag, for the row's active state alongside `onDiary`. */
   diaryTag?: string
+  /** How many days have a diary; shown as the row's count badge. */
+  diaryCount?: number
   /**
    * How many TODO tasks are still open, for the TODO row's count badge.
    * Absent keeps the row but leaves the count off, the way hosts without the
@@ -80,6 +82,7 @@ export function Sidebar({
   onSelect,
   onDiary,
   diaryTag,
+  diaryCount,
   todoCount,
   brand = 'flomo',
   showSettings = true,
@@ -316,6 +319,9 @@ export function Sidebar({
           onClick={onDiary}
         >
           <NavLabel icon="📅" text="日记" />
+          {diaryCount !== undefined ? (
+            <span className="fl-nav-count">{diaryCount}</span>
+          ) : null}
         </button>
       ) : null}
 

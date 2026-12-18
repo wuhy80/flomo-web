@@ -46,6 +46,14 @@ export interface MemoItemProps {
    * hides the button and leaves a paste to the browser's default.
    */
   onAddImage?: (bytes: Uint8Array, mime: string) => Promise<string>
+  /**
+   * Open this memo straight in its editor instead of waiting for the 编辑
+   * button. The host flips this on for a request (the 日记 button does it for
+   * today's memo) and clears it through {@link onEditingStarted}.
+   */
+  startEditing?: boolean
+  /** Called once a {@link startEditing} request has been honoured. */
+  onEditingStarted?: () => void
 }
 
 /**
@@ -102,6 +110,8 @@ export function MemoItem({
   onAnnotate,
   readImage,
   onAddImage,
+  startEditing = false,
+  onEditingStarted,
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(memo.content)
@@ -112,6 +122,8 @@ export function MemoItem({
   const menuWrap = useRef<HTMLDivElement>(null)
   const editArea = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  /** Whether the current startEditing flag has already been honoured. */
+  const editRequestHonoured = useRef(false)
 
   // The edit box grows with its draft, exactly like the capture box does: an
   // auto-height pass on every draft change, capped by the stylesheet.
@@ -275,6 +287,21 @@ export function MemoItem({
     setDraft(memo.content)
     setEditing(true)
   }, [memo.content])
+
+  // A host can ask for the editor directly — the 日记 button does, so today's
+  // diary is editable the moment it appears. Honour each request once (the ref
+  // survives the flag staying true) and report back so the host can clear it; a
+  // cancelled edit must not reopen on the next render.
+  useEffect(() => {
+    if (!startEditing) {
+      editRequestHonoured.current = false
+      return
+    }
+    if (editRequestHonoured.current) return
+    editRequestHonoured.current = true
+    if (!editing) beginEdit()
+    onEditingStarted?.()
+  }, [startEditing, editing, beginEdit, onEditingStarted])
 
   const commit = useCallback(() => {
     const next = draft.trim()

@@ -19,6 +19,52 @@ export function diaryTagOf(day: string): string {
   return `日记/${day.split('-').join('/')}`
 }
 
+/**
+ * The day a tag denotes, when it is one of the per-day diary tags.
+ *
+ * Only the exact `日记/YYYY/MM/DD` shape counts, and the date must exist in the
+ * calendar: `日记/2026/02/30` is a person's typo in a tag, not a diary to count.
+ * @param tag - a tag without `#`.
+ * @returns the `YYYY-MM-DD` day key, or null for any other tag.
+ */
+export function diaryDayOf(tag: string): string | null {
+  const match = /^日记\/(\d{4})\/(\d{2})\/(\d{2})$/.exec(tag)
+  if (match === null) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`
+}
+
+/**
+ * How many days have a diary, for the sidebar's count beside 日记.
+ *
+ * Counts distinct days rather than memos, so a legacy day that happens to have
+ * two memos under its tag still reads as one diary. Walks the cached tags on
+ * each memo — no re-parsing, no network — so it costs little more than one pass
+ * over the corpus the sidebar already receives.
+ * @param memos - every memo in the notebook.
+ * @returns the number of distinct diary days present.
+ */
+export function countDiaryDays(memos: readonly { tags: readonly string[] }[]): number {
+  const days = new Set<string>()
+  for (const memo of memos) {
+    for (const tag of memo.tags) {
+      const day = diaryDayOf(tag)
+      if (day !== null) days.add(day)
+    }
+  }
+  return days.size
+}
+
 /** Which panel the main column is showing. */
 export type FlomoView =
   /** The standalone TODO checklist. */

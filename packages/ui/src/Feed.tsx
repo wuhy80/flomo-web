@@ -32,6 +32,10 @@ export interface FeedProps {
   readImage?: MemoItemProps['readImage']
   /** Uploads an image pasted or picked inside the editor. */
   onAddImage?: MemoItemProps['onAddImage']
+  /** The memo whose editor should open immediately (diary click). */
+  startEditingId?: string
+  /** Tells the host the request has been honoured, so it can clear it. */
+  onEditingStarted?: MemoItemProps['onEditingStarted']
 }
 
 /**
@@ -63,6 +67,8 @@ export function Feed({
   onAnnotate,
   readImage,
   onAddImage,
+  startEditingId,
+  onEditingStarted,
 }: FeedProps): React.ReactElement {
   if (memos.length === 0) {
     return <div className="fl-empty">{emptyText}</div>
@@ -83,6 +89,8 @@ export function Feed({
           onAnnotate={onAnnotate}
           readImage={readImage}
           onAddImage={onAddImage}
+          startEditing={memo.id === startEditingId}
+          onEditingStarted={startEditingId === memo.id ? onEditingStarted : undefined}
         />
       ))}
     </div>
