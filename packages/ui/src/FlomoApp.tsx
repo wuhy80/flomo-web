@@ -25,6 +25,7 @@ import {
   randomWalk,
   resolveLinkTarget,
   searchMemos,
+  parseTags,
   tagKey,
 } from '@flomo/core'
 import type { Memo } from '@flomo/core'
@@ -51,6 +52,7 @@ import type { ShortcutAction } from './shortcuts.ts'
 import {
   countDiaryDays,
   decodeViewParam,
+  diaryDayOf,
   encodeViewParam,
   showsComposer,
   sameView,
@@ -209,10 +211,6 @@ export function FlomoApp({
 
   const [randomTick, setRandomTick] = useState(0)
   const [composeToken, setComposeToken] = useState(0)
-  /** The memo whose editor the diary button asked to open; cleared once honoured. */
-  const [editRequest, setEditRequest] = useState<string | null>(null)
-  /** The diary tag waiting for its memo to appear in the snapshot. */
-  const [diaryEditTag, setDiaryEditTag] = useState<string | null>(null)
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // The #compose= deep link: parsed once at startup, held until the capture box
@@ -371,12 +369,24 @@ export function FlomoApp({
   }, [])
 
   // The day's diary lives under one nested tag, so the tag view *is* the diary
-  // page: only that day's memo shows up there, and the feed's composer stays at
-  // hand. First visit of the day creates the single memo; later visits open
-  // that same memo straight in its editor instead of adding a second one. If
-  // older data ever produced two memos under the tag they stay visible, but the
-  // earliest one is what gets opened for editing.
+  // page: clicking 日记 opens that tag, and the composer at the top — not an
+  // inline editor on the card — is where the diary is written or changed. The
+  // first visit of the day creates the single memo; later visits reuse it (the
+  // earliest one if old data left more than one), so the button can never mint
+  // a second diary for a day. The saved diary is not repeated as a card under
+  // the composer; it is in the editor and in 全部 like any other memo.
   const diaryTag = diaryTagOf(dayOf(new Date()))
+  const isDiaryView = view.kind === 'tag' && diaryDayOf(view.tag) !== null
+  const diaryViewMemo = useMemo(() => {
+    if (view.kind !== 'tag' || diaryDayOf(view.tag) === null) return null
+    return (
+      snapshot.memos
+        .filter((memo) => hasTag(memo, view.tag))
+        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))[0] ??
+      null
+    )
+  }, [view, snapshot.memos])
+
   const handleDiary = useCallback(() => {
     const tag = diaryTagOf(dayOf(new Date()))
     if (!snapshot.memos.some((memo) => hasTag(memo, tag))) {
@@ -384,39 +394,31 @@ export function FlomoApp({
     }
     setView({ kind: 'tag', tag })
     setQuery('')
-    // Resolved to a memo id by the effect below, once the snapshot holds the
-    // diary: the new memo of an async host only shows up a moment later.
-    setDiaryEditTag(tag)
+    // Pull focus into the big composer so the day's diary is ready to type in.
+    setComposeToken((token) => token + 1)
   }, [snapshot.memos, session])
 
-  // When the snapshot has the day's memo (the existing one, or the one just
-  // created), ask the feed to open that memo's editor. Of any legacy duplicates
-  // the earliest is opened; none is ever added here, so one click cannot mint
-  // a second diary.
-  useEffect(() => {
-    if (diaryEditTag === null) return
-    if (view.kind !== 'tag' || tagKey(view.tag) !== tagKey(diaryEditTag)) {
-      setDiaryEditTag(null)
-      return
-    }
-    const memo = snapshot.memos
-      .filter((item) => hasTag(item, diaryEditTag))
-      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))[0]
-    if (memo === undefined) return
-    setDiaryEditTag(null)
-    setEditRequest(memo.id)
-  }, [diaryEditTag, view, snapshot.memos])
-
-  // A request belongs to the diary view it was made from. Leaving that view (or
-  // editing the memo so it no longer carries the tag) drops it, so returning
-  // through the tag list later does not suddenly reopen an editor.
-  useEffect(() => {
-    if (editRequest === null) return
-    const memo = snapshot.memos.find((item) => item.id === editRequest)
-    if (view.kind !== 'tag' || memo === undefined || !hasTag(memo, view.tag)) {
-      setEditRequest(null)
-    }
-  }, [view, editRequest, snapshot.memos])
+  /**
+   * The diary composer's save. A diary day has exactly one memo: editing it
+   * goes through session.edit. A day with no memo yet (a directly opened diary
+   * URL) gets one, with the day tag appended if the writer removed it.
+   */
+  const handleDiarySave = useCallback(
+    (content: string) => {
+      if (view.kind !== 'tag' || diaryDayOf(view.tag) === null) return
+      // The day tag is what makes the memo today's diary. If the writer deleted
+      // it from the text, put it back rather than silently turning the diary
+      // into an ordinary memo (which would also make this view look empty).
+      const carriesTag = parseTags(content).some((tag) => tagKey(tag) === tagKey(view.tag))
+      const next = carriesTag ? content : `${content}\n#${view.tag}`
+      if (diaryViewMemo !== null) {
+        if (next !== diaryViewMemo.content) session.edit(diaryViewMemo.id, next)
+        return
+      }
+      session.add(next)
+    },
+    [diaryViewMemo, session, view],
+  )
 
   const handleAdd = useCallback(
     (content: string) => {
@@ -642,10 +644,11 @@ export function FlomoApp({
                 </div>
               ) : null}
             </div>
-            {view.kind === 'all' ||
-            view.kind === 'tag' ||
-            view.kind === 'day' ||
-            view.kind === 'link' ? (
+            {!isDiaryView &&
+            (view.kind === 'all' ||
+              view.kind === 'tag' ||
+              view.kind === 'day' ||
+              view.kind === 'link') ? (
               <div className="fl-search">
                 <input
                   ref={searchInput}
@@ -733,7 +736,24 @@ export function FlomoApp({
             </div>
           ) : null}
 
-          {showsComposer(view) ? (
+          {view.kind === 'tag' && isDiaryView ? (
+            <Composer
+              // Keyed by the memo: switching to another diary day (or from a
+              // blank day to the memo just created) mounts a fresh box holding
+              // that day's text, while saving an edit keeps the same instance
+              // and therefore the writer's cursor and unfinished draft.
+              key={diaryViewMemo?.id ?? `diary-new:${view.tag}`}
+              onSubmit={handleDiarySave}
+              onAddImage={handleAddImage}
+              knownTags={snapshot.tags}
+              initialValue={diaryViewMemo?.content ?? ''}
+              recentMemos={snapshot.memos}
+              focusToken={composeToken}
+              tall
+              keepValueOnSubmit
+              placeholder="写这一天的日记…"
+            />
+          ) : showsComposer(view) ? (
             <Composer
               onSubmit={handleAdd}
               onAddImage={handleAddImage}
@@ -781,13 +801,10 @@ export function FlomoApp({
             />
           ) : null}
 
-          {view.kind === 'all' || view.kind === 'tag' || view.kind === 'day' ? (
+          {!isDiaryView &&
+          (view.kind === 'all' || view.kind === 'tag' || view.kind === 'day') ? (
             <Feed
               memos={visible}
-              // Only the diary tag view honours a pending "open the editor"
-              // request; any other view must never inherit a stale one.
-              startEditingId={view.kind === 'tag' ? (editRequest ?? undefined) : undefined}
-              onEditingStarted={() => setEditRequest(null)}
               emptyText={
                 searching || view.kind === 'tag'
                   ? '没有匹配的记录。'

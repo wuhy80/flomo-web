@@ -55,6 +55,17 @@ export interface ComposerProps {
    * user actually asked for focus.
    */
   focusToken?: number
+  /**
+   * The diary editor: a tall writing surface whose field is 70% of the viewport
+   * tall, for writing a whole day's entry rather than a quick memo.
+   */
+  tall?: boolean
+  /**
+   * Keep the text after a submit instead of clearing the field. The diary uses
+   * the composer as the editor of a saved memo, so what was just written stays
+   * on screen; the capture box clears as usual.
+   */
+  keepValueOnSubmit?: boolean
 }
 
 /**
@@ -73,6 +84,8 @@ export function Composer({
   recentMemos = [],
   autoFocus = true,
   focusToken,
+  tall = false,
+  keepValueOnSubmit = false,
 }: ComposerProps): React.ReactElement {
   // The preset is read once: a later prop change must not clobber what the
   // user has already typed on top of it.
@@ -236,6 +249,15 @@ export function Composer({
     if (text.length === 0 || disabled) return
     onSubmit(text)
     setImageError(null)
+    if (keepValueOnSubmit) {
+      // The text *is* the saved document: leave it in place and just keep the
+      // caret where it is for the next sentence.
+      requestAnimationFrame(() => {
+        textarea.current?.focus()
+        resize()
+      })
+      return
+    }
     setValue('')
     setFragment(null)
     setActive(0)
@@ -244,7 +266,7 @@ export function Composer({
       textarea.current?.focus()
       resize()
     })
-  }, [value, disabled, onSubmit, resize])
+  }, [value, disabled, onSubmit, resize, keepValueOnSubmit])
 
   /**
    * Validate, upload and inline every picked or pasted image.
@@ -422,7 +444,7 @@ export function Composer({
   const canSend = value.trim().length > 0 && !disabled
 
   return (
-    <div className="fl-composer">
+    <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'}>
       <textarea
         ref={textarea}
         value={value}

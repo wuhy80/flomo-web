@@ -412,6 +412,14 @@ export const FLOMO_CSS = `
 
 .fl-composer textarea::placeholder { color: var(--flomo-text-faint); }
 
+/* The diary uses the capture box as its one and only editor. Its field is 70%
+   of the viewport tall so a whole day has room; the inline auto-height the
+   component writes stays in place but these two bounds win over it. */
+.fl-composer.fl-composer-tall textarea {
+  min-height: 70vh;
+  max-height: 70vh;
+}
+
 .fl-composer-bar {
   display: flex;
   align-items: center;
