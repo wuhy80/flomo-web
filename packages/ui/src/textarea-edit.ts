@@ -9,12 +9,11 @@ export function applyTextareaEdit(
   edit: KeyEdit,
   setValue: (value: string) => void,
 ): void {
-  const { value, selectionDirection } = field
+  const { value, selectionDirection, scrollTop } = field
   const { value: next, caret, selectionEnd = caret } = edit
   field.focus()
   if (next !== value) {
-    // Only replace the changed range. Native text insertion keeps browser undo
-    // and scrolls the edited line into view, including in a long diary.
+    // Only replace the changed range so native text insertion keeps browser undo.
     let start = 0
     while (start < value.length && value[start] === next[start]) start++
     let end = value.length
@@ -30,6 +29,10 @@ export function applyTextareaEdit(
     setValue(next)
   }
   field.setSelectionRange(caret, selectionEnd, selectionDirection)
+  // A programmatic selection doesn't reliably reveal the new line. Renumbering
+  // siblings can also scroll to the end of the replacement, past the actual caret.
+  if (caret === next.length) field.scrollTop = field.scrollHeight
+  else if (field.scrollTop > scrollTop && selectionEnd < next.length) field.scrollTop = scrollTop
 }
 
 /** IME confirmation belongs to the input method, including Safari's final keydown. */

@@ -177,6 +177,15 @@ describe('continueListOnEnter', () => {
     assert.equal(next?.caret, 7)
   })
 
+  it('makes room in a numbered list without changing children, checkboxes or deliberate gaps', () => {
+    const tail = '\n2) [x] 写报告\n  1. 细节\n3) 确认\n8) 跳号'
+    assert.deepEqual(continueListOnEnter('1) 开会' + tail, 5), {
+      value: '1) 开会\n2) \n3) [x] 写报告\n  1. 细节\n4) 确认\n8) 跳号',
+      caret: 9,
+    })
+    assert.equal(continueListOnEnter('1. 甲乙\n2. 丙\n\n3. 丁', 4)?.value, '1. 甲\n2. 乙\n3. 丙\n\n3. 丁')
+  })
+
   it('retires a spent bullet instead of stacking one', () => {
     const doc = '- 一行\n- '
     const next = continueListOnEnter(doc, doc.length)
@@ -246,6 +255,13 @@ describe('Tab and Shift+Tab', () => {
     assert.deepEqual(indentLines(nested.value, nested.caret, nested.caret, true), {
       value: doc, caret: doc.length,
     })
+  })
+
+  it('keeps following siblings consecutive when moving a new item in and out', () => {
+    const doc = '1. 甲\n2. \n3. 乙'
+    const nested = indentLines(doc, 8, 8, false)
+    assert.deepEqual(nested, { value: '1. 甲\n  1. \n2. 乙', caret: 10 })
+    assert.deepEqual(continueListOnEnter(nested.value, 10), { value: doc, caret: 8 })
   })
 
   it('only indents the text inside a fence, leaving the apparent numbering alone', () => {

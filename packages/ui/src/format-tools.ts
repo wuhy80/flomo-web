@@ -166,6 +166,30 @@ function nextMarker(item: ListLine, first = false): string {
   return marker + (item.task === null ? ' ' : ' [ ] ')
 }
 
+/**
+ * Make room for an inserted number, or close the gap after indenting it.
+ * The tail starts on the edited line. Skip descendants and stop at the first
+ * break in the numbering so manually chosen numbers stay intact.
+ */
+function shiftSiblings(tail: string, changedLine: string, delta: 1 | -1): string {
+  const item = parseListLine(changedLine)
+  if (!item || !/^\d/.test(item.marker) || !tail.includes('\n')) return tail
+  const delimiter = item.marker.slice(-1)
+  let expected = Number.parseInt(item.marker, 10) + (delta === 1 ? 0 : 1)
+  const lines = tail.split('\n')
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    const next = parseListLine(line)
+    if (!next || next.indent.length < item.indent.length) break
+    if (next.indent.length > item.indent.length) continue
+    if (next.marker !== expected + delimiter || expected + delta > 999999999) break
+    const rest = line.slice(next.indent.length + next.marker.length)
+    lines[i] = next.indent + (expected + delta) + delimiter + rest
+    expected++
+  }
+  return lines.join('\n')
+}
+
 /** A fresh empty item follows the numbering and style at its new depth. */
 function emptyMarkerAt(value: string, start: number, depth: number, item: ListLine): string {
   while (start > 0) {
@@ -188,7 +212,11 @@ export function indentLines(value: string, from: number, to: number, outdent: bo
       const indent = shift(item.indent)
       if (indent === item.indent) return null
       const line = indent + emptyMarkerAt(value, start, indent.length, item)
-      return { value: value.slice(0, start) + line + value.slice(end), caret: start + line.length }
+      const tail = shiftSiblings(value.slice(end), lines[0] ?? '', -1)
+      return {
+        value: value.slice(0, start) + line + shiftSiblings(tail, line, 1),
+        caret: start + line.length,
+      }
     }
   }
 
@@ -232,10 +260,10 @@ export function continueListOnEnter(value: string, caret: number): KeyEdit | nul
     if (item.indent) return indentLines(value, caret, caret, true)
     return { value: value.slice(0, start) + value.slice(end), caret: start }
   }
-  const insert = '\n' + item.indent + nextMarker(item)
+  const line = item.indent + nextMarker(item)
   return {
-    value: value.slice(0, caret) + insert + value.slice(caret),
-    caret: caret + insert.length,
+    value: value.slice(0, caret) + '\n' + line + shiftSiblings(value.slice(caret), line, 1),
+    caret: caret + 1 + line.length,
   }
 }
 
