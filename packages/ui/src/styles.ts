@@ -2712,6 +2712,52 @@ button.fl-heatmap-cell:hover { filter: brightness(0.9); }
   color: var(--flomo-text-faint);
 }
 
+.fl-feed { scroll-margin-top: 12px; outline: none; }
+.fl-pagination, .fl-page-range, .fl-page-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fl-pagination {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: 14px 0 10px;
+  color: var(--flomo-text-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.fl-page-range { flex-wrap: wrap; gap: 12px; }
+.fl-page-controls { gap: 4px; color: var(--flomo-text); }
+.fl-page-controls button, .fl-page-controls select, .fl-page-jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  height: 32px;
+  border: 1px solid var(--flomo-border-strong);
+  border-radius: var(--flomo-radius-sm);
+  background: var(--flomo-bg);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.fl-page-controls button { width: 32px; padding: 0; flex: none; }
+.fl-page-controls svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.fl-page-controls button:disabled { color: var(--flomo-text-faint); cursor: default; }
+.fl-page-controls button:enabled:hover, .fl-page-controls select:hover,
+.fl-page-jump:hover, .fl-page-jump:focus-within {
+  color: var(--flomo-green);
+  border-color: var(--flomo-green);
+}
+.fl-page-jump { position: relative; min-width: 82px; white-space: nowrap; }
+.fl-page-jump select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+@media (max-width: 720px), (pointer: coarse) {
+  .fl-page-controls { justify-content: space-between; width: 100%; font-size: 13px; }
+  .fl-page-controls button, .fl-page-controls select, .fl-page-jump { height: 38px; }
+  .fl-page-controls button { width: 38px; }
+  .fl-page-jump { flex: 1; }
+}
+
 /* The corpus numbers above the calendar, laid out the way flomo lays them out:
    three large quiet grey figures spread across the column, labels beneath, and
    every one of them a button into the stats dialog. */
@@ -3789,7 +3835,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
   .fl-sidebar-foot .fl-stats-strip,
   .fl-shortcut-hint { display: none; }
 
-  .fl-main { flex: 1; width: auto; min-height: 0; }
+  .fl-main { flex: 1; width: 100%; min-height: 0; }
   .fl-column { padding: 16px 14px 80px; }
   .fl-column-head { margin-bottom: 14px; }
   .fl-column-title { font-size: 17px; }

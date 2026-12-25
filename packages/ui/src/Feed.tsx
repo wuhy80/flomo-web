@@ -1,21 +1,30 @@
 /**
  * The memo feed.
  *
- * One flat list, like flomo: there are no day headings, because every memo
- * carries its full timestamp at its own top. Pinned memos still float to the
- * head of the list, so a pin from last month stays where the user put it.
+ * Pinned memos float to the head of the whole result set. Only the current
+ * page mounts cards, image readers and inline editors.
  *
  * @module @flomo/ui/Feed
  */
 
 import type * as React from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 
 import type { Memo } from '@flomo/core'
 
 import { MemoItem } from './MemoItem.tsx'
 import type { MemoItemProps } from './MemoItem.tsx'
+import { MIN_PAGE_SIZE, orderFeed, PAGE_SIZES, pageBounds, pageDates } from './feed-pages.ts'
+
+interface Paging {
+  page: number
+  size: number
+  status?: string
+  change: (page: number, size: number, replace?: boolean) => void
+}
 
 export interface FeedProps {
+  paging?: Paging
   drafts?: MemoItemProps['drafts']
   recentMemos?: MemoItemProps['recentMemos']
   knownTags?: MemoItemProps['knownTags']
@@ -37,16 +46,46 @@ export interface FeedProps {
   onAddImage?: MemoItemProps['onAddImage']
 }
 
-/**
- * Split a memo list into pins leading and the rest, preserving either order.
- * @param memos - the memos, newest first.
- * @returns the memos with pins first.
- */
-function withPinsFirst(memos: readonly Memo[]): Memo[] {
-  const pinned: Memo[] = []
-  const rest: Memo[] = []
-  for (const memo of memos) (memo.pinned ? pinned : rest).push(memo)
-  return [...pinned, ...rest]
+function PageBar({ paging, total, dates, bottom = false }: {
+  paging: Paging
+  total: number
+  dates: readonly string[]
+  bottom?: boolean
+}): React.ReactElement {
+  const { size, change } = paging
+  const { start, end, page, count } = pageBounds(total, paging.page, size)
+  return (
+    <nav className="fl-pagination" aria-label={bottom ? '笔记分页（底部）' : '笔记分页（顶部）'}>
+      <span className="fl-page-range" aria-live={bottom ? 'off' : 'polite'}>
+        {count > 1 && `${start + 1}–${end} / `}共 {total} 条
+        {!bottom && paging.status && <span>{paging.status}</span>}
+      </span>
+      <div className="fl-page-controls">
+        <select aria-label="每页条数" value={size} onChange={(event) => {
+          const next = Number(event.target.value)
+          change(Math.floor(start / next) + 1, next)
+        }}>
+          {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} 条/页</option>)}
+        </select>
+        {count > 1 && (
+          <>
+            <button type="button" aria-label="上一页" title="上一页" disabled={page === 1} onClick={() => change(page - 1, size)}>
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+            </button>
+            <label className="fl-page-jump" title="按页码或日期跳转">
+              <span aria-hidden="true">{page} / {count} 页 ▾</span>
+              <select aria-label="跳转页码" value={page} onChange={(event) => change(Number(event.target.value), size)}>
+                {dates.map((date, i) => <option key={i} value={i + 1}>第 {i + 1} 页 · {date}</option>)}
+              </select>
+            </label>
+            <button type="button" aria-label="下一页" title="下一页" disabled={page === count} onClick={() => change(page + 1, size)}>
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+            </button>
+          </>
+        )}
+      </div>
+    </nav>
+  )
 }
 
 /**
@@ -55,6 +94,7 @@ function withPinsFirst(memos: readonly Memo[]): Memo[] {
  * @returns the feed element.
  */
 export function Feed({
+  paging,
   drafts,
   recentMemos,
   knownTags,
@@ -70,13 +110,37 @@ export function Feed({
   readImage,
   onAddImage,
 }: FeedProps): React.ReactElement {
+  const top = useRef<HTMLDivElement>(null)
+  const ordered = useMemo(() => orderFeed(memos), [memos])
+  const size = paging?.size ?? (memos.length || 1)
+  const { page, count, start, end } = pageBounds(memos.length, paging?.page ?? 1, size)
+  const dates = useMemo(() => count > 1 ? pageDates(ordered, size) : [], [ordered, size, count])
+  useEffect(() => {
+    // A deletion or a stale bookmark can leave the requested page past the end.
+    if (paging && paging.page !== page) paging.change(page, paging.size, true)
+  }, [paging, page])
+
   if (memos.length === 0) {
     return <div className="fl-empty">{emptyText}</div>
   }
 
+  const controls = paging && memos.length > MIN_PAGE_SIZE ? {
+    ...paging,
+    change(next: number, size: number) {
+      paging.change(next, size)
+      requestAnimationFrame(() => {
+        const node = top.current
+        if (node && node.getBoundingClientRect().top < 0) {
+          node.scrollIntoView({ block: 'start' })
+          node.focus({ preventScroll: true })
+        }
+      })
+    },
+  } : null
   return (
-    <div>
-      {withPinsFirst(memos).map((memo) => (
+    <div ref={top} className="fl-feed" tabIndex={-1}>
+      {controls && <PageBar paging={controls} total={memos.length} dates={dates} />}
+      {ordered.slice(start, end).map((memo) => (
         <MemoItem
           key={memo.id}
           drafts={drafts}
@@ -94,6 +158,7 @@ export function Feed({
           onAddImage={onAddImage}
         />
       ))}
+      {controls && count > 1 && <PageBar paging={controls} total={memos.length} dates={dates} bottom />}
     </div>
   )
 }

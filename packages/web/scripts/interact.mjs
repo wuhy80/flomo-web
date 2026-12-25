@@ -14,7 +14,7 @@
  * or Edge installed.
  */
 
-import { openApp } from './harness.mjs'
+import { fixture, openApp } from './harness.mjs'
 
 const argv = process.argv.slice(2)
 
@@ -70,7 +70,7 @@ function check(ok, label, detail = '') {
   }
 }
 
-const app = await openApp(url, { width, height })
+const app = await openApp(url, { width, height, data: await fixture(355) })
 
 try {
   await app.unlock()
@@ -78,7 +78,18 @@ try {
 
   // ── the starting point ─────────────────────────────────────────────────────
   const before = await app.evaluate('document.querySelectorAll(".fl-memo").length')
-  check(before > 0, 'the fixture rendered a feed', `${before} memos`)
+  check(before === 20, 'only the first page of the 365-note fixture is mounted', `${before} memos`)
+  check(await app.evaluate('document.querySelector(".fl-pagination [aria-label=下一页]").getBoundingClientRect().right <= innerWidth'),
+    'the next-page control fits inside the viewport')
+  await app.clickLabel('下一页')
+  await app.waitFor('location.hash.includes("page=2")', 'the second page URL')
+  check((await app.memos())[0]?.includes('第11篇'), 'the second page starts after the first 20 notes')
+  await app.typeInto('.fl-search input', '第355篇')
+  await app.waitFor('document.querySelectorAll(".fl-memo").length === 1', 'cross-page search')
+  check((await app.memos())[0]?.includes('第355篇'), 'search includes the oldest page')
+  await app.clearText('.fl-search input')
+  await app.waitFor('document.querySelector(".fl-pagination") !== null', 'pagination to return')
+  check(!await app.evaluate('location.hash.includes("page=")'), 'clearing search returns to page one')
 
   // Exercise the actual focused field. Refocusing before each key would mask
   // both the toolbar losing the caret and Tab moving to the file picker.
@@ -135,7 +146,8 @@ try {
     'the new memo to appear in the feed',
   )
   const after = await app.evaluate('document.querySelectorAll(".fl-memo").length')
-  check(after === before + 1, 'exactly one memo was added', `${before} -> ${after}`)
+  check(after === before && await app.evaluate('document.querySelector(".fl-page-range").textContent.includes("共 366 条")'),
+    'adding one memo updates the total and keeps the first page bounded')
 
   const composerAfter = await app.evaluate('document.querySelector(".fl-composer textarea").value')
   check(composerAfter === '', 'the composer cleared itself', JSON.stringify(composerAfter))

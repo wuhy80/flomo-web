@@ -22,7 +22,7 @@
 
 import { resolve } from 'node:path'
 
-import { openApp } from './harness.mjs'
+import { fixture, openApp } from './harness.mjs'
 
 const argv = process.argv.slice(2)
 const url = argv[0]
@@ -62,7 +62,10 @@ function parseOptions(args) {
 const options = parseOptions(argv.slice(2))
 const out = resolve(outArg)
 
-const app = await openApp(url, { width: options.width, height: options.height, setup: options.setup })
+const app = await openApp(url, {
+  width: options.width, height: options.height, setup: options.setup,
+  data: await fixture(options.setup || options.stopAtGate ? 0 : 35),
+})
 try {
   if (options.stopAtGate) {
     await app.waitFor('document.querySelector(".fl-gate") !== null', 'the password gate')

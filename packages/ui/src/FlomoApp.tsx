@@ -36,6 +36,7 @@ import { loadReviewScope, saveReviewScope } from './review-scope.ts'
 import type { ReviewScope } from '@flomo/core'
 import { downloadText } from './download.ts'
 import { Feed } from './Feed.tsx'
+import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-pages.ts'
 import { Sidebar } from './Sidebar.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
@@ -168,6 +169,38 @@ export function FlomoApp({
     return { kind: 'all' }
   })
   const [query, setQuery] = useState('')
+  const [pageSize, setPageSize] = useState(loadPageSize)
+  const [page, setPage] = useState(() => routing === 'hash' && typeof location !== 'undefined'
+    ? readPage(new URLSearchParams(location.hash.slice(1)).get('page')) : 1)
+
+  // Search terms and search-result pages stay local. Ordinary list pages can
+  // be bookmarked, refreshed and revisited with the browser's Back button.
+  const changePage = (next: number, size: number, replace = false): void => {
+    if (size !== pageSize) {
+      setPageSize(size)
+      savePageSize(size)
+    }
+    setPage(next)
+    if (routing !== 'hash' || query.trim()) return
+    const params = new URLSearchParams(location.hash.slice(1))
+    if (next > 1) params.set('page', String(next))
+    else params.delete('page')
+    const hash = `#${params.toString()}`
+    if (location.hash === hash) return
+    if (replace) history.replaceState(null, '', hash)
+    else location.hash = hash
+  }
+
+  const changeSearch = (text: string): void => {
+    setQuery(text)
+    setPage(1)
+    if (routing !== 'hash') return
+    const params = new URLSearchParams(location.hash.slice(1))
+    if (params.has('page')) {
+      params.delete('page')
+      history.replaceState(null, '', `#${params.toString()}`)
+    }
+  }
 
   // Hash-mirroring navigation: every view change is written into the `view`
   // parameter alongside any deep-link params already in the hash, so
@@ -177,8 +210,10 @@ export function FlomoApp({
   viewRef.current = view
   const setView = (next: FlomoView): void => {
     setViewState(next)
+    setPage(1)
     if (routing !== 'hash' || typeof location === 'undefined') return
     const params = new URLSearchParams(location.hash.slice(1))
+    params.delete('page')
     const value = encodeViewParam(next)
     if (value === null) params.delete('view')
     else params.set('view', value)
@@ -193,6 +228,8 @@ export function FlomoApp({
       const raw = params.get('view')
       const parsed = raw !== null ? decodeViewParam(raw) : { kind: 'all' as const }
       if (parsed === null) return
+      setPage(readPage(params.get('page')))
+      setQuery('')
       setViewState((prev) => (sameView(prev, parsed) ? prev : parsed))
     }
     window.addEventListener('hashchange', onHashChange)
@@ -435,9 +472,10 @@ export function FlomoApp({
       if (memo && session.drafts) session.drafts.submitted(session.drafts.captureSlot, memo.id, content)
       // Writing is the common case, so pull the user back to the live feed if
       // they were browsing a tag or a review panel.
-      if (view.kind !== 'all') setView({ kind: 'all' })
+      setQuery('')
+      setView({ kind: 'all' })
     },
-    [session, view.kind],
+    [session, routing],
   )
 
   const handleAddImage = useCallback(
@@ -600,6 +638,8 @@ export function FlomoApp({
   }
 
   const searching = query.trim().length > 0
+  const listStatus = snapshot.saving ? '保存中…' : savedLabel(snapshot.lastSavedAt)
+  const paging = { page, size: pageSize, change: changePage }
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
   const diaryStatus = snapshot.saving ? '同步中…'
     : snapshot.error ? '同步失败'
@@ -678,7 +718,7 @@ export function FlomoApp({
                   value={query}
                   placeholder="搜索…"
                   aria-label="搜索 MEMO"
-                  onChange={(event) => setQuery(event.target.value)}
+                  onChange={(event) => changeSearch(event.target.value)}
                 />
                 <span className="fl-search-kbd" aria-hidden="true">
                   <kbd>Ctrl</kbd>
@@ -794,12 +834,12 @@ export function FlomoApp({
               arranges them — they describe the whole corpus, so above the feed they
               only pushed the notes down the page. What is left here is the one
               number that belongs to this list rather than to the corpus. */}
-          {view.kind === 'all' || view.kind === 'day' ? (
+          {(view.kind === 'all' || view.kind === 'day') && visible.length <= MIN_PAGE_SIZE ? (
             <div className="fl-stats-strip fl-list-stats">
               <span>
                 共 <strong>{visible.length}</strong> 条
               </span>
-              <span>{snapshot.saving ? '保存中…' : savedLabel(snapshot.lastSavedAt)}</span>
+              <span>{listStatus}</span>
             </div>
           ) : null}
 
@@ -830,6 +870,7 @@ export function FlomoApp({
           (view.kind === 'all' || view.kind === 'tag' || view.kind === 'day') ? (
             <Feed
               memos={visible}
+              paging={{ ...paging, status: listStatus }}
               emptyText={
                 searching || view.kind === 'tag'
                   ? '没有匹配的记录。'
@@ -844,6 +885,7 @@ export function FlomoApp({
           {view.kind === 'link' ? (
             <Feed
               memos={linkVisible}
+              paging={paging}
               emptyText={`还没有人用散文或标签提到过「${linkTarget}」。`}
               {...memoHandlers}
             />
@@ -894,6 +936,7 @@ export function FlomoApp({
                 ) : (
                   <Feed
                     memos={focusedBacklinks.map((link) => link.source)}
+                    paging={paging}
                     {...memoHandlers}
                   />
                 )}

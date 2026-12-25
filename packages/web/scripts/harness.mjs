@@ -36,9 +36,10 @@ const DEBUG_PORT = 9333
  * Memos are merged rather than added, because `add` stamps `createdAt` from the
  * clock and a screenshot of ten notes all written in the same second would show
  * nothing about day grouping.
+ * @param historyDays - extra daily notes for exercising pagination.
  * @returns the vault header and every shard, base64-encoded as GitHub would send them.
  */
-export async function fixture() {
+export async function fixture(historyDays = 0) {
   const store = new MemoryStore()
   const { vault } = await FlomoVault.create(store, 'demo')
 
@@ -62,6 +63,9 @@ export async function fixture() {
     [9, 19, 45, '开始用 [[深度工作]] 里那个「关机仪式」：下班前写下明天的第一件事。 #读书'],
   ]
 
+  for (let i = 0; i < historyDays; i++) {
+    samples.push([i + 10, 18, 0, `散步随笔 第${i + 1}篇 #散步`])
+  }
   vault.merge(
     samples.map(([offset, hour, minute, content], index) => ({
       id: `demo-${index}`,
@@ -355,6 +359,7 @@ export async function openApp(url, options = {}) {
           // Once per browser session: reloads must keep what the session saved.
           if (sessionStorage.getItem('__flomoSessionBoot') === null) {
             localStorage.removeItem('__flomoFixtureWrites')
+            localStorage.removeItem('flomo-sim:feed-page-size:v1')
             sessionStorage.setItem('__flomoSessionBoot', '1')
           }
           window.__flomoWrites = JSON.parse(localStorage.getItem('__flomoFixtureWrites') ?? '[]')
