@@ -17,6 +17,7 @@ import {
   createFormatTools,
   flipTaskLine,
   indentLines,
+  moveLines,
   trimMemo,
 } from '../src/format-tools.ts'
 
@@ -30,31 +31,35 @@ function fakeTextarea(initial: string, selectionStart = 0, selectionEnd = select
   }
   const tools = createFormatTools(
     () => el as unknown as HTMLTextAreaElement,
-    (next, caret) => {
+    (next, caret, end = caret) => {
       commits.push({ next, caret })
       el.value = next
       el.selectionStart = caret
-      el.selectionEnd = caret
+      el.selectionEnd = end
     },
   )
   return { el, commits, tools }
 }
 
 describe('format tools', () => {
-  it('wrapSelection wraps the selection and parks the caret after it', () => {
+  it('wrapSelection keeps the text selected so a second shortcut removes the format', () => {
     const { el, commits, tools } = fakeTextarea('把Deploy做对比', 1, 7)
     tools.wrapSelection('**', '**')
     assert.equal(commits.length, 1)
     assert.equal(commits[0]?.next, '把**Deploy**做对比')
-    assert.equal(commits[0]?.caret, 9)
+    assert.equal(commits[0]?.caret, 3)
+    assert.equal(el.selectionEnd, 9)
     assert.equal(el.value, '把**Deploy**做对比')
+    tools.wrapSelection('**', '**')
+    assert.equal(el.value, '把Deploy做对比')
+    assert.deepEqual([el.selectionStart, el.selectionEnd], [1, 7])
   })
 
   it('wrapSelection strips markers sitting outside the selection', () => {
     const { commits, tools } = fakeTextarea('把**Deploy**做对比', 3, 9)
     tools.wrapSelection('**', '**')
     assert.equal(commits[0]?.next, '把Deploy做对比')
-    assert.equal(commits[0]?.caret, 7)
+    assert.equal(commits[0]?.caret, 1)
   })
 
   it('wrapSelection strips markers selected together with the word', () => {
@@ -267,6 +272,24 @@ describe('Tab and Shift+Tab', () => {
   it('only indents the text inside a fence, leaving the apparent numbering alone', () => {
     const doc = '```\n2. '
     assert.equal(indentLines(doc, doc.length, doc.length, false)?.value, '```\n  2. ')
+  })
+})
+
+describe('moveLines', () => {
+  it('moves a selected run, excluding a selection ending at column zero', () => {
+    assert.deepEqual(moveLines('甲\n乙\n丙\n丁', 2, 6, -1), { value: '乙\n丙\n甲\n丁', caret: 0, selectionEnd: 4 })
+    assert.deepEqual(moveLines('甲\n乙\n丙\n丁', 2, 6, 1), { value: '甲\n丁\n乙\n丙', caret: 4, selectionEnd: 7 })
+    assert.equal(moveLines('甲\n乙', 0, 0, -1), null)
+    assert.equal(moveLines('甲\n乙', 3, 3, 1), null)
+  })
+
+  it('moves whole list subtrees and keeps consecutive numbers and the caret', () => {
+    const a = '9. 甲\n  - [x] 子项\n10. 乙\n  - 子项二'
+    const b = '9. 乙\n  - 子项二\n10. 甲\n  - [x] 子项'
+    const next = moveLines(a, 4, 4, 1)
+    assert.deepEqual(next, { value: b, caret: b.indexOf('甲') + 1, selectionEnd: b.indexOf('甲') + 1 })
+    assert.deepEqual(moveLines(b, next.caret, next.caret, -1), { value: a, caret: 4, selectionEnd: 4 })
+    assert.equal(moveLines(a, a.indexOf('子'), a.indexOf('子'), -1), null)
   })
 })
 

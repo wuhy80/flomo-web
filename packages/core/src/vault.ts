@@ -201,7 +201,11 @@ export class FlomoVault {
   private readonly rawKey: Uint8Array
   private readonly memos = new Map<string, Memo>()
   private readonly shardShas = new Map<string, string>()
-  private readonly dirty = new Set<string>()
+  // A later edit to the same month must survive an earlier, slower upload.
+  private readonly dirty = new Map<string, number>()
+  private markDirty(month: string): void {
+    this.dirty.set(month, (this.dirty.get(month) ?? 0) + 1)
+  }
   /** The standalone checklist, in stored order; open tasks first, new at the top. */
   private todoItems: Todo[] = []
   private todoSha: string | null = null
@@ -255,6 +259,19 @@ export class FlomoVault {
    */
   get rawKeyBase64(): string {
     return bytesToBase64(this.rawKey)
+  }
+
+  /** Local editor backups use the unlocked vault key and never enter a shard. */
+  async sealDraft(slot: string, text: string): Promise<string> {
+    return JSON.stringify(await seal(this.key, JSON.stringify({ slot, text })))
+  }
+
+  async openDraft(slot: string, data: string): Promise<string> {
+    const envelope: unknown = JSON.parse(data)
+    if (!isSealed(envelope)) throw new Error('草稿格式无效')
+    const draft = JSON.parse(await openSealed(this.key, envelope))
+    if (draft?.slot !== slot || typeof draft.text !== 'string') throw new Error('草稿不匹配')
+    return draft.text
   }
 
   /**
@@ -591,7 +608,7 @@ export class FlomoVault {
       const content = deleteTag(memo.content, original)
       if (content === memo.content) continue
       this.memos.set(id, { ...memo, content, tags: parseTags(content) })
-      this.dirty.add(monthOf(memo.createdAt))
+      this.markDirty(monthOf(memo.createdAt))
       memos += 1
     }
     const listed = this.manualTags.find((name) => tagKey(name) === key)
@@ -628,7 +645,7 @@ export class FlomoVault {
       ...(images !== undefined && images.length > 0 ? { images } : {}),
     }
     this.memos.set(memo.id, memo)
-    this.dirty.add(monthOf(now))
+    this.markDirty(monthOf(now))
     return memo
   }
 
@@ -849,7 +866,7 @@ export class FlomoVault {
         ...(images === undefined ? {} : { images }),
       }
       this.memos.set(id, updated)
-      this.dirty.add(monthOf(memo.createdAt))
+      this.markDirty(monthOf(memo.createdAt))
       changed += 1
     }
     return changed
@@ -894,7 +911,7 @@ export class FlomoVault {
       updatedAt: new Date().toISOString(),
     }
     this.memos.set(id, updated)
-    this.dirty.add(monthOf(existing.createdAt))
+    this.markDirty(monthOf(existing.createdAt))
     return updated
   }
 
@@ -910,7 +927,7 @@ export class FlomoVault {
     const updated: Memo = { ...existing, pinned: pinned ?? !existing.pinned }
     if (!updated.pinned) delete updated.pinned
     this.memos.set(id, updated)
-    this.dirty.add(monthOf(existing.createdAt))
+    this.markDirty(monthOf(existing.createdAt))
     return updated
   }
 
@@ -923,7 +940,7 @@ export class FlomoVault {
     const existing = this.memos.get(id)
     if (!existing) return false
     this.memos.delete(id)
-    this.dirty.add(monthOf(existing.createdAt))
+    this.markDirty(monthOf(existing.createdAt))
     return true
   }
 
@@ -1119,7 +1136,7 @@ export class FlomoVault {
 
   /** @returns the shard months with unsaved changes. */
   get dirtyMonths(): string[] {
-    return [...this.dirty].sort()
+    return [...this.dirty.keys()].sort()
   }
 
   /**
@@ -1154,7 +1171,7 @@ export class FlomoVault {
       }
       const normalised: Memo = { ...memo, tags: parseTags(memo.content) }
       this.memos.set(normalised.id, normalised)
-      this.dirty.add(monthOf(normalised.createdAt))
+      this.markDirty(monthOf(normalised.createdAt))
       added += 1
     }
 
@@ -1179,6 +1196,7 @@ export class FlomoVault {
       const months = this.dirtyMonths
       const written: string[] = []
       for (const month of months) {
+        const revision = this.dirty.get(month)
         const inMonth = [...this.memos.values()].filter(
           (memo) => monthOf(memo.createdAt) === month,
         )
@@ -1201,7 +1219,7 @@ export class FlomoVault {
           },
         )
         this.shardShas.set(month, sha)
-        this.dirty.delete(month)
+        if (this.dirty.get(month) === revision) this.dirty.delete(month)
         written.push(month)
       }
 

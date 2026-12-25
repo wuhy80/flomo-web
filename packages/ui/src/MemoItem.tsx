@@ -13,17 +13,23 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent, MouseEvent } from 'rea
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
-import { applyTextareaEdit, composing, handleListKey } from './textarea-edit.ts'
+import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
+import { useEditorSuggestions } from './EditorSuggestions.tsx'
+import { useEditorDraft } from './useEditorDraft.ts'
+import type { EditorDrafts } from './editor-drafts.ts'
 import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
 import type { PreparedImage } from './image-attach.ts'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import { clockOf, dayOf } from '@flomo/core'
-import type { Memo } from '@flomo/core'
+import type { Memo, TagStat } from '@flomo/core'
 
 import { MarkdownBody } from './MarkdownBody.tsx'
 
 export interface MemoItemProps {
+  drafts?: EditorDrafts
+  knownTags?: readonly TagStat[]
+  recentMemos?: readonly Memo[]
   memo: Memo
   /** Commit an edited body. */
   onEdit: (id: string, content: string) => void
@@ -93,6 +99,9 @@ function AttachedImage({
 }
 
 export function MemoItem({
+  drafts,
+  knownTags = [],
+  recentMemos = [],
   memo,
   onEdit,
   onRemove,
@@ -105,7 +114,9 @@ export function MemoItem({
   onAddImage,
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(memo.content)
+  const slot = `memo:${memo.id}`
+  const editor = useEditorDraft(drafts, slot, memo.content)
+  const { value: draft, setValue: setDraft } = editor
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [busyImage, setBusyImage] = useState(false)
@@ -170,10 +181,11 @@ export function MemoItem({
 
   // The editor shares the capture box's toolbar: same transforms, bound to the
   // edit textarea, with the draft as the value they rewrite.
-  const commitDraft = useCallback((next: string, caret: number) => {
+  const commitDraft = useCallback((next: string, caret: number, selectionEnd?: number) => {
     const field = editArea.current
-    if (field) applyTextareaEdit(field, { value: next, caret }, setDraft)
-  }, [])
+    if (field) applyTextareaEdit(field, { value: next, caret, selectionEnd }, setDraft)
+  }, [setDraft])
+  const suggestions = useEditorSuggestions(editArea, commitDraft, knownTags, recentMemos)
   const tools = useMemo(() => createFormatTools(() => editArea.current, commitDraft), [commitDraft])
   const tableTool = useTableTool(() => editArea.current, commitDraft)
 
@@ -270,16 +282,25 @@ export function MemoItem({
     [attachFiles],
   )
 
-  const beginEdit = useCallback(() => {
-    setDraft(memo.content)
+  const beginEdit = () => {
+    editor.begin()
     setEditing(true)
-  }, [memo.content])
+  }
 
-  const commit = useCallback(() => {
-    const next = trimMemo(draft)
-    if (next.length > 0 && next !== memo.content) onEdit(memo.id, next)
+  const cancel = () => {
+    editor.reset()
     setEditing(false)
-  }, [draft, memo.content, memo.id, onEdit])
+  }
+
+  const commit = () => {
+    const next = trimMemo(draft)
+    if (!next) return
+    if (next !== memo.content) {
+      onEdit(memo.id, next)
+      drafts?.submitted(slot, memo.id, next)
+    } else drafts?.discard(slot)
+    setEditing(false)
+  }
 
   /**
    * Flip one rendered task box back into the source and save it as a real
@@ -301,23 +322,16 @@ export function MemoItem({
     [memo.content, memo.id, onEdit],
   )
 
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (composing(event)) return
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        event.preventDefault()
-        commit()
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setEditing(false)
-        return
-      }
-      handleListKey(event, setDraft)
-    },
-    [commit],
-  )
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing(event) || suggestions.handleKey(event)) return
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault()
+      commit()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      cancel()
+    } else handleEditorKey(event, setDraft, tools)
+  }
 
   if (editing) {
     return (
@@ -327,11 +341,19 @@ export function MemoItem({
             ref={editArea}
             value={draft}
             autoFocus
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              suggestions.sync()
+            }}
+            onSelect={suggestions.sync}
+            onClick={suggestions.sync}
+            onBlur={suggestions.close}
             onKeyDown={handleKeyDown}
             onPaste={onPaste}
             aria-label="编辑 MEMO"
           />
+          {suggestions.menu}
+          {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新，保存将使用当前草稿。取消可保留已保存版本。</div>}
           <input
             ref={fileInput}
             type="file"
@@ -367,6 +389,7 @@ export function MemoItem({
                 )
               }
             />
+            {editor.status && <span className="fl-draft-status" role="status">{editor.status}</span>}
             <span className="fl-edit-count" aria-hidden="true">
               {draft.length} 字
             </span>
@@ -379,11 +402,11 @@ export function MemoItem({
               <button
                 type="button"
                 className="fl-button fl-button-ghost"
-                onClick={() => setEditing(false)}
+                onClick={cancel}
               >
                 取消
               </button>
-              <button type="button" className="fl-button fl-button-primary" onClick={commit}>
+              <button type="button" className="fl-button fl-button-primary" onClick={commit} disabled={!draft.trim()}>
                 保存
               </button>
             </span>

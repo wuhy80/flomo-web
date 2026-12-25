@@ -18,18 +18,24 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { createFormatTools, trimMemo } from './format-tools.ts'
-import { applyTextareaEdit, composing, handleListKey } from './textarea-edit.ts'
+import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
+import { useEditorSuggestions } from './EditorSuggestions.tsx'
+import { useEditorDraft } from './useEditorDraft.ts'
+import type { EditorDrafts } from './editor-drafts.ts'
 import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
 import type { PreparedImage } from './image-attach.ts'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
-import { dayOf, memoFragmentAtCaret, suggestTags, tagFragmentAtCaret } from '@flomo/core'
-import type { Memo, TagFragment, TagStat } from '@flomo/core'
+import type { Memo, TagStat } from '@flomo/core'
 
 /** Largest height the textarea grows to before it starts scrolling. */
 const MAX_HEIGHT = 320
 
 export interface ComposerProps {
+  drafts?: EditorDrafts
+  draftSlot?: string
+  autosave?: (text: string, base: string) => void
+  saveStatus?: string
   /** Called with the trimmed body on commit; images live in the body itself. */
   onSubmit: (content: string) => void
   /** Uploads one image and resolves to its media ref. */
@@ -39,7 +45,7 @@ export interface ComposerProps {
   /** Disables submission while a save is in flight, when desired. */
   disabled?: boolean
   placeholder?: string
-  /** Text the box starts with — the deep-link capture preset. Read on mount only. */
+  /** Last saved version, used when restoring a draft or checking for conflicts. */
   initialValue?: string
   /** A preset injected after mount (批注 references). Applied when it changes. */
   preset?: string
@@ -75,6 +81,10 @@ export interface ComposerProps {
  * @returns the composer element.
  */
 export function Composer({
+  drafts,
+  draftSlot = 'capture',
+  autosave,
+  saveStatus,
   onSubmit,
   onAddImage,
   knownTags = [],
@@ -88,59 +98,24 @@ export function Composer({
   tall = false,
   keepValueOnSubmit = false,
 }: ComposerProps): React.ReactElement {
-  // The preset is read once: a later prop change must not clobber what the
-  // user has already typed on top of it.
-  const [value, setValue] = useState(initialValue ?? '')
-  const [fragment, setFragment] = useState<TagFragment | null>(null)
-  const [active, setActive] = useState(0)
-  const [memoFrag, setMemoFrag] = useState<{ start: number; query: string } | null>(null)
-  const [activeMemo, setActiveMemo] = useState(0)
+  const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', autosave)
+  const { value, setValue, sent } = draft
   const [busyImage, setBusyImage] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const suggestions = useMemo(
-    () => (fragment === null || memoFrag !== null ? [] : suggestTags(fragment.query, knownTags)),
-    [fragment, memoFrag, knownTags],
+  const commitValue = useCallback(
+    (next: string, caret: number, selectionEnd?: number) => {
+      const field = textarea.current
+      if (!field) return
+      applyTextareaEdit(field, { value: next, caret, selectionEnd }, setValue)
+    },
+    [setValue],
   )
-  // A completed tag (notably the diary's date) should allow an immediate newline.
-  const open =
-    suggestions.length > 0 && !(suggestions.length === 1 && suggestions[0]?.tag === fragment?.query)
-
-  // The @ quick-quote menu: recent memos, filtered by what follows the @.
-  const memoSuggestions = useMemo(() => {
-    if (memoFrag === null) return []
-    const query = memoFrag.query.toLowerCase()
-    return recentMemos
-      .filter((memo) => query === '' || memo.content.toLowerCase().includes(query))
-      .slice(0, 8)
-  }, [memoFrag, recentMemos])
-  const memoOpen = memoSuggestions.length > 0
-
-  /**
-   * Recompute the `#` fragment under the caret.
-   *
-   * Read from the live DOM rather than from `value`, because React state is a
-   * render behind the keystroke that just happened.
-   */
-  const syncFragment = useCallback(() => {
-    const el = textarea.current
-    if (!el) return
-    if (el.selectionStart !== el.selectionEnd) {
-      setFragment(null)
-      setMemoFrag(null)
-      return
-    }
-    const caret = el.selectionStart
-    setFragment(tagFragmentAtCaret(el.value, caret))
-    setMemoFrag(memoFragmentAtCaret(el.value, caret))
-    setActive(0)
-    setActiveMemo(0)
-  }, [])
-
-
-
+  const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos)
+  const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
+  const tableTool = useTableTool(() => textarea.current, commitValue)
   const resize = useCallback(() => {
     const el = textarea.current
     if (!el) return
@@ -148,51 +123,18 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`
   }, [])
 
-  /** Replace the open @-fragment with a reference to the chosen memo. */
-  const acceptMemo = useCallback(
-    (memo: Memo) => {
-      const el = textarea.current
-      const frag = memoFrag
-      if (!el || frag === null) return
-      const caret = el.selectionStart ?? el.value.length
-      const next = `${el.value.slice(0, frag.start)}@[${memo.id}] ${el.value.slice(caret)}`
-      const nextCaret = frag.start + memo.id.length + 4
-      setValue(next)
-      setMemoFrag(null)
-      setActiveMemo(0)
-      requestAnimationFrame(() => {
-        const node = textarea.current
-        if (node === null) return
-        node.focus()
-        node.setSelectionRange(nextCaret, nextCaret)
-        syncFragment()
-        resize()
-      })
-    },
-    [memoFrag, syncFragment, resize],
-  )
-
   useEffect(resize, [value, resize])
 
-  // A preset injected after mount (批注): replaces the draft when it is empty,
-  // appends otherwise, and pulls focus with the caret at the end.
+  // A shared link or annotation appends once to a recovered draft.
+  const lastPreset = useRef<string>()
   useEffect(() => {
-    if (preset === undefined || preset === '') return
-    setValue((current) => {
-      const base = current.trim()
-      if (base === '') return preset
-      return `${base}${base.endsWith(' ') ? '' : ' '}${preset}`
-    })
-    requestAnimationFrame(() => {
-      const node = textarea.current
-      if (node === null) return
-      node.focus()
-      const end = node.value.length
-      node.setSelectionRange(end, end)
-      resize()
-    })
-  }, [preset, resize])
-
+    if (preset && preset !== lastPreset.current) {
+      const base = textarea.current?.value ?? ''
+      const next = base + (base && !/\s$/.test(base) ? ' ' : '') + preset
+      commitValue(next, next.length)
+    }
+    lastPreset.current = preset
+  }, [preset, commitValue])
   useEffect(() => {
     if (autoFocus) textarea.current?.focus()
   }, [autoFocus])
@@ -203,49 +145,6 @@ export function Composer({
     if (focusToken === undefined) return
     textarea.current?.focus()
   }, [focusToken])
-
-  /**
-   * Replace the fragment under the caret with a complete tag.
-   * @param tag - the tag to insert, without its `#`.
-   */
-  const accept = useCallback(
-    (tag: string) => {
-      const el = textarea.current
-      if (!el || fragment === null) return
-      const caret = el.selectionStart ?? el.value.length
-      const next = `${value.slice(0, fragment.start)}#${tag} ${value.slice(caret)}`
-      // A trailing space so the next word does not get absorbed into the tag.
-      const nextCaret = fragment.start + tag.length + 2
-
-      setValue(next)
-      setFragment(null)
-      setActive(0)
-      requestAnimationFrame(() => {
-        const node = textarea.current
-        if (node === null) return
-        node.focus()
-        node.setSelectionRange(nextCaret, nextCaret)
-        resize()
-      })
-    },
-    [fragment, value, resize],
-  )
-
-  // One shared set of text transforms bound to this textarea: the toolbar and
-  // the format menu both drive them, and `commit` keeps the value state, the
-  // caret, tag completion and the auto-height in step afterwards. Defined
-  // before its users below — submit, the image inliner, the keydown handler.
-  const commitValue = useCallback(
-    (next: string, caret: number) => {
-      const field = textarea.current
-      if (!field) return
-      applyTextareaEdit(field, { value: next, caret }, setValue)
-      syncFragment()
-    },
-    [syncFragment],
-  )
-  const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
-  const tableTool = useTableTool(() => textarea.current, commitValue)
 
   const submit = useCallback(async () => {
     const text = trimMemo(value)
@@ -261,15 +160,14 @@ export function Composer({
       })
       return
     }
-    setValue('')
-    setFragment(null)
-    setActive(0)
+    sent()
+    suggestions.close()
     // Re-focus after React commits the cleared value, so the caret never jumps.
     requestAnimationFrame(() => {
       textarea.current?.focus()
       resize()
     })
-  }, [value, disabled, onSubmit, resize, keepValueOnSubmit])
+  }, [value, disabled, onSubmit, resize, keepValueOnSubmit, sent, suggestions.close])
 
   /**
    * Validate, upload and inline every picked or pasted image.
@@ -384,47 +282,15 @@ export function Composer({
     [attachFiles],
   )
 
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (composing(event)) return
-      // The completion menu owns the navigation keys only while it is open, so
-      // Enter still inserts a newline the rest of the time.
-      if (open && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (event.key === 'ArrowDown') {
-          event.preventDefault()
-          setActive((index) => (index + 1) % suggestions.length)
-          return
-        }
-        if (event.key === 'ArrowUp') {
-          event.preventDefault()
-          setActive((index) => (index - 1 + suggestions.length) % suggestions.length)
-          return
-        }
-        if (event.key === 'Enter' || event.key === 'Tab') {
-          const chosen = suggestions[active]
-          if (chosen !== undefined) {
-            event.preventDefault()
-            void accept(chosen.tag)
-            return
-          }
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          setFragment(null)
-          return
-        }
-      }
-
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        event.preventDefault()
-        void submit()
-        return
-      }
-      handleListKey(event, setValue)
-    },
-    [open, suggestions, active, accept, submit],
-  )
-
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing(event) || suggestions.handleKey(event)) return
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault()
+      void submit()
+      return
+    }
+    handleEditorKey(event, setValue, tools)
+  }
   const canSend = value.trim().length > 0 && !disabled
 
   return (
@@ -434,64 +300,33 @@ export function Composer({
         value={value}
         onChange={(event) => {
           setValue(event.target.value)
-          syncFragment()
+          suggestions.sync()
         }}
         onKeyDown={handleKeyDown}
-        onClick={syncFragment}
-        onSelect={syncFragment}
-        onBlur={() => setFragment(null)}
+        onCompositionStart={draft.onCompositionStart}
+        onCompositionEnd={draft.onCompositionEnd}
+        onClick={suggestions.sync}
+        onSelect={suggestions.sync}
+        onBlur={suggestions.close}
         onPaste={onPaste}
         placeholder={placeholder}
         aria-label="记录一条 MEMO"
         spellCheck={false}
       />
 
-      {memoOpen ? (
-        <div className="fl-suggest" role="listbox" aria-label="快速引用">
-          {memoSuggestions.map((memo, index) => (
-            <button
-              key={memo.id}
-              type="button"
-              role="option"
-              aria-selected={index === activeMemo}
-              className="fl-suggest-item fl-suggest-memo"
-              data-active={index === activeMemo ? 'true' : 'false'}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => acceptMemo(memo)}
-            >
-              <span className="fl-suggest-memo-text">
-                {memo.content.split('\n')[0]?.slice(0, 40) || '（空）'}
-              </span>
-              <span className="fl-nav-count">{dayOf(memo.createdAt).slice(5)}</span>
-            </button>
-          ))}
+      {suggestions.menu}
+      {draft.conflict && (
+        <div className="fl-notice" role="alert">
+          已保存的日记有更新，已暂停自动同步。手动保存将使用当前草稿。
+          <button className="fl-button" type="button" onClick={draft.reset}>放弃草稿并加载已保存版本</button>
         </div>
-      ) : null}
-
-      {open ? (
-        // A listbox with `option` children directly: wrapping each option in an
-        // `li` would be invalid inside a listbox role.
-        <div className="fl-suggest" role="listbox" aria-label="标签建议">
-          {suggestions.map((stat, index) => (
-            <button
-              key={stat.tag}
-              type="button"
-              role="option"
-              aria-selected={index === active}
-              className="fl-suggest-item"
-              data-active={index === active ? 'true' : 'false'}
-              // Keeps focus in the textarea so the click does not blur the
-              // field and close the menu before the click lands.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => accept(stat.tag)}
-            >
-              <span>#{stat.tag}</span>
-              <span className="fl-nav-count">{stat.count}</span>
-            </button>
-          ))}
+      )}
+      {draft.emptied && !draft.conflict && (
+        <div className="fl-notice" role="status">
+          正文已清空，已暂停自动同步。
+          <button className="fl-button" type="button" onClick={draft.reset}>恢复已保存内容</button>
         </div>
-      ) : null}
-
+      )}
       <input
         ref={fileInput}
         type="file"
@@ -527,6 +362,9 @@ export function Composer({
           }
         />
         <div className="fl-composer-side">
+          {(draft.status || saveStatus) && (
+            <span className="fl-draft-status" role="status">{draft.status || saveStatus}</span>
+          )}
           {imageError !== null ? (
             <span className="fl-attach-error" role="alert">
               {imageError}
@@ -542,8 +380,8 @@ export function Composer({
             className="fl-send"
             onClick={() => void submit()}
             disabled={!canSend}
-            title={canSend ? '发送（Ctrl/Cmd + Enter）' : '先写点什么'}
-            aria-label="发送"
+            title={canSend ? (tall ? '保存日记（Ctrl/Cmd + Enter）' : '发送（Ctrl/Cmd + Enter）') : '先写点什么'}
+            aria-label={tall ? '保存日记' : '发送'}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
               <path

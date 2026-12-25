@@ -4,7 +4,17 @@
  * @module @flomo/ui/views
  */
 
-import { absoluteDayLabel } from '@flomo/core'
+import { absoluteDayLabel, hasTag } from '@flomo/core'
+import type { Memo } from '@flomo/core'
+
+/** Legacy days may have several entries. Open, restore and save the earliest one. */
+export function diaryFor(memos: readonly Memo[], tag: string): Memo | undefined {
+  let first: Memo | undefined
+  for (const memo of memos) {
+    if ((!first || memo.createdAt < first.createdAt) && hasTag(memo, tag)) first = memo
+  }
+  return first
+}
 
 /**
  * The tag of one day's diary, `2026-10-08` becoming `日记/2026/10/08`.

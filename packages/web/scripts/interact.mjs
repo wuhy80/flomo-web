@@ -82,8 +82,9 @@ try {
 
   // Exercise the actual focused field. Refocusing before each key would mask
   // both the toolbar losing the caret and Tab moving to the file picker.
-  const press = async (key, shift = false) => {
-    const event = { key, code: key, windowsVirtualKeyCode: key === 'Tab' ? 9 : 13, modifiers: shift ? 8 : 0 }
+  const press = async (key, modifiers = 0) => {
+    const codes = { Tab: 9, Enter: 13, ArrowDown: 40, b: 66 }
+    const event = { key, code: key === 'b' ? 'KeyB' : key, windowsVirtualKeyCode: codes[key], modifiers }
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event })
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
   }
@@ -97,9 +98,14 @@ try {
   await press('Enter')
   await press('Tab')
   await expectEditor('- [ ] 计划\n  - [ ] ', 'Enter continues the checklist and Tab nests the new item')
-  await press('Tab', true)
+  await press('Tab', 8)
   await press('Enter')
   await expectEditor('- [ ] 计划\n', 'Shift+Tab outdents and Enter leaves an empty item')
+  await app.clearText('.fl-composer textarea')
+  await app.typeInto('.fl-composer textarea', '@')
+  await press('ArrowDown')
+  await press('Enter')
+  check(await app.evaluate('document.activeElement.value.startsWith("@[")'), 'Enter accepts the memo reference')
   await app.clearText('.fl-composer textarea')
 
   // ── type it the way a person does ──────────────────────────────────────────
@@ -111,6 +117,16 @@ try {
     `value was ${JSON.stringify(typed)}`,
   )
 
+  await app.evaluate('document.activeElement.select()')
+  await press('b', 2)
+  await expectEditor(`**${typed}**`, 'Ctrl+B formats the selection')
+  await press('b', 2)
+  await expectEditor(typed, 'a second Ctrl+B restores the selected text')
+  await app.waitFor('document.querySelector(".fl-draft-status")?.textContent === "草稿已存本机"', 'encrypted backup')
+  check(
+    await app.evaluate(`!JSON.stringify(localStorage).includes(${JSON.stringify(MARKER)})`),
+    'local drafts do not expose the memo in the clear',
+  )
   await app.clickLabel('发送')
 
   // ── it appears, without a reload ───────────────────────────────────────────
@@ -282,6 +298,22 @@ try {
   check(
     !laterWrites.some((write) => write.body.includes(target)),
     'nor the memo that was pinned, in the clear',
+  )
+
+  await app.clickLabel('日记')
+  const diary = '.fl-composer-tall textarea'
+  await app.replaceText(diary, '日记自动保存')
+  await app.clickLabel('增加缩进')
+  await expectEditor('  日记自动保存', 'the touch toolbar indents the current line')
+  await app.clickLabel('减少缩进')
+  await expectEditor('日记自动保存', 'the touch toolbar outdents it')
+  await app.clickLabel('全部')
+  await app.waitFor('document.body.innerText.includes("日记自动保存")', 'the diary to save after leaving its view')
+  await app.clickLabel('日记')
+  await app.waitFor('document.querySelector(".fl-draft-status")?.textContent === "已同步"', 'diary sync')
+  check(
+    await app.evaluate('document.querySelector(".fl-composer-tall textarea").value.startsWith("日记自动保存\\n#日记/")'),
+    'the synced diary reopens with its date and content',
   )
 } catch (error) {
   failures += 1

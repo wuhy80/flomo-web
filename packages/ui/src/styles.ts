@@ -1055,6 +1055,35 @@ del { color: var(--flomo-text-faint); }
 
 .fl-memo-edit-actions { display: flex; gap: 8px; }
 
+.fl-draft-status {
+  color: var(--flomo-text-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fl-composer-bar, .fl-memo-edit-bar, .fl-composer-side {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.fl-composer-side { margin-left: auto; }
+.fl-composer-tools { max-width: 100%; flex-wrap: wrap; }
+.fl-composer-tools .fl-indent { padding: 0; }
+
+@media (max-width: 720px), (pointer: coarse) {
+  .fl-composer-bar .fl-composer-tools, .fl-memo-edit-bar .fl-composer-tools {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 0;
+  }
+  .fl-composer-tools .fl-tool-divider { display: none; }
+  .fl-composer-tools .fl-tool { width: 100%; height: 38px; padding: 0; }
+  .fl-composer-tools .fl-tool svg { width: 17px; height: 17px; }
+  .fl-composer-bar .fl-composer-side { width: 100%; justify-content: flex-end; }
+  .fl-composer-side .fl-draft-status, .fl-memo-edit-bar .fl-draft-status { margin-right: auto; }
+  .fl-composer textarea, .fl-memo-edit textarea { font-size: 16px; }
+}
+
 /* ── empty / states ──────────────────────────────────────────────────── */
 
 .fl-empty {

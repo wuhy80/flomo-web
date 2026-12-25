@@ -18,7 +18,7 @@ import {
   dailyReview,
   dayOf,
   exportFilename,
-  hasTag,
+  isInsideFence,
   memosToJson,
   memosToMarkdown,
   outgoingLinks,
@@ -53,6 +53,7 @@ import {
   countDiaryDays,
   decodeViewParam,
   diaryDayOf,
+  diaryFor,
   encodeViewParam,
   showsComposer,
   sameView,
@@ -379,18 +380,19 @@ export function FlomoApp({
   const isDiaryView = view.kind === 'tag' && diaryDayOf(view.tag) !== null
   const diaryViewMemo = useMemo(() => {
     if (view.kind !== 'tag' || diaryDayOf(view.tag) === null) return null
-    return (
-      snapshot.memos
-        .filter((memo) => hasTag(memo, view.tag))
-        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))[0] ??
-      null
-    )
+    return diaryFor(snapshot.memos, view.tag) ?? null
   }, [view, snapshot.memos])
 
   const handleDiary = useCallback(() => {
     const tag = diaryTagOf(dayOf(new Date()))
-    if (!snapshot.memos.some((memo) => hasTag(memo, tag))) {
-      session.add(`#${tag}`)
+    const slot = `diary:${diaryDayOf(tag)}`
+    if (!session.drafts?.get(slot) && !diaryFor(snapshot.memos, tag)) {
+      const created = session.add(`#${tag}`)
+      if (created && session.drafts) {
+        void session.drafts.put(slot, {
+          value: created.content, base: '', submitted: { id: created.id, content: created.content },
+        })
+      }
     }
     setView({ kind: 'tag', tag })
     setQuery('')
@@ -404,25 +406,33 @@ export function FlomoApp({
    * URL) gets one, with the day tag appended if the writer removed it.
    */
   const handleDiarySave = useCallback(
-    (content: string) => {
+    (content: string, base?: string) => {
       if (view.kind !== 'tag' || diaryDayOf(view.tag) === null) return
+      const slot = `diary:${diaryDayOf(view.tag)}`
+      // The timer can fire after navigation. Re-read the day at commit time.
+      const current = diaryFor(session.getSnapshot().memos, view.tag)
+      if (base !== undefined && (current?.content ?? '') !== base) return
       // The day tag is what makes the memo today's diary. If the writer deleted
       // it from the text, put it back rather than silently turning the diary
       // into an ordinary memo (which would also make this view look empty).
       const carriesTag = parseTags(content).some((tag) => tagKey(tag) === tagKey(view.tag))
-      const next = carriesTag ? content : `${content}\n#${view.tag}`
-      if (diaryViewMemo !== null) {
-        if (next !== diaryViewMemo.content) session.edit(diaryViewMemo.id, next)
-        return
-      }
-      session.add(next)
+      // While the writer is still typing a code block, a trailing tag would
+      // be part of that block and the diary would disappear from its day.
+      const next = carriesTag ? content : isInsideFence(content, content.length)
+        ? `#${view.tag}\n${content}`
+        : `${content}\n#${view.tag}`
+      if (current && next !== current.content) session.edit(current.id, next)
+      const memo = current ?? session.add(next)
+      if (memo) session.drafts?.submitted(slot, memo.id, next)
+      if (session.drafts) void session.save()
     },
-    [diaryViewMemo, session, view],
+    [session, view],
   )
 
   const handleAdd = useCallback(
     (content: string) => {
-      session.add(content)
+      const memo = session.add(content)
+      if (memo && session.drafts) session.drafts.submitted(session.drafts.captureSlot, memo.id, content)
       // Writing is the common case, so pull the user back to the live feed if
       // they were browsing a tag or a review panel.
       if (view.kind !== 'all') setView({ kind: 'all' })
@@ -489,8 +499,14 @@ export function FlomoApp({
    */
   const memoHandlers = useMemo(
     () => ({
+      drafts: session.drafts,
+      recentMemos: snapshot.memos,
+      knownTags: snapshot.tags,
       onEdit: (id: string, content: string) => session.edit(id, content),
-      onRemove: (id: string) => session.remove(id),
+      onRemove: (id: string) => {
+        session.drafts?.discard(`memo:${id}`)
+        session.remove(id)
+      },
       onPin: (id: string) => session.pin(id),
       onTagClick: handleTagClick,
       onLinkClick: handleLinkClick,
@@ -499,7 +515,7 @@ export function FlomoApp({
       readImage: handleReadImage,
       onAddImage: handleAddImage,
     }),
-    [session, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
+    [session, snapshot.memos, snapshot.tags, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
   )
 
   const handleShortcut = useCallback(
@@ -584,6 +600,12 @@ export function FlomoApp({
   }
 
   const searching = query.trim().length > 0
+  const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
+  const diaryStatus = snapshot.saving ? '同步中…'
+    : snapshot.error ? '同步失败'
+    : snapshot.offline ? '离线'
+    : session.drafts?.get(diarySlot)?.submitted ? '待同步'
+    : diaryViewMemo ? '已同步' : '新日记'
 
   return (
     <div className="fl-root">
@@ -738,11 +760,12 @@ export function FlomoApp({
 
           {view.kind === 'tag' && isDiaryView ? (
             <Composer
-              // Keyed by the memo: switching to another diary day (or from a
-              // blank day to the memo just created) mounts a fresh box holding
-              // that day's text, while saving an edit keeps the same instance
-              // and therefore the writer's cursor and unfinished draft.
-              key={diaryViewMemo?.id ?? `diary-new:${view.tag}`}
+              // The first autosave creates an id. Keep the editor and caret in place.
+              key={view.tag}
+              draftSlot={diarySlot}
+              drafts={session.drafts}
+              autosave={session.drafts ? handleDiarySave : undefined}
+              saveStatus={session.drafts ? diaryStatus : undefined}
               onSubmit={handleDiarySave}
               onAddImage={handleAddImage}
               knownTags={snapshot.tags}
@@ -755,10 +778,12 @@ export function FlomoApp({
             />
           ) : showsComposer(view) ? (
             <Composer
+              key={session.drafts?.captureSlot}
+              draftSlot={session.drafts?.captureSlot}
               onSubmit={handleAdd}
+              drafts={session.drafts}
               onAddImage={handleAddImage}
               knownTags={snapshot.tags}
-              initialValue={composePreset ?? undefined}
               preset={composePreset ?? undefined}
               recentMemos={snapshot.memos}
               focusToken={composeToken}

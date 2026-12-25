@@ -16,6 +16,9 @@ import { MemoItem } from './MemoItem.tsx'
 import type { MemoItemProps } from './MemoItem.tsx'
 
 export interface FeedProps {
+  drafts?: MemoItemProps['drafts']
+  recentMemos?: MemoItemProps['recentMemos']
+  knownTags?: MemoItemProps['knownTags']
   /** Memos to render, in the order the session returned them. */
   memos: readonly Memo[]
   /** Shown when the list is empty. */
@@ -52,6 +55,9 @@ function withPinsFirst(memos: readonly Memo[]): Memo[] {
  * @returns the feed element.
  */
 export function Feed({
+  drafts,
+  recentMemos,
+  knownTags,
   memos,
   emptyText = '还没有记录，写下第一条吧。',
   onEdit,
@@ -73,6 +79,9 @@ export function Feed({
       {withPinsFirst(memos).map((memo) => (
         <MemoItem
           key={memo.id}
+          drafts={drafts}
+          recentMemos={recentMemos}
+          knownTags={knownTags}
           memo={memo}
           onEdit={onEdit}
           onRemove={onRemove}

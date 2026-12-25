@@ -19,6 +19,11 @@ import { isInsideFence, parseListLine } from '@flomo/core'
 /** One list flavour the toolbar toggles. */
 export type ListKind = 'ul' | 'ol' | 'task'
 
+/** Avoid claiming Enter or Tab in the middle of an email address. */
+export function followsEmailName(value: string, at: number): boolean {
+  return /[a-zA-Z0-9._%+-]/.test(value[at - 1] ?? '')
+}
+
 /** The text transforms, bound to one textarea. */
 export interface FormatTools {
   /** Drop a `#` at the caret; opens tag completion where one exists. */
@@ -27,6 +32,8 @@ export interface FormatTools {
   insertTemplate(text: string, caretOffset: number): void
   /** Toggle a list marker of `kind` over the selected lines. */
   toggleList(kind: ListKind): void
+  /** The toolbar and Tab operate on the same lines. */
+  indent(outdent: boolean): void
   /** Wrap (or unwrap) the current selection with an inline format pair. */
   wrapSelection(before: string, after: string): void
 }
@@ -39,9 +46,16 @@ export interface FormatTools {
  */
 export function createFormatTools(
   getEl: () => HTMLTextAreaElement | null,
-  commit: (next: string, caret: number) => void,
+  commit: (next: string, caret: number, selectionEnd?: number) => void,
 ): FormatTools {
   return {
+    indent(outdent): void {
+      const el = getEl()
+      if (!el) return
+      const edit = indentLines(el.value, el.selectionStart, el.selectionEnd, outdent)
+      if (edit) commit(edit.value, edit.caret, edit.selectionEnd)
+      else el.focus()
+    },
     insertTagStart(): void {
       const el = getEl()
       if (!el) return
@@ -54,7 +68,8 @@ export function createFormatTools(
       if (!el) return
       const start = el.selectionStart ?? 0
       const end = el.selectionEnd ?? start
-      commit(`${el.value.slice(0, start)}${text}${el.value.slice(end)}`, start + caretOffset)
+      const space = text === '@' && followsEmailName(el.value, start) ? ' ' : ''
+      commit(`${el.value.slice(0, start)}${space}${text}${el.value.slice(end)}`, start + caretOffset + space.length)
     },
 
     toggleList(kind: ListKind): void {
@@ -98,7 +113,7 @@ export function createFormatTools(
       // Two shapes count as already-wrapped: the markers sit just outside the
       // selection, or the user selected them together with the word. Either way
       // the toggle strips them instead of stacking another pair.
-      const wrappedOutside = selected.length > 0 && pre === before && post === after
+      const wrappedOutside = start >= before.length && pre === before && post === after
       const wrappedInside =
         selected.length >= before.length + after.length &&
         selected.startsWith(before) &&
@@ -106,15 +121,17 @@ export function createFormatTools(
       if (wrappedOutside) {
         commit(
           current.slice(0, start - before.length) + selected + current.slice(end + after.length),
-          start - before.length + selected.length,
+          start - before.length,
+          end - before.length,
         )
       } else if (wrappedInside) {
         const inner = selected.slice(before.length, selected.length - after.length)
-        commit(current.slice(0, start) + inner + current.slice(end), start + inner.length)
+        commit(current.slice(0, start) + inner + current.slice(end), start, start + inner.length)
       } else {
         commit(
           current.slice(0, start) + before + selected + after + current.slice(end),
-          start + before.length + selected.length,
+          start + before.length,
+          end + before.length,
         )
       }
     },
@@ -141,6 +158,46 @@ function selectedLines(value: string, from: number, to: number) {
   const after = value.indexOf('\n', to > from ? to - 1 : to)
   const end = after === -1 ? value.length : after
   return { start, end, lines: value.slice(start, end).split('\n') }
+}
+
+/** Move a line or selected run. A single list item travels with its descendants. */
+export function moveLines(value: string, from: number, to: number, direction: -1 | 1): KeyEdit | null {
+  const { start, lines } = selectedLines(value, from, to)
+  const rows = value.split('\n')
+  const first = value.slice(0, start).split('\n').length - 1
+  let after = first + lines.length
+  const item = lines.length === 1 && !isInsideFence(value, from) ? parseListLine(rows[first] ?? '') : null
+  const depth = item?.indent.length
+  const child = (i: number) => depth !== undefined && (parseListLine(rows[i] ?? '')?.indent.length ?? -1) > depth
+  while (child(after)) after++
+
+  let neighbor = direction === -1 ? first - 1 : after
+  if (direction === -1) while (child(neighbor)) neighbor--
+  if (neighbor < 0 || neighbor >= rows.length) return null
+  const adjacent = parseListLine(rows[neighbor] ?? '')
+  if (item && depth && adjacent?.indent.length !== depth) return null
+  let neighborEnd = direction === -1 ? first : neighbor + 1
+  if (direction === 1) while (child(neighborEnd)) neighborEnd++
+
+  const moving = rows.slice(first, after)
+  const other = rows.slice(neighbor, neighborEnd)
+  const previousWidth = other.join('\n').length + 1
+  let markerDelta = 0
+  if (item && adjacent && item.marker.slice(-1) === adjacent.marker.slice(-1) &&
+      Number.parseInt(item.marker, 10) + direction === Number.parseInt(adjacent.marker, 10)) {
+    // Leave consecutive numbers in place, including at the 9 → 10 boundary.
+    moving[0] = moving[0]!.replace(item.marker, adjacent.marker)
+    other[0] = other[0]!.replace(adjacent.marker, item.marker)
+    markerDelta = adjacent.marker.length - item.marker.length
+  }
+  const replaced = direction === -1 ? [...moving, ...other] : [...other, ...moving]
+  rows.splice(Math.min(first, neighbor), replaced.length, ...replaced)
+  const next = rows.join('\n')
+  const offset = direction === -1 ? -previousWidth : other.join('\n').length + 1
+  const position = (p: number) => p + offset + (item && p >= start + item.indent.length + item.marker.length ? markerDelta : 0)
+  const caret = position(from)
+  const selectionEnd = Math.min(next.length, position(to))
+  return { value: next, caret, selectionEnd }
 }
 
 /**

@@ -280,6 +280,23 @@ async function unlockedSession(
 const settle = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('editing through the session', () => {
+  it('retains failed diary drafts until retry succeeds and keeps unrelated drafts', async () => {
+    const { session, api } = await unlockedSession()
+    const memo = session.add('第一版')
+    const { drafts } = session
+    await drafts.put('diary:day', { value: memo.content, base: '' })
+    drafts.submitted('diary:day', memo.id, memo.content)
+    api.failWrites = true
+    await session.save()
+    assert.ok(session.getSnapshot().error)
+    assert.equal(drafts.get('diary:day')?.value, memo.content)
+    await drafts.put('capture', { value: '新草稿', base: '' })
+    api.failWrites = false
+    await session.save()
+    assert.equal(drafts.get('diary:day'), undefined)
+    assert.equal(drafts.get('capture')?.value, '新草稿')
+  })
+
   it('adds a memo, updates the view, and does not write immediately', async () => {
     const { api, session } = await unlockedSession()
     const before = api.writes.length

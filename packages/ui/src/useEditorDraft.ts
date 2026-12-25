@@ -1,0 +1,88 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import type { EditorDrafts } from './editor-drafts.ts'
+import { emptyDiary } from './editor-drafts.ts'
+import { trimMemo } from './format-tools.ts'
+
+/** The timer lives with the session so navigating away doesn't cancel a diary save. */
+export function useEditorDraft(
+  drafts: EditorDrafts | undefined,
+  slot: string,
+  initial: string,
+  autosave?: (text: string, base: string) => void,
+) {
+  const existing = drafts?.get(slot)
+  const restored = existing && !existing.submitted ? existing : undefined
+  const [value, display] = useState(restored?.value ?? initial)
+  const [status, setStatus] = useState(restored ? '已恢复草稿' : '')
+  const base = useRef(restored?.base ?? initial)
+  const ime = useRef(false)
+  const conflict = !!restored && restored.base !== initial && restored.value !== initial
+
+  const schedule = useCallback((text: string, original: string) => {
+    if (!autosave || !drafts || ime.current || original !== initial || !text.trim()) return
+    if (!emptyDiary(slot, original) && emptyDiary(slot, text)) return
+    drafts.schedule(slot, () => autosave(trimMemo(text), original))
+  }, [autosave, drafts, initial, slot])
+
+  // Re-arm an interrupted autosave after unlocking. A different remote version
+  // always needs an explicit decision from the author.
+  useEffect(() => {
+    const entry = drafts?.get(slot)
+    if (entry && !entry.submitted) schedule(entry.value, entry.base)
+  }, [drafts, slot, schedule])
+
+  const setValue = useCallback((text: string) => {
+    display(text)
+    if (!drafts) return
+    const previous = drafts.get(slot)
+    if (previous?.value === text && !previous.submitted) return
+    if (!previous || previous.submitted) base.current = initial
+    if (text === initial && !previous?.submitted) {
+      drafts.discard(slot)
+      setStatus('')
+      return
+    }
+    const entry = { value: text, base: base.current }
+    setStatus('正在保存草稿…')
+    void drafts.put(slot, entry).then((ok) => {
+      if (drafts.get(slot) === entry) setStatus(ok ? '草稿已存本机' : '草稿仅保留在当前页面')
+    })
+    schedule(text, entry.base)
+  }, [drafts, initial, slot, schedule])
+
+  const reset = useCallback(() => {
+    drafts?.discard(slot)
+    base.current = initial
+    display(initial)
+    setStatus('')
+  }, [drafts, slot, initial])
+
+  const begin = useCallback(() => {
+    const entry = drafts?.get(slot)
+    const draft = entry && !entry.submitted ? entry : undefined
+    base.current = draft?.base ?? initial
+    display(draft?.value ?? initial)
+    setStatus(draft ? '已恢复草稿' : '')
+  }, [drafts, slot, initial])
+
+  const sent = useCallback(() => {
+    display('')
+    setStatus('')
+  }, [])
+
+  return {
+    value, setValue, reset, begin, sent, conflict,
+    emptied: !!autosave && !emptyDiary(slot, initial) && emptyDiary(slot, value),
+    status: restored ? status : '',
+    onCompositionStart() {
+      ime.current = true
+      drafts?.cancel(slot)
+    },
+    onCompositionEnd() {
+      ime.current = false
+      const entry = drafts?.get(slot)
+      if (entry && !entry.submitted) schedule(entry.value, entry.base)
+    },
+  }
+}

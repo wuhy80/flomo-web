@@ -257,6 +257,25 @@ describe('vault lifecycle', () => {
 })
 
 describe('shard persistence', () => {
+  it('retains an edit made while the previous version is in flight', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const memo = vault.add('先写的内容')
+    const write = store.writeText.bind(store)
+    store.writeText = async (...args) => {
+      vault.edit(memo.id, '上传时继续输入')
+      return write(...args)
+    }
+    await vault.flush()
+    assert.equal(vault.hasPendingWrites, true)
+    store.writeText = write
+    await vault.flush()
+    assert.equal(vault.hasPendingWrites, false)
+    const reopened = await FlomoVault.open(store, PASSWORD)
+    await reopened.loadAll()
+    assert.equal(reopened.all()[0]?.content, '上传时继续输入')
+  })
+
   it('round-trips memos and never writes plaintext', async () => {
     const store = new MemoryStore()
     const { vault } = await FlomoVault.create(store, PASSWORD, FAST)

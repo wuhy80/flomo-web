@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from 'react'
 
-import { continueListOnEnter, indentLines } from './format-tools.ts'
-import type { KeyEdit } from './format-tools.ts'
+import { continueListOnEnter, indentLines, moveLines } from './format-tools.ts'
+import type { FormatTools, KeyEdit } from './format-tools.ts'
 
 /** Apply before the next keydown, even when Tab repeats faster than a frame. */
 export function applyTextareaEdit(
@@ -41,15 +41,32 @@ export function composing(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
 }
 
 /** Called after completion menus have had a chance to accept Enter or Tab. */
-export function handleListKey(
+export function handleEditorKey(
   event: KeyboardEvent<HTMLTextAreaElement>,
   setValue: (value: string) => void,
+  tools: FormatTools,
 ): void {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return
+  if (event.defaultPrevented) return
+  if (event.ctrlKey || event.metaKey) {
+    if (event.altKey) return
+    const key = event.key.toLowerCase()
+    const pair = !event.shiftKey && key === 'b' ? ['**', '**'] as const
+      : !event.shiftKey && key === 'u' ? ['<u>', '</u>'] as const
+      : event.shiftKey && key === 'h' ? ['==', '=='] as const
+      : null
+    if (!pair) return
+    event.preventDefault()
+    if (!event.repeat) tools.wrapSelection(pair[0], pair[1])
+    return
+  }
   const field = event.currentTarget
   const { value, selectionStart: from, selectionEnd: to } = field
   let edit: KeyEdit | null
-  if (event.key === 'Tab') edit = indentLines(value, from, to, event.shiftKey)
+  if (event.altKey) {
+    if (event.shiftKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+    event.preventDefault()
+    edit = moveLines(value, from, to, event.key === 'ArrowUp' ? -1 : 1)
+  } else if (event.key === 'Tab') edit = indentLines(value, from, to, event.shiftKey)
   else if (event.key === 'Enter' && !event.shiftKey && from === to) {
     edit = continueListOnEnter(value, from)
   } else return

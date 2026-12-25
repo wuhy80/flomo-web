@@ -70,13 +70,13 @@ export function FormatToolsBar({ tools, imageSlot, table }: FormatToolsBarProps)
         </button>
         {aaOpen ? (
           <span className="fl-aa-menu">
-            <button type="button" className="fl-aa-option" title="加粗" onClick={() => applyFormat('bold')}>
+            <button type="button" className="fl-aa-option" title="加粗 (Ctrl/Cmd+B)" onClick={() => applyFormat('bold')}>
               <strong>B</strong>
             </button>
-            <button type="button" className="fl-aa-option" title="下划线" onClick={() => applyFormat('underline')}>
+            <button type="button" className="fl-aa-option" title="下划线 (Ctrl/Cmd+U)" onClick={() => applyFormat('underline')}>
               <span className="fl-aa-u">U</span>
             </button>
-            <button type="button" className="fl-aa-option" title="高亮" onClick={() => applyFormat('mark')}>
+            <button type="button" className="fl-aa-option" title="高亮 (Ctrl/Cmd+Shift+H)" onClick={() => applyFormat('mark')}>
               <span className="fl-aa-hl">H</span>
             </button>
           </span>
@@ -138,6 +138,23 @@ export function FormatToolsBar({ tools, imageSlot, table }: FormatToolsBarProps)
           />
         </svg>
       </button>
+      {[true, false].map((outdent) => (
+        <button
+          type="button"
+          key={String(outdent)}
+          className="fl-tool fl-indent"
+          title={outdent ? '减少缩进 (Shift+Tab)' : '增加缩进 (Tab)'}
+          aria-label={outdent ? '减少缩进' : '增加缩进'}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => tools.indent(outdent)}
+        >
+          <svg viewBox="0 0 18 18" width="17" height="17" aria-hidden="true"
+            fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 3h14M9 7h7M9 11h7M2 15h14" />
+            <path d={outdent ? 'M5 6 2 9l3 3' : 'M2 6l3 3-3 3'} />
+          </svg>
+        </button>
+      ))}
       <button
         type="button"
         className="fl-tool"
