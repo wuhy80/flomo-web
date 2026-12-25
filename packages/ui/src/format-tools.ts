@@ -14,7 +14,7 @@
  * @module @flomo/ui/format-tools
  */
 
-import { isInsideFence } from '@flomo/core'
+import { isInsideFence, parseListLine } from '@flomo/core'
 
 /** One list flavour the toolbar toggles. */
 export type ListKind = 'ul' | 'ol' | 'task'
@@ -41,20 +41,6 @@ export function createFormatTools(
   getEl: () => HTMLTextAreaElement | null,
   commit: (next: string, caret: number) => void,
 ): FormatTools {
-  /** Re-line a run of lines, ending with the caret after the rewritten run. */
-  const editLines = (transform: (line: string, index: number, all: string[]) => string): void => {
-    const el = getEl()
-    if (!el) return
-    const { value: current, selectionStart, selectionEnd } = el
-    const start = current.lastIndexOf('\n', Math.max(0, selectionStart - 1)) + 1
-    const after = current.indexOf('\n', selectionEnd)
-    const end = after === -1 ? current.length : after
-    const run = current.slice(start, end)
-    const rewritten = run.split('\n').map(transform).join('\n')
-    if (rewritten === run) return
-    commit(current.slice(0, start) + rewritten + current.slice(end), start + rewritten.length)
-  }
-
   return {
     insertTagStart(): void {
       const el = getEl()
@@ -72,24 +58,32 @@ export function createFormatTools(
     },
 
     toggleList(kind: ListKind): void {
-      const marker =
-        kind === 'ul'
-          ? /^ {0,3}[-*+]\s+/
-          : kind === 'ol'
-            ? /^ {0,3}\d{1,9}[.)]\s+/
-            : /^ {0,3}[-*+]\s+\[[ xX]\]\s+/
-      editLines((line, index, all) => {
-        const marked = all.filter((candidate) => candidate.trim() !== '')
-        if (marked.length > 0 && marked.every((candidate) => marker.test(candidate))) {
-          const stripped = line.replace(marker, '')
-          return kind === 'ul' ? stripped.replace(/^\[[ xX]\]\s+/, '') : stripped
-        }
-        if (line.trim() === '') return line
-        if (kind === 'ul') return `- ${line.replace(/^ {0,3}[-*+]\s+\[[ xX]\]\s+/, '')}`
-        if (kind === 'ol') return `${index + 1}. ${line}`
-        const bullet = /^ {0,3}[-*+]\s+/.exec(line)
-        return bullet === null ? `- [ ] ${line}` : `- [ ] ${line.slice(bullet[0].length)}`
+      const el = getEl()
+      if (!el) return
+      const { value, selectionStart, selectionEnd } = el
+      const { start, end, lines } = selectedLines(value, selectionStart, selectionEnd)
+      const items = lines.map(parseListLine)
+      const remove = lines.every((line, i) => {
+        if (line.trim() === '') return lines.length > 1
+        const item = items[i]
+        if (!item) return false
+        if (item.task !== null) return kind === 'task'
+        return kind === (/\d/.test(item.marker) ? 'ol' : 'ul')
       })
+      let number = 0
+      const rewritten = lines.map((line, i) => {
+        // A single blank line starts a list. Blank separators in a selection stay blank.
+        if (lines.length > 1 && line.trim() === '') return line
+        const item = items[i]
+        const indent = item?.indent ?? /^\s*/.exec(line)?.[0] ?? ''
+        const text = item?.text ?? line.slice(indent.length)
+        if (remove) return indent + text
+        let marker = '- '
+        if (kind === 'ol') marker = `${++number}. `
+        if (kind === 'task') marker = item?.task ? '- [x] ' : '- [ ] '
+        return indent + marker + text
+      }).join('\n')
+      commit(value.slice(0, start) + rewritten + value.slice(end), start + rewritten.length)
     },
 
     wrapSelection(before: string, after: string): void {
@@ -131,14 +125,23 @@ export function createFormatTools(
 export interface KeyEdit {
   value: string
   caret: number
+  selectionEnd?: number
 }
 
-/**
- * A task line's head: the indent, a bullet or a number, one space, then the
- * box. Group order matters to {@linkcode flipTaskLine}, which rebuilds the
- * line from the captured pieces rather than from the whole match.
- */
-const TASK_HEAD = /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/
+/** Keep first-line indentation and the space that makes a final empty item a list. */
+export function trimMemo(value: string): string {
+  const body = value.replace(/^\s*\n/, '')
+  const last = body.slice(body.lastIndexOf('\n') + 1)
+  return parseListLine(last)?.text === '' ? body : body.trimEnd()
+}
+
+/** A selection ending at column zero doesn't include that next line. */
+function selectedLines(value: string, from: number, to: number) {
+  const start = from === 0 ? 0 : value.lastIndexOf('\n', from - 1) + 1
+  const after = value.indexOf('\n', to > from ? to - 1 : to)
+  const end = after === -1 ? value.length : after
+  return { start, end, lines: value.slice(start, end).split('\n') }
+}
 
 /**
  * Tick or untick one source line's task box, or null when it holds none.
@@ -150,18 +153,60 @@ const TASK_HEAD = /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/
  * @returns the flipped line, or null when the line is not a task.
  */
 export function flipTaskLine(line: string): string | null {
-  const head = TASK_HEAD.exec(line)
-  if (head === null) return null
-  const tick = (head[2] ?? ' ').toLowerCase()
-  return `${line.slice(0, head[1]?.length ?? 0)}[${tick === 'x' ? ' ' : 'x'}]${line.slice(head[0].length)}`
+  const item = parseListLine(line)
+  if (item === null || item.task === null) return null
+  const tick = line.indexOf('[') + 1
+  return line.slice(0, tick) + (item.task ? ' ' : 'x') + line.slice(tick + 1)
 }
 
-/**
- * A list line's prefix: the indent, a bullet or a number, one space, and for
- * tasks the box. The box is captured separately so a continuation can restart
- * it unticked while the exit case can strip it whole.
- */
-const LIST_PREFIX = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))[ \t]+(\[[ xX]\][ \t]+)?/
+type ListLine = NonNullable<ReturnType<typeof parseListLine>>
+
+function nextMarker(item: ListLine, first = false): string {
+  const marker = item.marker.replace(/^\d+/, (n) => first ? '1' : String(Number(n) + 1))
+  return marker + (item.task === null ? ' ' : ' [ ] ')
+}
+
+/** A fresh empty item follows the numbering and style at its new depth. */
+function emptyMarkerAt(value: string, start: number, depth: number, item: ListLine): string {
+  while (start > 0) {
+    const end = start - 1
+    start = end === 0 ? 0 : value.lastIndexOf('\n', end - 1) + 1
+    const previous = parseListLine(value.slice(start, end))
+    if (previous === null || previous.indent.length < depth) break
+    if (previous.indent.length === depth) return nextMarker(previous)
+  }
+  return nextMarker(item, true)
+}
+
+/** Indent the current line or selected lines, keeping the same text selected. */
+export function indentLines(value: string, from: number, to: number, outdent: boolean): KeyEdit | null {
+  const { start, end, lines } = selectedLines(value, from, to)
+  const shift = (line: string) => outdent ? line.replace(/^(?: {1,2}|\t|　)/, '') : '  ' + line
+  if (from === to && to === end) {
+    const item = parseListLine(lines[0] ?? '')
+    if (item?.text === '' && !isInsideFence(value, from)) {
+      const indent = shift(item.indent)
+      if (indent === item.indent) return null
+      const line = indent + emptyMarkerAt(value, start, indent.length, item)
+      return { value: value.slice(0, start) + line + value.slice(end), caret: start + line.length }
+    }
+  }
+
+  let caret = from
+  let selectionEnd = to
+  let offset = start
+  const run = lines.map((line) => {
+    const next = shift(line)
+    const delta = next.length - line.length
+    // Removing an indent must not move a selection inside it onto the previous line.
+    if (offset === start) caret += Math.max(delta, start - from)
+    selectionEnd += Math.max(delta, offset - to)
+    offset += line.length + 1
+    return next
+  }).join('\n')
+  if (run === value.slice(start, end)) return null
+  return { value: value.slice(0, start) + run + value.slice(end), caret, selectionEnd }
+}
 
 /**
  * What Enter on a list line should do, or null when Enter stays plain.
@@ -169,8 +214,8 @@ const LIST_PREFIX = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))[ \t]+(\[[ xX]\][ \t]+)
  * A line carrying a list marker passes the marker on: the same bullet, the
  * next number, or a fresh unticked box — always with the line's own indent, so
  * a nested `1.` under a `*` item continues as `2.` at the same depth. An item
- * that holds nothing but its marker ends the list instead, dropping the marker
- * the way every list editor does. Inside a fenced block Enter is never touched.
+ * that holds nothing but its marker moves up one level or ends the list.
+ * Inside a fenced block Enter is never touched.
  *
  * The caret may sit mid-line; text after it rides down to the new item, which
  * is the split every Markdown field performs.
@@ -180,36 +225,14 @@ const LIST_PREFIX = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))[ \t]+(\[[ xX]\][ \t]+)
  */
 export function continueListOnEnter(value: string, caret: number): KeyEdit | null {
   if (isInsideFence(value, caret)) return null
-  const lineStart = value.lastIndexOf('\n', Math.max(0, caret - 1)) + 1
-  const prefix = LIST_PREFIX.exec(value.slice(lineStart, caret))
-  if (prefix === null) return null
-  const markerEnd = lineStart + prefix[0].length
-  const indent = prefix[1] ?? ''
-  const box = prefix[5]
-  const tail = value.slice(markerEnd, caret)
-  const lineEnd = value.indexOf('\n', caret)
-  const restOfLine = lineEnd === -1 ? value.slice(caret) : value.slice(caret, lineEnd)
-
-  // Nothing but the marker before the caret and nothing after it: the item is
-  // empty, so Enter retires the marker rather than stacking a new one. An
-  // untouched task box counts as empty too — otherwise a checklist could never
-  // be left with Enter alone. The line itself stays on as the empty line the
-  // caret now sits on; only the marker (and its trailing spaces) goes.
-  if (tail.trim() === '' && restOfLine.trim() === '') {
-    return {
-      value: value.slice(0, lineStart) + (lineEnd === -1 ? '' : value.slice(lineEnd)),
-      caret: lineStart,
-    }
+  const { start, end, lines } = selectedLines(value, caret, caret)
+  const item = parseListLine(lines[0] ?? '')
+  if (item === null || caret < end - item.text.length) return null
+  if (item.text === '') {
+    if (item.indent) return indentLines(value, caret, caret, true)
+    return { value: value.slice(0, start) + value.slice(end), caret: start }
   }
-
-  const freshBox = box !== undefined ? '[ ] ' : ''
-  let marker: string
-  if (prefix[2] !== undefined) {
-    marker = `${prefix[2]} ${freshBox}`
-  } else {
-    marker = `${Number.parseInt(prefix[3] ?? '1', 10) + 1}${prefix[4] ?? '.'} ${freshBox}`
-  }
-  const insert = `\n${indent}${marker}`
+  const insert = '\n' + item.indent + nextMarker(item)
   return {
     value: value.slice(0, caret) + insert + value.slice(caret),
     caret: caret + insert.length,

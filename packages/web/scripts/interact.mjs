@@ -80,6 +80,28 @@ try {
   const before = await app.evaluate('document.querySelectorAll(".fl-memo").length')
   check(before > 0, 'the fixture rendered a feed', `${before} memos`)
 
+  // Exercise the actual focused field. Refocusing before each key would mask
+  // both the toolbar losing the caret and Tab moving to the file picker.
+  const press = async (key, shift = false) => {
+    const event = { key, code: key, windowsVirtualKeyCode: key === 'Tab' ? 9 : 13, modifiers: shift ? 8 : 0 }
+    await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event })
+    await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+  }
+  const expectEditor = async (expected, label) => {
+    const text = await app.evaluate('document.activeElement?.value')
+    check(text === expected, label, JSON.stringify(text))
+  }
+  await app.clickLabel('任务清单')
+  await expectEditor('- [ ] ', 'a blank line starts a checklist and keeps focus')
+  await app.cdp.send('Input.insertText', { text: '计划' })
+  await press('Enter')
+  await press('Tab')
+  await expectEditor('- [ ] 计划\n  - [ ] ', 'Enter continues the checklist and Tab nests the new item')
+  await press('Tab', true)
+  await press('Enter')
+  await expectEditor('- [ ] 计划\n', 'Shift+Tab outdents and Enter leaves an empty item')
+  await app.clearText('.fl-composer textarea')
+
   // ── type it the way a person does ──────────────────────────────────────────
   await app.typeInto('.fl-composer textarea', `${MARKER} #${TAG}`)
   const typed = await app.evaluate('document.querySelector(".fl-composer textarea").value')
@@ -188,6 +210,9 @@ try {
   // riskiest one here: a bug does not add a note, it replaces one.
   const EDITED = `${MARKER}-已改`
   await app.clickInMemo(MARKER, '编辑')
+  await app.replaceText('.fl-memo-edit textarea', '1. 第一项')
+  await press('Enter')
+  await expectEditor('1. 第一项\n2. ', 'the inline editor continues a numbered list')
   await app.replaceText('.fl-memo-edit textarea', EDITED)
   await app.clickLabel('保存')
   await app.waitFor(

@@ -387,7 +387,7 @@ export async function openApp(url, options = {}) {
     },
 
     /**
-     * Click the first button whose visible text matches.
+     * Click by label, including icon-only buttons and navigation with decorative icons.
      *
      * An exact match wins. Failing that, a button whose text *starts with* the
      * label is accepted — the sidebar's nav rows carry a count badge inside them,
@@ -398,7 +398,13 @@ export async function openApp(url, options = {}) {
       const clicked = await evaluate(`(() => {
         const wanted = ${JSON.stringify(label)};
         const buttons = [...document.querySelectorAll('button')];
-        const text = (node) => node.textContent.trim();
+        const text = (node) => {
+          const label = node.getAttribute('aria-label');
+          if (label) return label;
+          const copy = node.cloneNode(true);
+          copy.querySelectorAll('[aria-hidden="true"]').forEach((icon) => icon.remove());
+          return copy.textContent.trim() || node.title;
+        };
         const button = buttons.find((node) => text(node) === wanted)
           ?? buttons.find((node) => text(node).startsWith(wanted));
         if (button === undefined) return false;

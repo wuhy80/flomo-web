@@ -12,7 +12,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { continueListOnEnter, createFormatTools, flipTaskLine } from '../src/format-tools.ts'
+import {
+  continueListOnEnter,
+  createFormatTools,
+  flipTaskLine,
+  indentLines,
+  trimMemo,
+} from '../src/format-tools.ts'
 
 /** A fake textarea plus the commits the tools produced. */
 function fakeTextarea(initial: string, selectionStart = 0, selectionEnd = selectionStart) {
@@ -27,6 +33,8 @@ function fakeTextarea(initial: string, selectionStart = 0, selectionEnd = select
     (next, caret) => {
       commits.push({ next, caret })
       el.value = next
+      el.selectionStart = caret
+      el.selectionEnd = caret
     },
   )
   return { el, commits, tools }
@@ -72,6 +80,31 @@ describe('format tools', () => {
     const { commits, tools } = fakeTextarea('一行\n二行', 0, 20)
     tools.toggleList('ul')
     assert.equal(commits[0]?.next, '- 一行\n- 二行')
+  })
+
+  it('starts each kind on a blank line and parks the caret ready to type', () => {
+    const prefix = '#日记/2026/12/25\n'
+    for (const [kind, marker] of [['ul', '- '], ['ol', '1. '], ['task', '- [ ] ']] as const) {
+      const { commits, tools } = fakeTextarea(prefix, prefix.length)
+      tools.toggleList(kind)
+      assert.deepEqual(commits[0], { next: prefix + marker, caret: prefix.length + marker.length })
+    }
+  })
+
+  it('replaces list styles at any depth, excluding a selection ending at column zero', () => {
+    const { el, tools } = fakeTextarea('    1. 子项\n正文', 0, 10)
+    tools.toggleList('task')
+    assert.equal(el.value, '    - [ ] 子项\n正文')
+    tools.toggleList('ul')
+    assert.equal(el.value, '    - 子项\n正文')
+    tools.toggleList('ul')
+    assert.equal(el.value, '    子项\n正文')
+  })
+
+  it('numbers nonblank lines only and preserves blank separators', () => {
+    const { el, tools } = fakeTextarea('甲\n\n乙', 0, 4)
+    tools.toggleList('ol')
+    assert.equal(el.value, '1. 甲\n\n2. 乙')
   })
 
   it('toggleList strips when every line already carries the marker', () => {
@@ -157,6 +190,21 @@ describe('continueListOnEnter', () => {
     assert.equal(next?.caret, 0)
   })
 
+  it('returns from an empty sub-item to the next parent, then exits', () => {
+    const body = '3) 父项\n  - [x] 子项\n'
+    const doc = body + '  - [ ] \n后文'
+    const next = continueListOnEnter(doc, body.length + 8)
+    assert.deepEqual(next, { value: body + '4) \n后文', caret: body.length + 3 })
+    assert.deepEqual(continueListOnEnter(next.value, next.caret), {
+      value: body + '\n后文', caret: body.length,
+    })
+  })
+
+  it('leaves horizontal rules and the inside of a task marker alone', () => {
+    assert.equal(continueListOnEnter('- - -', 5), null)
+    assert.equal(continueListOnEnter('- [x] 已办', 2), null)
+  })
+
   it('leaves prose lines alone', () => {
     assert.equal(continueListOnEnter('普通文字', 4), null)
   })
@@ -165,6 +213,52 @@ describe('continueListOnEnter', () => {
     const doc = '```\n- 假装列表\n```'
     const caret = doc.indexOf('- ') + 2
     assert.equal(continueListOnEnter(doc, caret), null)
+  })
+})
+
+describe('Tab and Shift+Tab', () => {
+  it('indents a single line at its start without moving the caret relative to the text', () => {
+    const doc = '开头\n- 甲乙\n结尾'
+    const edit = indentLines(doc, 6, 6, false)
+    assert.deepEqual(edit, { value: '开头\n  - 甲乙\n结尾', caret: 8, selectionEnd: 8 })
+    assert.deepEqual(indentLines(edit.value, 8, 8, true), { value: doc, caret: 6, selectionEnd: 6 })
+    assert.equal(indentLines(doc, 6, 6, true), null)
+  })
+
+  it('keeps a multiline selection for repeated keys without touching the following line', () => {
+    const doc = '- 甲\n- 乙\n- 丙'
+    const first = indentLines(doc, 0, 8, false)
+    assert.deepEqual(first, { value: '  - 甲\n  - 乙\n- 丙', caret: 2, selectionEnd: 12 })
+    const second = indentLines(first.value, first.caret, first.selectionEnd, false)
+    assert.deepEqual(second, { value: '    - 甲\n    - 乙\n- 丙', caret: 4, selectionEnd: 16 })
+    assert.deepEqual(indentLines(second.value, second.caret, second.selectionEnd, true), first)
+  })
+
+  it('handles a blank first line, tabs, and selections starting within indentation', () => {
+    assert.deepEqual(indentLines('\n尾', 0, 0, false), { value: '  \n尾', caret: 2, selectionEnd: 2 })
+    assert.deepEqual(indentLines('  甲\n\t乙', 1, 6, true), { value: '甲\n乙', caret: 0, selectionEnd: 3 })
+  })
+
+  it('starts a numbered sublist at one and resumes the parent number on outdent', () => {
+    const doc = '8. 父项\n9. '
+    const nested = indentLines(doc, doc.length, doc.length, false)
+    assert.deepEqual(nested, { value: '8. 父项\n  1. ', caret: doc.length + 2 })
+    assert.deepEqual(indentLines(nested.value, nested.caret, nested.caret, true), {
+      value: doc, caret: doc.length,
+    })
+  })
+
+  it('only indents the text inside a fence, leaving the apparent numbering alone', () => {
+    const doc = '```\n2. '
+    assert.equal(indentLines(doc, doc.length, doc.length, false)?.value, '```\n  2. ')
+  })
+})
+
+describe('trimMemo', () => {
+  it('preserves indentation and the last empty marker on save', () => {
+    assert.equal(trimMemo('\n  - 父项\n    - '), '  - 父项\n    - ')
+    assert.equal(trimMemo('\n  正文  \n'), '  正文')
+    assert.equal(trimMemo(' \n  '), '')
   })
 })
 

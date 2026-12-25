@@ -29,7 +29,7 @@ export {
 } from './crypto.ts'
 export type { KdfParams, NewVault, Sealed } from './crypto.ts'
 
-export { isInsideFence, parseBlocks, proseText } from './blocks.ts'
+export { isInsideFence, parseBlocks, parseListLine, proseText } from './blocks.ts'
 export type { Block, ListItem, TableAlign } from './blocks.ts'
 
 export { stringifyTable, tableRangeAt } from './tables.ts'

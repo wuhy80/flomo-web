@@ -12,7 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, MouseEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
-import { continueListOnEnter, createFormatTools, flipTaskLine } from './format-tools.ts'
+import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
+import { applyTextareaEdit, composing, handleListKey } from './textarea-edit.ts'
 import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
 import type { PreparedImage } from './image-attach.ts'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
@@ -170,10 +171,8 @@ export function MemoItem({
   // The editor shares the capture box's toolbar: same transforms, bound to the
   // edit textarea, with the draft as the value they rewrite.
   const commitDraft = useCallback((next: string, caret: number) => {
-    setDraft(next)
-    requestAnimationFrame(() => {
-      editArea.current?.setSelectionRange(caret, caret)
-    })
+    const field = editArea.current
+    if (field) applyTextareaEdit(field, { value: next, caret }, setDraft)
   }, [])
   const tools = useMemo(() => createFormatTools(() => editArea.current, commitDraft), [commitDraft])
   const tableTool = useTableTool(() => editArea.current, commitDraft)
@@ -277,7 +276,7 @@ export function MemoItem({
   }, [memo.content])
 
   const commit = useCallback(() => {
-    const next = draft.trim()
+    const next = trimMemo(draft)
     if (next.length > 0 && next !== memo.content) onEdit(memo.id, next)
     setEditing(false)
   }, [draft, memo.content, memo.id, onEdit])
@@ -296,7 +295,7 @@ export function MemoItem({
       const flipped = flipTaskLine(target)
       if (flipped === null || flipped === target) return
       lines[line] = flipped
-      const next = lines.join('\n').trim()
+      const next = lines.join('\n')
       if (next.length > 0) onEdit(memo.id, next)
     },
     [memo.content, memo.id, onEdit],
@@ -304,36 +303,18 @@ export function MemoItem({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (composing(event)) return
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
         commit()
-      }
-      // The capture box's list continuation, on the same terms: a list line's
-      // marker rides the newline, a spent marker retires, fences stay plain.
-      if (
-        event.key === 'Enter' &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
-        const el = editArea.current
-        const caret = el?.selectionStart ?? -1
-        if (el !== null && caret >= 0 && caret === el.selectionEnd) {
-          const next = continueListOnEnter(el.value, caret)
-          if (next !== null) {
-            event.preventDefault()
-            setDraft(next.value)
-            requestAnimationFrame(() => {
-              editArea.current?.setSelectionRange(next.caret, next.caret)
-            })
-          }
-        }
+        return
       }
       if (event.key === 'Escape') {
         event.preventDefault()
         setEditing(false)
+        return
       }
+      handleListKey(event, setDraft)
     },
     [commit],
   )

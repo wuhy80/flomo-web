@@ -56,7 +56,7 @@ export type Block =
   | { type: 'heading'; level: number; text: string }
   /** A horizontal rule. */
   | { type: 'hr' }
-  /** A run of list lines of one flavour; nesting is flattened. */
+  /** A run of list lines, with nested items under their parent. */
   | { type: 'list'; ordered: boolean; items: ListItem[] }
   /** A pipe table. Rows are padded to the header's width. */
   | { type: 'table'; head: string[]; rows: string[][]; align: TableAlign[] }
@@ -77,7 +77,21 @@ const HR = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/
 const LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
 
 /** A task box at the head of a list item's content. */
-const TASK = /^\[([ xX])\]\s+(.*)$/
+const TASK = /^\[([ xX])\](?:\s+(.*)|$)/
+
+/** The renderer and editor must agree on where an item's editable text begins. */
+export function parseListLine(line: string) {
+  const match = LIST_ITEM.exec(line)
+  if (match === null || HR.test(line)) return null
+  const content = match[3] ?? ''
+  const box = TASK.exec(content)
+  return {
+    indent: match[1] ?? '',
+    marker: match[2] ?? '',
+    task: box === null ? null : box[1] !== ' ',
+    text: box === null ? content : box[2] ?? '',
+  }
+}
 
 /** A pipe-delimited row. */
 const TABLE_ROW = /^\s*\|.*\|\s*$/
@@ -204,12 +218,12 @@ export function parseBlocks(content: string): Block[] {
       continue
     }
 
-    const listed = LIST_ITEM.exec(line)
+    const listed = parseListLine(line)
     if (listed !== null) {
       flushParagraph()
       flushQuote()
-      const baseIndent = (listed[1] ?? '').length
-      const ordered = /\d/.test(listed[2] ?? '')
+      const baseIndent = listed.indent.length
+      const ordered = /\d/.test(listed.marker)
       // One stack level per nesting depth: the root list, then one per indented
       // sub-list. A deeper line becomes a sub-list of the item above it; a
       // shallower one pops back; a flavour switch at the same depth or a dedent
@@ -217,19 +231,11 @@ export function parseBlocks(content: string): Block[] {
       const stack: Array<{ indent: number; ordered: boolean; items: ListItem[] }> = [
         { indent: baseIndent, ordered, items: [] },
       ]
-      const taskOf = (raw: string, line: number): ListItem => {
-        const task = TASK.exec(raw)
-        return task !== null
-          ? { text: task[2] ?? '', task: (task[1] ?? ' ').toLowerCase() === 'x', line }
-          : { text: raw, task: null, line }
-      }
       for (; index < lines.length; index += 1) {
-        const raw = lines[index] ?? ''
-        if (raw.trim() === '') break
-        const next = LIST_ITEM.exec(raw)
+        const next = parseListLine(lines[index] ?? '')
         if (next === null) break
-        const indent = (next[1] ?? '').length
-        const nextOrdered = /\d/.test(next[2] ?? '')
+        const indent = next.indent.length
+        const nextOrdered = /\d/.test(next.marker)
         if (indent < baseIndent) break
         let top = stack[stack.length - 1]
         while (stack.length > 1 && top !== undefined && indent < top.indent) {
@@ -237,7 +243,7 @@ export function parseBlocks(content: string): Block[] {
           top = stack[stack.length - 1]
         }
         if (top === undefined) break
-        const item = taskOf(next[3] ?? '', index)
+        const item: ListItem = { text: next.text, task: next.task, line: index }
         if (indent > top.indent) {
           // A deeper line nests under the item just added. A flavour switch
           // while nesting is allowed: `1.` inside a `-` item is the author's

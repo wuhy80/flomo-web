@@ -17,7 +17,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
-import { continueListOnEnter, createFormatTools } from './format-tools.ts'
+import { createFormatTools, trimMemo } from './format-tools.ts'
+import { applyTextareaEdit, composing, handleListKey } from './textarea-edit.ts'
 import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
 import type { PreparedImage } from './image-attach.ts'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
@@ -103,7 +104,9 @@ export function Composer({
     () => (fragment === null || memoFrag !== null ? [] : suggestTags(fragment.query, knownTags)),
     [fragment, memoFrag, knownTags],
   )
-  const open = suggestions.length > 0 && memoFrag === null
+  // A completed tag (notably the diary's date) should allow an immediate newline.
+  const open =
+    suggestions.length > 0 && !(suggestions.length === 1 && suggestions[0]?.tag === fragment?.query)
 
   // The @ quick-quote menu: recent memos, filtered by what follows the @.
   const memoSuggestions = useMemo(() => {
@@ -124,7 +127,12 @@ export function Composer({
   const syncFragment = useCallback(() => {
     const el = textarea.current
     if (!el) return
-    const caret = el.selectionStart ?? el.value.length
+    if (el.selectionStart !== el.selectionEnd) {
+      setFragment(null)
+      setMemoFrag(null)
+      return
+    }
+    const caret = el.selectionStart
     setFragment(tagFragmentAtCaret(el.value, caret))
     setMemoFrag(memoFragmentAtCaret(el.value, caret))
     setActive(0)
@@ -229,23 +237,18 @@ export function Composer({
   // before its users below — submit, the image inliner, the keydown handler.
   const commitValue = useCallback(
     (next: string, caret: number) => {
-      setValue(next)
-      requestAnimationFrame(() => {
-        const node = textarea.current
-        if (node === null) return
-        node.focus()
-        node.setSelectionRange(caret, caret)
-        syncFragment()
-        resize()
-      })
+      const field = textarea.current
+      if (!field) return
+      applyTextareaEdit(field, { value: next, caret }, setValue)
+      syncFragment()
     },
-    [syncFragment, resize],
+    [syncFragment],
   )
   const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
   const tableTool = useTableTool(() => textarea.current, commitValue)
 
   const submit = useCallback(async () => {
-    const text = value.trim()
+    const text = trimMemo(value)
     if (text.length === 0 || disabled) return
     onSubmit(text)
     setImageError(null)
@@ -383,9 +386,10 @@ export function Composer({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (composing(event)) return
       // The completion menu owns the navigation keys only while it is open, so
       // Enter still inserts a newline the rest of the time.
-      if (open) {
+      if (open && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (event.key === 'ArrowDown') {
           event.preventDefault()
           setActive((index) => (index + 1) % suggestions.length)
@@ -411,34 +415,14 @@ export function Composer({
         }
       }
 
-      // A list line hands its marker to the next line — same bullet, next
-      // number, fresh task box — so `*`, `1.` and `[ ]` never get retyped.
-      // Anything that is not a list line keeps the plain newline.
-      if (
-        event.key === 'Enter' &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
-        const el = textarea.current
-        const caret = el?.selectionStart ?? -1
-        if (el !== null && caret >= 0 && caret === el.selectionEnd) {
-          const next = continueListOnEnter(el.value, caret)
-          if (next !== null) {
-            event.preventDefault()
-            commitValue(next.value, next.caret)
-            return
-          }
-        }
-      }
-
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
         void submit()
+        return
       }
+      handleListKey(event, setValue)
     },
-    [open, suggestions, active, accept, commitValue, submit],
+    [open, suggestions, active, accept, submit],
   )
 
   const canSend = value.trim().length > 0 && !disabled
@@ -453,7 +437,6 @@ export function Composer({
           syncFragment()
         }}
         onKeyDown={handleKeyDown}
-        onKeyUp={syncFragment}
         onClick={syncFragment}
         onSelect={syncFragment}
         onBlur={() => setFragment(null)}
