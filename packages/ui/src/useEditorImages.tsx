@@ -22,7 +22,10 @@ export function useEditorImages(
     const el = field.current
     if (!el) return false
     const { value, selectionStart, selectionEnd } = el
-    const edit = insertImageAt(value, value, selectionStart, selectionEnd, snippet)!
+    // At the end of a Markdown document leave the caret below the image so
+    // in-place preview can display it immediately. Never split surrounding text.
+    const next = selectionEnd === value.length && el.closest('.fl-md-live') ? snippet + '\n' : snippet
+    const edit = insertImageAt(value, value, selectionStart, selectionEnd, next)!
     commit(edit.text, edit.caret)
     return true
   }

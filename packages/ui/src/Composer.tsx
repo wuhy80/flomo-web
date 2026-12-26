@@ -138,7 +138,6 @@ export function Composer({
     },
     [setValue],
   )
-  const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos)
   const images = useEditorImages(onAddImage, textarea, commitValue)
   const { busy: busyImage, error: imageError } = images
   const applyDiaryEdit = (next: string) => {
@@ -153,6 +152,9 @@ export function Composer({
   }
   const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
   const tableTool = useTableTool(() => textarea.current, commitValue)
+  const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos, {
+    table: tableTool.openTable, image: busyImage ? undefined : () => images.pick(),
+  })
 
   // A shared link or annotation appends once to a recovered draft.
   const lastPreset = useRef<string>()

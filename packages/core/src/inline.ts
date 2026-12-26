@@ -40,7 +40,7 @@ function inlinePattern(): RegExp {
       // An image target is either a web URL or a vault media ref — the
       // `YYYY-MM-DD/name.jpg` shape the composer writes after an upload. The
       // extension is part of the pattern so `![a](见下文)` stays prose.
-      '!\\[([^\\]\\n]*)\\]\\((https?://[^)\\s]+|[\\w./-]+\\.(?:jpe?g|png|gif|webp|avif|bmp))\\)',
+      '!\\[([^\\]\\n]*)\\]\\((https?://[^)\\s]+|[\\w./-]+\\.(?:jpe?g|png|gif|webp|avif|bmp))\\)(?:\\{width=[1-9]\\d{0,3}\\})?',
       '\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)',
       '\\*\\*([^*\\n]+)\\*\\*',
       '~~([^~\\n]+)~~',
@@ -96,6 +96,8 @@ export interface InlineToken {
   value: string
   /** The target of an `mdlink` or `image`. Renderers must still vet the scheme. */
   url?: string
+  /** Optional display width in CSS pixels. The media reference stays unchanged. */
+  width?: number
   /** Inner tokens of a container mark, so nesting renders and indexes uniformly. */
   children?: InlineToken[]
 }
@@ -156,7 +158,8 @@ export function tokenizeInline(content: string): InlineToken[] {
     } else if (underline !== undefined) {
       token = { type: 'underline', value: underline, ...childrenField(underline) }
     } else if (imageUrl !== undefined) {
-      token = { type: 'image', value: imageAlt ?? '', url: imageUrl }
+      const width = /\{width=(\d+)\}$/.exec(match[0])
+      token = { type: 'image', value: imageAlt ?? '', url: imageUrl, ...(width && { width: Number(width[1]) }) }
     } else if (mdUrl !== undefined) {
       const text = mdText ?? ''
       token = { type: 'mdlink', value: text, url: mdUrl, ...childrenField(text) }
@@ -289,7 +292,7 @@ export function markupOf(token: InlineToken): string | null {
     case 'mdlink':
       return `[${inner(token.value, token.children)}](${token.url})`
     case 'image':
-      return `![${token.value}](${token.url})`
+      return `![${token.value}](${token.url})` + (token.width ? `{width=${token.width}}` : '')
     case 'url':
       return token.value
   }

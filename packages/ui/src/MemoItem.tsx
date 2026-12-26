@@ -181,12 +181,14 @@ export function MemoItem({
     const field = editArea.current
     if (field) applyTextareaEdit(field, { value: next, caret, selectionEnd }, setDraft)
   }, [setDraft])
-  const suggestions = useEditorSuggestions(editArea, commitDraft, knownTags, recentMemos)
   const tools = useMemo(() => createFormatTools(() => editArea.current, commitDraft), [commitDraft])
   const tableTool = useTableTool(() => editArea.current, commitDraft)
 
   const images = useEditorImages(onAddImage, editArea, commitDraft)
   const { busy: busyImage, error: imageError } = images
+  const suggestions = useEditorSuggestions(editArea, commitDraft, knownTags, recentMemos, {
+    table: tableTool.openTable, image: images.available && !busyImage ? () => images.pick() : undefined,
+  })
 
   const beginEdit = () => {
     editor.begin()

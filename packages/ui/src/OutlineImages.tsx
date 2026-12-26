@@ -3,6 +3,8 @@ import type { OutlineRow } from '@flomo/core'
 import { outlinePreview } from './outline-display.ts'
 import { InlineImage } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
+import { ImageSizeContext } from './ImageSize.tsx'
+import { resizeImage } from './image-size.ts'
 
 type ReadImage = MarkdownBodyProps['readImage']
 
@@ -26,7 +28,7 @@ async function clipboardPng(image: HTMLImageElement) {
   })
 }
 
-function Thumbnail({ url, alt, readImage }: { url: string; alt: string; readImage?: ReadImage }) {
+function Thumbnail({ url, alt, width, readImage }: { url: string; alt: string; width?: number; readImage?: ReadImage }) {
   const tile = useRef<HTMLDivElement>(null)
   const [message, setMessage] = useState('')
   useEffect(() => {
@@ -48,7 +50,7 @@ function Thumbnail({ url, alt, readImage }: { url: string; alt: string; readImag
     }
   }
   return <div ref={tile} className="fl-outline-image" onContextMenu={(e) => e.stopPropagation()}>
-    <InlineImage url={url} alt={alt} readImage={readImage} />
+    <InlineImage url={url} alt={alt} width={width} readImage={readImage} />
     <button type="button" onClick={() => void copy()} onKeyDown={(e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); void copy() }
     }}>复制图片</button>
@@ -56,10 +58,15 @@ function Thumbnail({ url, alt, readImage }: { url: string; alt: string; readImag
   </div>
 }
 
-export function OutlineImages({ row, readImage }: { row: OutlineRow; readImage?: ReadImage }) {
+export function OutlineImages({ row, readImage, edit }: { row: OutlineRow; readImage?: ReadImage; edit?: (text: string) => void }) {
   const { images } = outlinePreview(row)
   if (!images.length) return null
-  return <div className="fl-outline-images">
-    {images.map((t, i) => <Thumbnail key={t.url + ':' + i} url={t.url!} alt={t.value || '图片'} readImage={readImage} />)}
-  </div>
+  return <ImageSizeContext.Provider value={edit && ((index, url, alt, width) => {
+    const next = resizeImage(row.text, index, url, alt, width)
+    if (next) edit(next.value)
+  })}>
+    <div className="fl-outline-images">
+      {images.map((t, i) => <Thumbnail key={t.url + ':' + i} url={t.url!} alt={t.value} width={t.width} readImage={readImage} />)}
+    </div>
+  </ImageSizeContext.Provider>
 }

@@ -933,7 +933,7 @@ export function OutlineEditor(props: Props) {
                   }}
                     split={(from, to) => split(i, from, to)} paste={(text, from, to) => paste(i, text, from, to)}
                     edit={(text, separate) => replace(i, { ...row, text }, true, separate)} keyDown={(event) => keyDown(event, i)} />
-                  <OutlineImages row={row} readImage={props.readImage} />
+                  <OutlineImages row={row} readImage={props.readImage} edit={(text) => replace(i, { ...row, text }, true, true)} />
                   <OutlineOrigin row={row} open={props.onOpen} />
                   {showMenu && <div className="fl-day-actions fl-node-menu" role="group" aria-label="节点操作">
                     <button type="button" disabled={row.kind === 'block'} onClick={() => child(i)}>添加子项</button>

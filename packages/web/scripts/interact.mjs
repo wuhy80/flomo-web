@@ -120,6 +120,20 @@ try {
   check(await app.evaluate('document.activeElement.value.startsWith("@[")'), 'Enter accepts the memo reference')
   await app.clearText('.fl-composer textarea')
 
+  await app.replaceText('.fl-composer textarea', '第一行\n／待办')
+  await app.waitFor('!!document.querySelector(".fl-slash [aria-selected=true]")', 'a matching slash command')
+  await press('Tab')
+  await expectEditor('第一行\n- [ ] ', 'Tab inserts a checklist on the command line')
+  await app.replaceText('.fl-composer textarea', '```js\nconst count = 42\n```\n尾行')
+  await app.waitFor('document.querySelector(".fl-md-live .fl-code [data-syntax=keyword]")?.textContent === "const"',
+    'a JavaScript keyword to highlight in place')
+  await app.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async text => { window.__copiedCode = text },
+  } })`)
+  await app.evaluate('document.querySelector(".fl-md-live .fl-code-head button").click()')
+  check(await app.evaluate('window.__copiedCode === "const count = 42"'), 'copy code omits markup and controls')
+  await app.evaluate('delete navigator.clipboard')
+
   await app.replaceText('.fl-composer textarea', '# 心流\n- [ ] 阅读\n[[深度')
   await app.waitFor('document.querySelector(".fl-md-live h1")?.textContent === "心流"', 'an inactive heading to render')
   await app.waitFor('document.querySelector(\'.fl-suggest[aria-label="双链建议"] [data-active="true"] .fl-suggest-memo-text\')?.textContent === "[[深度工作]]"',
@@ -458,6 +472,10 @@ try {
   await app.waitFor('document.querySelector(".fl-outline-image img")?.naturalWidth === 64', 'decrypted pasted image')
   const withImage = await app.evaluate('document.querySelector(".fl-outline-image").closest(".fl-outline-row").querySelector("textarea").value')
   check(withImage === '复▧盘', 'a pasted screenshot has one caret stop without exposing its path')
+  await app.evaluate('document.querySelector(".fl-outline-image .fl-size-handle").focus()')
+  await press('ArrowRight')
+  await press('ArrowRight')
+  await app.waitFor('document.querySelector(".fl-outline-image img")?.width === 84', 'two keyboard image adjustments')
   // Inspect the ClipboardItem in isolation, leaving the user's clipboard alone.
   await app.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
     write: async ([item]) => {
@@ -472,6 +490,10 @@ try {
   check(await app.evaluate('window.__copiedImage.join(",") === "image/png,64,32"'),
     'copy image writes a full-size PNG to the clipboard')
   await app.evaluate('delete navigator.clipboard')
+  await app.clickLabel('撤销')
+  await app.waitFor('document.querySelector(".fl-outline-image img")?.width === 74', 'undoing one image width adjustment')
+  await app.clickLabel('撤销')
+  await app.waitFor('document.querySelector(".fl-outline-image img")?.width === 64', 'restoring the default image width')
   await app.clickLabel('撤销')
   check(await app.evaluate('!document.querySelector(".fl-outline-image") && !!document.querySelector(`textarea[aria-label="大纲项 复盘"]`)'),
     'one undo removes just the image')

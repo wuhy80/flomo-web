@@ -3,6 +3,8 @@ import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from 'react'
 import { EditorMode } from './EditorMode.tsx'
 import { MarkdownBody } from './MarkdownBody.tsx'
 import { MarkdownLive, markdownScroller } from './MarkdownLive.tsx'
+import { ImageSizeContext } from './ImageSize.tsx'
+import { resizeImage } from './image-size.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
@@ -116,6 +118,32 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     if (length > 0) view.scrollTop = el.scrollTop / length * (view.scrollHeight - view.clientHeight)
   }
   useLayoutEffect(() => {
+    const el = field.current
+    const parent = el?.closest<HTMLElement>('.fl-md-source')
+    const menu = parent?.querySelector<HTMLElement>('.fl-slash')
+    if (!el || !menu || !parent) return
+    const viewport = window.visualViewport
+    const place = (event?: Event) => {
+      if (event?.target === menu) return
+      const top = el.getBoundingClientRect().top + linePosition(el, el.selectionStart) - el.scrollTop
+      const upper = viewport?.offsetTop ?? 0
+      const above = top - upper - 12
+      const below = upper + (viewport?.height ?? window.innerHeight) - top - 38
+      const flip = below < Math.min(240, menu.scrollHeight) && above > below
+      const room = Math.max(84, flip ? above : below)
+      // Seven full command rows plus menu padding and borders.
+      menu.style.maxHeight = Math.min(290, room) + 'px'
+      menu.style.top = top - parent.getBoundingClientRect().top + (flip ? -menu.offsetHeight - 8 : 28) + 'px'
+    }
+    place()
+    window.addEventListener('scroll', place, true)
+    viewport?.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('scroll', place, true)
+      viewport?.removeEventListener('resize', place)
+    }
+  }, [suggestions, live, preview, field])
+  useLayoutEffect(() => {
     if (!field.current || live) return
     const el = field.current
     const resize = () => {
@@ -164,6 +192,15 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     const next = markdownTask(value, line)
     if (el && next) commit(next, el.selectionStart, el.selectionEnd)
   }
+  const resize = (source: string, start: number, index: number, url: string, alt: string, width?: number) => {
+    const el = field.current
+    if (!el || el.value.slice(start, start + source.length) !== source) return
+    const edit = resizeImage(source, index, url, alt, width)
+    if (!edit) return
+    const position = (at: number) => start + edit.position(at - start)
+    commit(el.value.slice(0, start) + edit.value + el.value.slice(start + source.length),
+      position(el.selectionStart), position(el.selectionEnd))
+  }
   return <>
     <EditorMode {...header}>
       {headings.length > 0 && <label className="fl-md-choice">
@@ -210,7 +247,8 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(undefined) }}
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll() } }}>
-        <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable}>
+        <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable}
+          resize={resize}>
           {children}
         </MarkdownLive>
         {suggestions}
@@ -222,7 +260,9 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       </div>
       {preview && <div ref={rendered} className="fl-md-preview fl-memo-body" role="region" aria-label="Markdown 实时预览"
         onLoadCapture={syncScroll}>
-        {value.trim() ? <MarkdownBody {...actions} content={value} onTaskToggle={check} />
+        {value.trim() ? <ImageSizeContext.Provider value={(...args) => resize(value, 0, ...args)}>
+          <MarkdownBody {...actions} content={value} onTaskToggle={check} />
+        </ImageSizeContext.Provider>
           : <span className="fl-draft-status">输入 Markdown，排版会显示在这里</span>}
       </div>}
     </div>

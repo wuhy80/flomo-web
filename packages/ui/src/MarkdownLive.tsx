@@ -4,6 +4,8 @@ import { MarkdownBody } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import { liveCaret, liveRange, liveRows } from './markdown-live.ts'
 import type { LiveRow } from './markdown-live.ts'
+import { ImageSizeContext } from './ImageSize.tsx'
+import type { Resize } from './ImageSize.tsx'
 
 interface Props {
   enabled: boolean
@@ -13,6 +15,7 @@ interface Props {
   readImage: MarkdownBodyProps['readImage']
   check: (line: number) => void
   editTable: (offset: number, row: number, column: number) => void
+  resize: (source: string, start: number, ...args: Parameters<Resize>) => void
 }
 
 // Rerender only changed lines. Long diaries can contain hundreds of rows,
@@ -44,7 +47,7 @@ function rangeAt(element: HTMLElement, x: number, y: number) {
 function hit(element: HTMLElement, row: LiveRow, x: number, y: number) {
   const range = rangeAt(element, x, y)
   if (!range) return row.end
-  const label = element.querySelector('.fl-task-text') ?? element
+  const label = element.querySelector('.fl-task-text, .fl-code code') ?? element
   if (!label.contains(range.startContainer)) return row.start + row.prefix
   const before = element.ownerDocument.createRange()
   before.selectNodeContents(label)
@@ -59,7 +62,7 @@ export function markdownScroller(field: HTMLTextAreaElement) {
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable }: Props) {
+export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const prefix = useRef<HTMLDivElement>(null)
   const clip = useRef<HTMLDivElement>(null)
@@ -178,15 +181,20 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     doc.addEventListener('mouseup', () => doc.removeEventListener('mousemove', move), { once: true })
     place(anchor, offset)
   }
-  const render = (r: LiveRow) => <RenderedRow key={r.line} source={r.source} line={r.line}
-    indent={r.indent} number={r.number} readImage={readImage} check={checkLine} />
+  const render = (r: LiveRow) => {
+    const row = <RenderedRow key={r.line} source={r.source} line={r.line}
+      indent={r.indent} number={r.number} readImage={readImage} check={checkLine} />
+    return r.source.includes('![') ? <ImageSizeContext.Provider key={r.line}
+      value={(...args) => resize(r.source, r.start, ...args)}>{row}</ImageSizeContext.Provider> : row
+  }
   return (
     <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'}
       onMouseDown={enabled ? (e) => {
-        if ((e.target as Element).closest('button, th, td')) e.preventDefault()
+        if ((e.target as Element).closest('button, th, td, .fl-code-head')) e.preventDefault()
         else press(e)
       } : undefined}
       onClickCapture={enabled ? (e) => {
+        if ((e.target as Element).closest('button')) return
         const cell = (e.target as Element).closest<HTMLTableCellElement>('td, th')
         if (!cell) return
         const line = Number(cell.closest<HTMLElement>('.fl-md-row')?.dataset.line)

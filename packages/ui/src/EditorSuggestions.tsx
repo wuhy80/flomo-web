@@ -4,6 +4,8 @@ import { dayOf, isInsideFence, memoFragmentAtCaret, suggestTags, tagFragmentAtCa
 import type { Memo, TagStat } from '@flomo/core'
 import { followsEmailName } from './format-tools.ts'
 import { insertWiki, suggestWiki, wikiFragment } from './wiki-suggestions.ts'
+import { slashEdit, slashFragment, slashOptions } from './slash-commands.ts'
+import type { SlashActions } from './slash-commands.ts'
 
 /** Completions share keyboard navigation and replace only the active fragment. */
 export function useEditorSuggestions(
@@ -11,8 +13,9 @@ export function useEditorSuggestions(
   setText: (text: string, caret: number) => void,
   tags: readonly TagStat[],
   memos: readonly Memo[],
+  commands?: SlashActions,
 ) {
-  const [fragment, setFragment] = useState<{ kind: '#' | '@' | '[['; start: number; query: string } | null>(null)
+  const [fragment, setFragment] = useState<{ kind: '#' | '@' | '[[' | '/'; start: number; query: string } | null>(null)
   const [active, setActive] = useState(0)
   const list = useRef<HTMLDivElement>(null)
   const close = useCallback(() => setFragment(null), [])
@@ -28,17 +31,19 @@ export function useEditorSuggestions(
       value.slice(value.lastIndexOf('\n', caret - 1) + 1, caret + 7),
     )
     const inAddress = memo && followsEmailName(value, memo.start)
-    const next = wikiFragment(value, caret) ?? (memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret)
+    const next = (commands && slashFragment(value, caret)) ?? wikiFragment(value, caret) ?? (memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret)
       ? { ...memo, kind: '@' as const }
       : tag && !heading ? { ...tag, kind: '#' as const } : null)
     // Browsers may emit select on keyup even when ArrowDown didn't move the caret.
     if (fragment?.start === next?.start && fragment?.kind === next?.kind && fragment?.query === next?.query) return
     setActive(0)
     setFragment(next)
-  }, [close, field, fragment])
+  }, [close, field, fragment, commands])
 
-  const options = useMemo(() => {
+  const canPickImage = !!commands?.image
+  const options = useMemo<{ text: string; label: string; detail: string; icon?: string }[]>(() => {
     if (!fragment) return []
+    if (fragment.kind === '/') return slashOptions(fragment.query, canPickImage)
     if (fragment.kind === '[[') return suggestWiki(fragment.query, tags, memos)
     if (fragment.kind === '#') {
       const matches = suggestTags(fragment.query, tags)
@@ -52,16 +57,32 @@ export function useEditorSuggestions(
         label: memo.content.split('\n')[0]?.slice(0, 40) || '（空）',
         detail: dayOf(memo.createdAt).slice(5),
       }))
-  }, [fragment, tags, memos])
+  }, [fragment, tags, memos, canPickImage])
 
   useEffect(() => {
-    list.current?.children[active]?.scrollIntoView({ block: 'nearest' })
+    const menu = list.current
+    const item = menu?.children[active] as HTMLElement | undefined
+    if (!menu || !item) return
+    if (fragment?.kind !== '/') item.scrollIntoView({ block: 'nearest' })
+    else if (item.offsetTop < menu.scrollTop) menu.scrollTop = item.offsetTop
+    else if (item.offsetTop + item.offsetHeight > menu.scrollTop + menu.clientHeight) {
+      menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight
+    }
   }, [active, options])
 
   const accept = (index: number) => {
     const el = field.current
     const selected = options[index]
     if (!el || !fragment || !selected) return
+    if (fragment.kind === '/' && commands) {
+      close()
+      const edit = slashEdit(el.value, el.selectionEnd, selected.text)
+      if (!edit || el.selectionStart !== el.selectionEnd) return
+      setText(edit.value, edit.caret)
+      if (selected.text === 'table') commands.table()
+      if (selected.text === 'image') commands.image?.()
+      return
+    }
     if (fragment.kind === '[[') {
       const edit = insertWiki(el.value, fragment.start, el.selectionEnd, selected.text)
       setText(edit.value, edit.caret)
@@ -95,19 +116,22 @@ export function useEditorSuggestions(
   }
 
   const menu = options.length > 0 ? (
-    <div ref={list} className="fl-suggest" role="listbox"
-      aria-label={fragment?.kind === '[[' ? '双链建议' : fragment?.kind === '@' ? '快速引用' : '标签建议'}>
+    <div ref={list} className={fragment?.kind === '/' ? 'fl-suggest fl-slash' : 'fl-suggest'} role="listbox"
+      aria-label={fragment?.kind === '/' ? '快捷命令' : fragment?.kind === '[[' ? '双链建议' : fragment?.kind === '@' ? '快速引用' : '标签建议'}>
       {options.map((option, index) => (
         <button
           key={option.text}
           type="button"
           role="option"
+          tabIndex={-1}
           aria-selected={index === active}
           className={fragment?.kind === '@' ? 'fl-suggest-item fl-suggest-memo' : 'fl-suggest-item'}
           data-active={index === active}
           onMouseDown={(event) => event.preventDefault()}
+          onMouseMove={() => { if (fragment?.kind === '/' && index !== active) setActive(index) }}
           onClick={() => accept(index)}
         >
+          {option.icon && <span className="fl-slash-glyph" aria-hidden="true">{option.icon}</span>}
           <span className="fl-suggest-memo-text">{fragment?.kind === '[[' ? option.text : option.label}</span>
           <span className="fl-nav-count">{option.detail}</span>
         </button>

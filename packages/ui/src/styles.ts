@@ -599,6 +599,17 @@ export const FLOMO_CSS = `
   background: var(--flomo-green-soft);
   color: var(--flomo-green);
 }
+.fl-slash {
+  position: absolute; z-index: 6; inset-inline-start: 0; width: min(292px, 100%); margin: 0;
+  max-height: min(300px, 40vh); overscroll-behavior: contain; scrollbar-width: thin;
+  border-radius: 10px; box-shadow: 0 5px 20px #0e332316;
+}
+.fl-slash .fl-suggest-item { height: 40px; gap: 10px; justify-content: flex-start; }
+.fl-slash .fl-nav-count { margin-left: auto; font: 12px var(--flomo-mono); }
+.fl-slash-glyph {
+  width: 26px; height: 26px; display: grid; place-items: center; font-size: 13px; font-weight: 600;
+  border: 1px solid var(--flomo-border); background: var(--flomo-bg); border-radius: 6px;
+}
 
 .fl-button {
   border: 1px solid var(--flomo-border-strong);
@@ -750,6 +761,33 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
   border-radius: 8px;
   margin: 0.4em 0;
 }
+.fl-image-size {
+  position: relative; display: block; width: fit-content; max-width: 100%; margin: 0.4em 0; line-height: 1;
+}
+.fl-image-size > .fl-md-img { margin: 0; }
+.fl-root .fl-image-size[data-sized=true] > img.fl-md-img { width: 100%; height: auto; max-height: none; }
+.fl-root .fl-image-size:is(:hover,:focus-within,[data-dragging=true]):has(.fl-size-handle) > img {
+  outline: 1px solid var(--flomo-green); outline-offset: -1px;
+}
+.fl-root .fl-image-size button, .fl-root .fl-image-size .fl-size-badge {
+  position: absolute; display: grid; place-items: center; color: white; border-radius: 6px;
+  margin: 0; padding: 0; background: #163229c9; border: 0; opacity: 0; transition: opacity .12s;
+  box-shadow: 0 1px 5px #0002;
+}
+.fl-root .fl-image-size .fl-size-handle {
+  inset: 50% 0 auto auto; transform: translateY(-50%); width: 26px; height: min(46px, 100%);
+  min-height: 24px; cursor: ew-resize; touch-action: none; user-select: none; background: transparent; box-shadow: none;
+}
+.fl-root .fl-image-size .fl-size-handle::before {
+  content: ''; display: block; border: 1px solid #fffe; width: 7px; height: 27px; border-radius: 5px;
+  background: var(--flomo-green); box-shadow: 0 1px 5px #0003;
+}
+.fl-root .fl-image-size .fl-size-reset { inset: 5px auto auto 5px; width: 25px; height: 25px; cursor: pointer; }
+.fl-root .fl-image-size .fl-size-badge {
+  inset: auto auto 5px 5px; font: 12px/20px var(--flomo-font); padding: 1px 6px; white-space: nowrap; pointer-events: none;
+}
+.fl-root .fl-image-size:is(:hover,:focus-within,[data-dragging=true]) :is(button,.fl-size-badge) { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .fl-root .fl-image-size button { opacity: .94; } }
 
 /* Clicking a picture opens it full screen; the cursor is the only affordance it
    needs, and it must not imply the image itself is editable. */
@@ -859,6 +897,36 @@ del { color: var(--flomo-text-faint); }
   font-size: inherit;
   border-radius: 0;
 }
+.fl-code-wrap {
+  margin: .6em 0; border-radius: 9px; border: 1px solid var(--flomo-border);
+  background: var(--flomo-bg-sunken); overflow: hidden; min-width: 0;
+}
+.fl-code-wrap .fl-code { margin: 0; padding: 11px 14px 14px; font-size: 13px; }
+.fl-code-head {
+  display: flex; align-items: center; justify-content: space-between; min-height: 32px;
+  padding: 2px 8px 2px 14px; font: 12px/1.4 var(--flomo-mono); color: var(--flomo-text-soft);
+  border-bottom: 1px solid var(--flomo-border); user-select: none;
+}
+.fl-code-head > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fl-code-head button {
+  display: flex; align-items: center; gap: 5px; font: 12px/1.5 var(--flomo-font); border: 0; border-radius: 5px;
+  padding: 4px 6px; color: inherit; background: transparent; cursor: pointer; flex: none;
+}
+.fl-code-head button:hover { color: var(--flomo-green); background: var(--flomo-green-soft); }
+.fl-code :is([data-syntax=comment],[data-syntax=quote]) { color: var(--flomo-text-soft); font-style: italic; }
+.fl-code :is([data-syntax=keyword],[data-syntax=selector-tag],[data-syntax=meta],[data-syntax=operator]) {
+  color: color-mix(in srgb, #af59c9 75%, var(--flomo-text));
+}
+.fl-code :is([data-syntax=literal],[data-syntax=number],[data-syntax=symbol],[data-syntax=built_in],[data-syntax=type]) {
+  color: color-mix(in srgb, #db6028 75%, var(--flomo-text));
+}
+.fl-code :is([data-syntax=attr],[data-syntax=attribute],[data-syntax=title],[data-syntax=name],[data-syntax=section],[data-syntax=variable]) {
+  color: color-mix(in srgb, #247be3 76%, var(--flomo-text));
+}
+.fl-code :is([data-syntax=string],[data-syntax=regexp],[data-syntax=addition],[data-syntax=link]) {
+  color: color-mix(in srgb, #009267 70%, var(--flomo-text));
+}
+.fl-code [data-syntax=deletion] { color: var(--flomo-danger); }
 
 /* The full stamp sits above the body, like flomo's cards — with no day
    headings in the feed, the date belongs to the note itself. */
@@ -1150,7 +1218,7 @@ del { color: var(--flomo-text-faint); }
 .fl-md-row > :is(.fl-md-h, .fl-md-list, .fl-quote, .fl-code, .fl-md-table),
 .fl-md-row .fl-md-list > li { margin-block: 0; }
 .fl-md-row > .fl-md-h { padding: 4px 0; }
-.fl-md-row > .fl-md-table, .fl-md-row > .fl-code { margin-block: 4px; }
+.fl-md-row > .fl-md-table, .fl-md-row > .fl-code-wrap { margin-block: 4px; }
 .fl-md-row .fl-md-table :is(th, td) { cursor: pointer; }
 .fl-md-row .fl-md-table :is(th, td):hover { background: var(--flomo-green-soft); }
 .fl-md-row .fl-md-img { max-height: 250px; }
@@ -1400,15 +1468,18 @@ del { color: var(--flomo-text-faint); }
 .fl-composer[data-writing=true] .fl-outline-toc { display: none; }
 .fl-outline-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 6px 9px; }
 .fl-outline-image { position: relative; max-width: min(100%, 300px); min-width: min(100%, 144px); overflow-wrap: anywhere; }
+.fl-outline-image:has(.fl-image-size[data-sized=true]) { max-width: 100%; }
+.fl-outline-image .fl-image-size { margin: 0; }
 .fl-outline-image .fl-md-img { max-width: 100%; max-height: 210px; margin: 0; border-radius: 8px; }
-.fl-outline-image button, .fl-outline-image [role=status], .fl-outline .fl-outline-image button:enabled:hover {
+.fl-outline-image > button, .fl-outline-image [role=status], .fl-outline .fl-outline-image > button:enabled:hover {
   padding: 5px 8px; border: 0; border-radius: 5px; font: 12px/1.4 var(--flomo-font);
   color: var(--flomo-green); background: var(--flomo-bg); box-shadow: 0 1px 6px #0002;
 }
-.fl-outline-image button {
+.fl-outline-image > button {
   position: absolute; right: 5px; bottom: 5px; opacity: 0; transition: opacity .12s; white-space: nowrap;
 }
-.fl-outline-image:hover button, .fl-outline-image:focus-within button { opacity: 1; }
+.fl-outline-image:hover > button, .fl-outline-image:focus-within > button { opacity: 1; }
+.fl-outline-image:has([data-dragging=true]) > button { visibility: hidden; }
 .fl-outline-image [role=status] { display: inline-block; }
 @media (hover: none) { .fl-outline-image button { opacity: .94; } }
 .fl-outline-row[data-lineage=true] { --fl-guide: color-mix(in srgb, var(--flomo-green) 42%, var(--flomo-border)); }

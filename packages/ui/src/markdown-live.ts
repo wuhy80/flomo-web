@@ -1,4 +1,4 @@
-import { readNodeRef, readOutline, tokenizeInline } from '@flomo/core'
+import { markupOf, readNodeRef, readOutline, tokenizeInline } from '@flomo/core'
 import type { InlineToken } from '@flomo/core'
 
 export interface LiveRow {
@@ -67,7 +67,7 @@ function inlineOffset(source: string, visible: number) {
         case 'link': shown = '[[' + value + ']]'; size = raw.indexOf(']]', i) + 2 - i; break
         case 'memoref': shown = (readNodeRef(value)?.day ?? 'MEMO') + '>'; size += 3; break
         case 'mdlink': lead = 1; size += 4 + token.url!.length; break
-        case 'image': shown = ''; size += 5 + token.url!.length; break
+        case 'image': shown = ''; size = markupOf(token)!.length; break
       }
       if (token.children) walk(token.children, value, base + i + lead)
       else if (shown && visible <= shown.length) {

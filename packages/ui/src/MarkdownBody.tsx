@@ -17,6 +17,8 @@ import { parseBlocks, readNodeRef, tokenizeInline } from '@flomo/core'
 import type { Block, InlineToken, ListItem } from '@flomo/core'
 
 import { ImageLightbox, ImageZoomContext, useImageZoom } from './ImageLightbox.tsx'
+import { ImageSize } from './ImageSize.tsx'
+import { CodeBlock } from './CodeBlock.tsx'
 
 export interface MarkdownBodyProps {
   /** In-place editing uses the field for navigation and the row for hit testing. */
@@ -64,15 +66,7 @@ export function MarkdownBody({
     const key = `${index}-${block.type}`
     switch (block.type) {
       case 'code':
-        return (
-          <pre
-            key={key}
-            className="fl-code"
-            {...(block.language ? { 'data-language': block.language } : {})}
-          >
-            <code>{block.code}</code>
-          </pre>
-        )
+        return <CodeBlock key={key} language={block.language} code={block.code} />
       case 'quote':
         return (
           <blockquote key={key} className="fl-quote">
@@ -269,7 +263,7 @@ export function renderTokens(
         )
       }
       case 'image':
-        return <InlineImage key={key} url={token.url} alt={token.value} readImage={readImage} />
+        return <InlineImage key={key} url={token.url} alt={token.value} readImage={readImage} width={token.width} />
       default:
         return <span key={key}>{token.value}</span>
     }
@@ -348,13 +342,14 @@ function MediaImage({
 }
 
 /** Use the same URL checks, decryption and object URL lifecycle in both editors. */
-export function InlineImage({ url, alt, readImage }: {
-  url?: string; alt: string; readImage?: MarkdownBodyProps['readImage']
+export function InlineImage({ url, alt, width, readImage }: {
+  url?: string; alt: string; width?: number; readImage?: MarkdownBodyProps['readImage']
 }) {
   const href = safeUrl(url)
-  if (href !== null) return <ZoomableImage src={href} alt={alt} />
-  if (!readImage || !url) return null
-  return <MediaImage key={url} mediaRef={url} alt={alt} readImage={readImage} />
+  if (!url || (!href && !readImage)) return null
+  return <ImageSize width={width} alt={alt} url={url}>
+    {href ? <ZoomableImage src={href} alt={alt} /> : <MediaImage key={url} mediaRef={url} alt={alt} readImage={readImage!} />}
+  </ImageSize>
 }
 
 /**
