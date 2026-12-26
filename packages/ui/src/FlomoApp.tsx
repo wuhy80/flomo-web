@@ -49,8 +49,8 @@ import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-page
 import { Sidebar } from './Sidebar.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
-import { TodoView } from './TodoView.tsx'
-import { useTodoReminders } from './TaskTools.tsx'
+import { DeferredTodoView } from './DeferredTodoView.tsx'
+import { useTodoReminders } from './useTodoReminders.ts'
 import { TagManager } from './TagManager.tsx'
 import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
@@ -932,7 +932,7 @@ export function FlomoApp({
             /* Bound conditionally on purpose: a backend without todo support
                must arrive here as `undefined`, which is exactly the signal
                TodoView uses to show its "use the web app" notice. */
-            <TodoView
+            <DeferredTodoView
               todos={snapshot.todos}
               trash={snapshot.todoTrash}
               canUndo={snapshot.canUndoTodos}

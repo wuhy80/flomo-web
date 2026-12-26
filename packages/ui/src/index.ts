@@ -50,6 +50,7 @@ export { StatsModal } from './StatsModal.tsx'
 export type { StatsModalProps } from './StatsModal.tsx'
 
 export { TodoView } from './TodoView.tsx'
+export { loadTodoView } from './DeferredTodoView.tsx'
 export type { TodoHandlers, TodoViewProps } from './TodoView.tsx'
 
 export { GITHUB_TOKEN_URL, describeTokenExpiry, tokenDaysLeft } from './token-status.ts'
