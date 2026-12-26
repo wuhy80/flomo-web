@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent, KeyboardEvent } from 'react'
+import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import {
   addChild, addressOf, branchMarkdown, deleteBranches, findAddress, flattenTokens, insertSibling, moveBranches,
   nodeRef, outlineIndex, outlineItem, readNodeRef, readOutline, removeEmptyItem, selectedBranches, tokenizeInline,
@@ -18,11 +18,16 @@ import { createFormatTools } from './format-tools.ts'
 import { diaryTagOf } from './views.ts'
 import { ImageLightbox, ImageZoomContext } from './ImageLightbox.tsx'
 import { OutlineImages } from './OutlineImages.tsx'
+import { OutlineCaption, OutlineMarker, OutlineOrigin, rowLabel as label, rowStyle } from './OutlineView.tsx'
+import { outlineField, readFolds } from './outline-display.ts'
+import type { FoldState } from './outline-display.ts'
 import { insertImageAt } from './image-attach.ts'
 import type { EditorImages } from './useEditorImages.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 
 interface Props {
+  folded?: FoldState
+  changeFolds?: (folds: FoldState) => void
   images: EditorImages
   readImage?: MarkdownBodyProps['readImage']
   insertion?: { current: { before: string; after: string } | null }
@@ -42,7 +47,6 @@ interface Props {
 }
 
 type Action = 'left' | 'right' | 'up' | 'down'
-const label = (row: OutlineRow) => row.text.trim().split('\n')[0]?.slice(0, 60) || '空白项'
 
 /** Each item keeps browser text selection, IME and completion in its own field. */
 function ItemField({ row, props, edit, select, keyDown, split, paste, hits, active, imageTarget }: {
@@ -51,19 +55,37 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
   hits?: OutlineMatch[]
   active?: OutlineMatch
   props: Props
-  edit: (text: string) => void
+  edit: (text: string, separate: boolean) => void
   select: () => void
   keyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
   split: (from: number, to: number) => void
   paste: (value: string, from: number, to: number) => void
 }) {
   const field = useRef<HTMLTextAreaElement>(null)
+  const [focused, setFocused] = useState(false)
+  const raw = row.kind === 'block'
+  const display = useMemo(() => outlineField(row.text, raw), [row.text, raw])
+  const preview = !focused && !hits && !!row.text
+  const update = (value: string) => {
+    const text = display.update(value, field.current?.selectionEnd ?? value.length)
+    if (text !== row.text) edit(text, display.images.length !== outlineField(text, raw).images.length)
+  }
+  const copySelection = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget
+    const { selectionStart: start, selectionEnd: end } = el
+    if (!display.images.some(({ at }) => at >= start && at < end)) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', row.text.slice(display.toSource(start), display.toSource(end)))
+    if (e.type === 'cut') {
+      el.setRangeText('', start, end, 'start')
+      update(el.value)
+    }
+  }
   const commit = (value: string, caret: number, selectionEnd?: number) => {
-    if (field.current) applyTextareaEdit(field.current, { value, caret, selectionEnd }, edit)
+    if (field.current) applyTextareaEdit(field.current, { value, caret, selectionEnd }, update)
   }
   const tools = createFormatTools(() => field.current, commit)
   const suggestions = useEditorSuggestions(field, commit, props.tags, props.memos)
-  const raw = row.kind === 'block'
   const softBreak = useRef(false)
   // Several mobile keyboards send a beforeinput line break with no useful keydown.
   useLayoutEffect(() => {
@@ -72,12 +94,13 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
       if (raw || e.isComposing || !e.cancelable || !['insertLineBreak', 'insertParagraph'].includes(e.inputType)) return
       if (softBreak.current) { softBreak.current = false; return }
       e.preventDefault()
-      split(el.selectionStart, el.selectionEnd)
+      split(display.toSource(el.selectionStart), display.toSource(el.selectionEnd))
     }
     el.addEventListener('beforeinput', beforeInput)
     return () => el.removeEventListener('beforeinput', beforeInput)
-  }, [split, raw])
+  }, [split, raw, display])
   useLayoutEffect(() => {
+    if (preview) return
     const el = field.current!
     const fit = () => {
       el.style.height = 'auto'
@@ -91,21 +114,36 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
     })
     observer.observe(el.parentElement!)
     return () => observer.disconnect()
-  }, [row.text])
+  }, [row.text, preview])
+  const marks = hits?.reduce<{ start: number; end: number; hit: OutlineMatch }[]>((result, hit) => {
+    const start = display.toField(hit.start)
+    const end = display.toField(hit.end, true)
+    const previous = result.at(-1)
+    if (previous && start < previous.end) {
+      previous.end = Math.max(previous.end, end)
+      if (active === hit) previous.hit = hit
+    } else result.push({ start, end, hit })
+    return result
+  }, [])
   return (
-    <div className="fl-outline-field">
-      {hits && <div className="fl-outline-snippet" aria-hidden="true">
-        {hits.map((hit, n) => <span key={hit.start}>
-          {row.text.slice(hits[n - 1]?.end ?? 0, hit.start)}
-          <mark data-current={active === hit} data-editable={hit.editable}>{row.text.slice(hit.start, hit.end)}</mark>
+    <div className="fl-outline-field" data-preview={preview}>
+      {preview && <div aria-hidden="true" className="fl-outline-preview" ref={(el) => { if (el) el.inert = true }}>
+        <OutlineCaption row={row} />
+      </div>}
+      {marks && <div className="fl-outline-snippet" aria-hidden="true">
+        {marks.map(({ hit, start, end }, n) => <span key={hit.start}>
+          {display.text.slice(marks[n - 1]?.end ?? 0, start)}
+          <mark data-current={active === hit} data-editable={hit.editable}>{display.text.slice(start, end)}</mark>
         </span>)}
-        {row.text.slice(hits.at(-1)!.end)}
+        {display.text.slice(marks.at(-1)!.end)}
       </div>}
       <textarea rows={1} ref={field} data-node={row.id} aria-label={`大纲项 ${label(row)}`}
-        placeholder="写点什么…" value={row.text} spellCheck={false}
+        placeholder="写点什么…" value={display.text} spellCheck={false}
         onCompositionStart={props.beginComposition} onCompositionEnd={props.endComposition}
-        onFocus={select} onBlur={suggestions.close}
+        onFocus={() => { setFocused(true); select() }}
+        onBlur={() => { setFocused(false); suggestions.close() }}
         onSelect={raw ? undefined : suggestions.sync}
+        onCopy={copySelection} onCut={copySelection}
         onPaste={(e) => {
           if (!raw && props.images.paste(e, imageTarget(e.currentTarget))) {
             suggestions.close()
@@ -114,14 +152,14 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
           const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
           if (raw || !text.includes('\n')) return
           e.preventDefault()
-          paste(text, e.currentTarget.selectionStart, e.currentTarget.selectionEnd)
+          paste(text, display.toSource(e.currentTarget.selectionStart), display.toSource(e.currentTarget.selectionEnd))
         }}
-        onChange={(e) => { edit(e.target.value); if (!raw) suggestions.sync() }}
+        onChange={(e) => { update(e.target.value); if (!raw) suggestions.sync() }}
         onKeyDown={(e) => {
           softBreak.current = e.shiftKey && e.key === 'Enter'
           if (composing(e) || (!raw && suggestions.handleKey(e))) return
           if ((e.ctrlKey || e.metaKey) && !['Enter', 'ArrowRight', 'z', 'y'].includes(e.key.length === 1 ? e.key.toLowerCase() : e.key)) {
-            if (!raw) handleEditorKey(e, edit, tools)
+            if (!raw) handleEditorKey(e, update, tools)
             return
           }
           keyDown(e)
@@ -185,8 +223,7 @@ export function OutlineEditor(props: Props) {
   const [drop, setDrop] = useState<{ id: number; where: OutlineMove } | null>(null)
   const dragging = useRef<number | null>(null)
   const [folds, setFolds] = useState(() => {
-    const saved = drafts?.preference<[number, string][]>('folds:' + slot, []) ?? []
-    return new Set(saved.filter(([i, text]) => rows[i]?.text === text).map(([i]) => rows[i]!.id))
+    return readFolds(rows, props.folded ?? drafts?.preference<FoldState>('folds:' + slot, []) ?? [])
   })
   const current = rows.findIndex((r) => r.id === selected)
   const needle = query
@@ -291,13 +328,14 @@ export function OutlineEditor(props: Props) {
 
   const savedFolds = useRef('')
   useEffect(() => {
-    if (!drafts || !diary) return
-    const saved = rows.flatMap((row, i) => folds.has(row.id) && index[i]!.end > i + 1 ? [[i, row.text]] : [])
+    if (!props.changeFolds && (!drafts || !diary)) return
+    const saved: FoldState = rows.flatMap((row, i) => folds.has(row.id) && index[i]!.end > i + 1 ? [[i, row.text] as [number, string]] : [])
     const key = JSON.stringify(saved)
     if (key === savedFolds.current) return
     savedFolds.current = key
-    void drafts.savePreference('folds:' + slot, saved.length ? saved : null)
-  }, [drafts, diary, slot, rows, folds, index])
+    if (props.changeFolds) props.changeFolds(saved)
+    else void drafts?.savePreference('folds:' + slot, saved.length ? saved : null)
+  }, [drafts, diary, slot, rows, folds, index, props.changeFolds])
 
   const focus = (id: number, caret?: number, end?: number) => {
     pendingFocus.current = { id, caret, end }
@@ -306,8 +344,10 @@ export function OutlineEditor(props: Props) {
     const field = container.current?.querySelector<HTMLTextAreaElement>(`textarea[data-node="${id}"]`)
     if (!field) return
     field.focus({ preventScroll: true })
-    const p = caret ?? field.value.length
-    field.setSelectionRange(p, end ?? p)
+    const row = rows.find((r) => r.id === id)!
+    const display = outlineField(row.text, row.kind === 'block')
+    const p = caret === undefined ? field.value.length : display.toField(caret)
+    field.setSelectionRange(p, end === undefined ? p : display.toField(end, true))
     field.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   useLayoutEffect(() => {
@@ -336,7 +376,8 @@ export function OutlineEditor(props: Props) {
     if (!drafts || !diary || needle) return
     const at = rows.findIndex((row) => row.id === Number(field.dataset.node))
     if (at < 0) return
-    const cursor: Cursor = { ...addressOf(day, rows, at), caret: field.selectionEnd,
+    const row = rows[at]!
+    const cursor: Cursor = { ...addressOf(day, rows, at), caret: outlineField(row.text, row.kind === 'block').toSource(field.selectionEnd),
       zoom: root >= 0 ? addressOf(day, rows, root) : undefined }
     void drafts.savePreference('cursor:' + slot, cursor)
   }
@@ -372,7 +413,9 @@ export function OutlineEditor(props: Props) {
       if (fragment && !fragment.includes('\n')) {
         setQuery(fragment)
         const at = rows.findIndex((row) => row.id === Number(active.dataset.node))
-        const offset = findInOutline(rows, fragment, exactCase).findIndex((m) => m.at === at && m.start === active.selectionStart)
+        const row = rows[at]!
+        const start = outlineField(row.text, row.kind === 'block').toSource(active.selectionStart)
+        const offset = findInOutline(rows, fragment, exactCase).findIndex((m) => m.at === at && m.start === start)
         setMatch(Math.max(0, offset))
       }
     }
@@ -404,15 +447,15 @@ export function OutlineEditor(props: Props) {
     setConfirmReplace(false)
     setNotice(`已替换 ${all ? editableCount : 1} 处，可撤销`)
   }
-  const commit = (next: OutlineRow[], id: number, typing = false, caret?: number) => {
+  const commit = (next: OutlineRow[], id: number, typing = false, caret?: number, separate = false) => {
     const updated = { ...doc, rows: next }
     const text = writeOutline(updated)
     const now = Date.now()
-    if (!typing || lastEdit.current.id !== id || now - lastEdit.current.time > 750) {
+    if (!typing || separate || lastEdit.current.id !== id || now - lastEdit.current.time > 750) {
       undo.current.push(snapshot())
       if (undo.current.length > 80) undo.current.shift()
     }
-    lastEdit.current = { id: typing ? id : -1, time: now }
+    lastEdit.current = { id: typing && !separate ? id : -1, time: now }
     redo.current = []
     setFrame({ doc: updated, selected: id, value: text })
     setMenu(null)
@@ -438,10 +481,10 @@ export function OutlineEditor(props: Props) {
     change(next.value)
     focus(next.selected)
   }
-  const replace = (i: number, row: OutlineRow, typing = false) => {
+  const replace = (i: number, row: OutlineRow, typing = false, separate = false) => {
     const next = rows.slice()
     next[i] = row
-    commit(next, row.id, typing)
+    commit(next, row.id, typing, undefined, separate)
   }
   // Uploads can finish after typing, reordering or deleting a branch. Resolve
   // the original row by id against the latest committed frame, never by index.
@@ -458,8 +501,9 @@ export function OutlineEditor(props: Props) {
       next[at] = { ...row, text: edit.text }
       const field = container.current?.querySelector<HTMLTextAreaElement>(`textarea[data-node="${id}"]`)
       const keepFocus = field && (field === document.activeElement || selected === id && row.text === before)
-      const caret = field && row.text !== before && field.selectionStart >= from
-        ? field.selectionStart + edit.text.length - row.text.length : edit.caret
+      const point = field && outlineField(row.text).toSource(field.selectionStart)
+      const caret = point != null && row.text !== before && point >= from
+        ? point + edit.text.length - row.text.length : edit.caret
       commit(next, keepFocus ? id : selected, false, caret)
       if (!keepFocus) pendingFocus.current = null
       return true
@@ -468,7 +512,10 @@ export function OutlineEditor(props: Props) {
   })
   const imageTarget = (el: HTMLTextAreaElement) => {
     const id = Number(el.dataset.node)
-    const { value: before, selectionStart: from, selectionEnd: to } = el
+    const before = rows.find((r) => r.id === id)!.text
+    const display = outlineField(before)
+    const from = display.toSource(el.selectionStart)
+    const to = display.toSource(el.selectionEnd)
     return (snippet: string) => insertImage.current?.(id, before, from, to, snippet) ?? false
   }
   const expand = (id: number) => setFolds((prev) => {
@@ -657,7 +704,9 @@ export function OutlineEditor(props: Props) {
   }
   const keyDown = (e: KeyboardEvent<HTMLTextAreaElement>, i: number) => {
     const row = rows[i]!
-    const { selectionStart: from, selectionEnd: to } = e.currentTarget
+    const display = outlineField(row.text, row.kind === 'block')
+    const from = display.toSource(e.currentTarget.selectionStart)
+    const to = display.toSource(e.currentTarget.selectionEnd)
     const key = e.key
     if (e.metaKey || e.ctrlKey) {
       if (key === 'ArrowRight' && (e.altKey || e.shiftKey || row.kind === 'block')) return
@@ -830,6 +879,7 @@ export function OutlineEditor(props: Props) {
             }
             return (
               <div key={row.id} className="fl-outline-row" data-active={current === i} data-kind={row.kind}
+                data-level={row.level} data-branch={count > 0}
                 data-match={matched?.at === i ? 'current' : highlights.has(i) ? 'hit' : undefined}
                 data-lineage={lineage.has(i)} data-picked={picking && batchIds.has(row.id)}
                 onMouseEnter={() => setHover(i)}
@@ -848,7 +898,7 @@ export function OutlineEditor(props: Props) {
                   toggleMenu()
                 }}
                 data-root={info.depth === depth} data-done={row.task === true}
-                style={{ marginLeft: `min(${(info.depth - depth) * 22}px, 38%)` }}
+                style={rowStyle(info.depth - depth)}
                 data-drop={drop?.id === row.id ? drop.where : undefined}
                 onDragOver={(e) => {
                   if (dragging.current === null) return
@@ -873,14 +923,8 @@ export function OutlineEditor(props: Props) {
                     e.dataTransfer.setData('application/x-flomo-outline', String(row.id))
                     e.dataTransfer.setDragImage(e.currentTarget.parentElement!, 12, 12)
                   }} onDragEnd={() => { dragging.current = null; setDrop(null) }}>⠿</button>}
-                {count ? <button type="button" className="fl-outline-fold" aria-expanded={!folded}
-                  aria-label={`${folded ? '展开' : '折叠'}${title}`} onClick={() => toggle(i)}>
-                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-                </button> : <span className="fl-outline-spacer" />}
-                {row.kind !== 'block' && <button type="button" className="fl-outline-dot" title="聚焦这一支"
-                  aria-label={`聚焦${title}`} onClick={() => go(i)}>{/^\d/.test(row.lead) ? row.lead.match(/^\d+[.)]/)?.[0] : '●'}</button>}
-                {row.task !== null && <input type="checkbox" checked={row.task} aria-label={title}
-                  onChange={() => replace(i, toggleOutlineTask(row, true))} />}
+                <OutlineMarker row={row} count={count} folded={folded} toggle={() => toggle(i)} zoom={() => go(i)}
+                  check={() => replace(i, toggleOutlineTask(row, true))} />
                 <div className="fl-outline-content">
                   <ItemField row={row} props={props} hits={highlights.get(i)} active={matched} imageTarget={imageTarget} select={() => {
                     setFrame((f) => ({ ...f, selected: row.id }))
@@ -888,13 +932,12 @@ export function OutlineEditor(props: Props) {
                     setDeleting(false)
                   }}
                     split={(from, to) => split(i, from, to)} paste={(text, from, to) => paste(i, text, from, to)}
-                    edit={(text) => replace(i, { ...row, text }, true)} keyDown={(event) => keyDown(event, i)} />
-                  {row.kind !== 'block' && <OutlineImages text={row.text} readImage={props.readImage} />}
-                  {origin && <div className="fl-outline-links fl-day-actions">
-                    <button type="button" title="跳转到来源日记" onClick={() => props.onOpen?.(origin)}>↗ {readNodeRef(origin)?.day}</button>
-                  </div>}
+                    edit={(text, separate) => replace(i, { ...row, text }, true, separate)} keyDown={(event) => keyDown(event, i)} />
+                  <OutlineImages row={row} readImage={props.readImage} />
+                  <OutlineOrigin row={row} open={props.onOpen} />
                   {showMenu && <div className="fl-day-actions fl-node-menu" role="group" aria-label="节点操作">
                     <button type="button" disabled={row.kind === 'block'} onClick={() => child(i)}>添加子项</button>
+                    {row.task !== null && <button type="button" onClick={() => go(i)}>聚焦这一支</button>}
                     <button type="button" onClick={() => choose(i)}>多选此项</button>
                     {here && <button type="button" onClick={() => void copy(nodeRef(here))}>复制节点引用</button>}
                     {here && drafts && <button type="button" onClick={star}>{starred ? '取消收藏' : '收藏节点'}</button>}

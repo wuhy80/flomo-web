@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { flattenTokens, tokenizeInline } from '@flomo/core'
+import type { OutlineRow } from '@flomo/core'
+import { outlinePreview } from './outline-display.ts'
 import { InlineImage } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 
@@ -55,9 +56,8 @@ function Thumbnail({ url, alt, readImage }: { url: string; alt: string; readImag
   </div>
 }
 
-export function OutlineImages({ text, readImage }: { text: string; readImage?: ReadImage }) {
-  if (!text.includes('![')) return null
-  const images = flattenTokens(tokenizeInline(text)).filter((t) => t.type === 'image' && t.url)
+export function OutlineImages({ row, readImage }: { row: OutlineRow; readImage?: ReadImage }) {
+  const { images } = outlinePreview(row)
   if (!images.length) return null
   return <div className="fl-outline-images">
     {images.map((t, i) => <Thumbnail key={t.url + ':' + i} url={t.url!} alt={t.value || '图片'} readImage={readImage} />)}

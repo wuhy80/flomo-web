@@ -27,6 +27,8 @@ import { clockOf, dayOf } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 import { MarkdownBody } from './MarkdownBody.tsx'
+import { OutlineReader } from './OutlineView.tsx'
+import type { FoldState } from './outline-display.ts'
 
 export interface MemoItemProps {
   drafts?: EditorDrafts
@@ -117,7 +119,10 @@ export function MemoItem({
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
   const [outline, setOutline] = useState(false)
+  const [folded, changeFolds] = useState<FoldState>([])
   const slot = `memo:${memo.id}`
+  const modeSlot = useMemo(() => memoModeSlot(memo, recentMemos), [memo, recentMemos])
+  const readAsOutline = drafts?.outlineMode(modeSlot) ?? outline
   const editor = useEditorDraft(drafts, slot, memo.content)
   const { value: draft, setValue: setDraft } = editor
   const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -195,14 +200,14 @@ export function MemoItem({
   const beginEdit = () => {
     editor.begin()
     images.clearError()
-    if (drafts) setOutline(drafts.outlineMode(memoModeSlot(memo, recentMemos)))
+    setOutline(readAsOutline)
     setEditing(true)
   }
 
   const switchMode = (enabled: boolean) => {
     suggestions.close()
     setOutline(enabled)
-    void drafts?.rememberMode(memoModeSlot(memo, recentMemos), enabled)
+    void drafts?.rememberMode(modeSlot, enabled)
   }
 
   const cancel = () => {
@@ -257,6 +262,7 @@ export function MemoItem({
         <div className="fl-memo-edit">
           <EditorMode outline={outline} change={switchMode} busy={busyImage} />
           {outline ? <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts}
+            folded={folded} changeFolds={changeFolds}
             onOpen={onOpen} onLinkClick={onLinkClick} images={images} readImage={readImage}
             tags={knownTags} memos={recentMemos} submit={commit}
             beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} /> : <textarea
@@ -521,7 +527,15 @@ export function MemoItem({
           spend by accident, and `detail` is the browser's own count of
           consecutive clicks. Tags, links and task boxes stop their own clicks,
           so pressing them never stacks toward an edit. */}
-      <div className="fl-memo-body" onClick={(event) => { if (event.detail >= 3) beginEdit() }}><MarkdownBody content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} /></div>
+      <div className="fl-memo-body" onClick={(event) => {
+        if (event.detail >= 3 && !(event.target as Element).closest('button, input, a, [role=button]')) beginEdit()
+      }}>
+        {readAsOutline
+          ? <OutlineReader content={memo.content} folded={folded} changeFolds={changeFolds}
+              onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />
+          : <MarkdownBody content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
+              onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />}
+      </div>
 
       {memo.images !== undefined && memo.images.length > 0 ? (
         <div className="fl-memo-images">

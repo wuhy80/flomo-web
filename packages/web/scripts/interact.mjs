@@ -410,8 +410,7 @@ try {
   })()`)
   await app.waitFor('document.querySelector(".fl-outline-image img")?.naturalWidth === 64', 'decrypted pasted image')
   const withImage = await app.evaluate('document.querySelector(".fl-outline-image").closest(".fl-outline-row").querySelector("textarea").value')
-  check(withImage.startsWith('复![图片](') && withImage.endsWith(')盘') && !withImage.includes('capture.png'),
-    'a pasted screenshot lands at the caret of the nested task')
+  check(withImage === '复▧盘', 'a pasted screenshot has one caret stop without exposing its path')
   // Inspect the ClipboardItem in isolation, leaving the user's clipboard alone.
   await app.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
     write: async ([item]) => {
@@ -430,11 +429,32 @@ try {
   check(await app.evaluate('!document.querySelector(".fl-outline-image") && !!document.querySelector(`textarea[aria-label="大纲项 复盘"]`)'),
     'one undo removes just the image')
   await app.clickLabel('重做')
+  await app.waitFor('document.querySelector(".fl-outline-image img")?.naturalWidth === 64', 'restored thumbnail')
+  const taskLayout = `(() => {
+    const row = document.querySelector(".fl-outline-image").closest(".fl-outline-row")
+    const text = row.querySelector(".fl-outline-content")
+    const css = getComputedStyle(text)
+    return [text.offsetLeft, css.fontSize, css.lineHeight, css.fontWeight, row.querySelector("img").width].join("/")
+  })()`
+  const editingLayout = await app.evaluate(taskLayout)
   await app.clickLabel('保存日记')
   await app.clickLabel('全部')
   await app.waitFor('document.querySelector(".fl-memo-body .fl-task img")?.naturalWidth === 64',
     'the saved task image to render in the feed')
   check(true, 'the nested task still displays the image outside the editor')
+  check(await app.evaluate(taskLayout) === editingLayout, 'reading and editing share task indentation, type and image width')
+  await app.clickLabel('折叠计划')
+  check(await app.evaluate('!document.querySelector(".fl-memo-body .fl-task img")'), 'folding a saved branch hides the nested task')
+  await app.clickLabel('展开计划')
+  await app.evaluate('document.querySelector(".fl-task .fl-outline-image").closest(".fl-outline-row").querySelector("input").click()')
+  await app.waitFor('!!document.querySelector(".fl-outline-reader [data-done=true] .fl-task .fl-outline-image")',
+    'checking the nested task in the reader')
+  await app.clickLabel('折叠计划')
+  await app.clickInMemo('计划', '编辑')
+  await app.waitFor('!!document.querySelector(".fl-memo-edit [aria-label=展开计划]")', 'the editor to retain the folded branch')
+  await app.clickLabel('展开计划')
+  check(await app.evaluate('!!document.querySelector(".fl-memo-edit [data-done=true] .fl-outline-image")'),
+    'the saved checkbox and fold state survive returning to the editor')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

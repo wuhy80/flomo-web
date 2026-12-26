@@ -158,7 +158,7 @@ function InlineMark({
 }: {
   kind: 'tag' | 'link'
   value: string
-  onActivate: () => void
+  onActivate?: () => void
 }): React.ReactElement {
   const activate = useCallback(
     (event: React.MouseEvent | React.KeyboardEvent) => {
@@ -167,7 +167,7 @@ function InlineMark({
         event.preventDefault()
       }
       event.stopPropagation()
-      onActivate()
+      onActivate?.()
     },
     [onActivate],
   )
@@ -175,10 +175,10 @@ function InlineMark({
   return (
     <span
       className={kind === 'tag' ? 'fl-memo-tag' : 'fl-memo-link'}
-      role="button"
-      tabIndex={0}
-      onClick={activate}
-      onKeyDown={activate}
+      role={onActivate ? 'button' : undefined}
+      tabIndex={onActivate ? 0 : undefined}
+      onClick={onActivate ? activate : undefined}
+      onKeyDown={onActivate ? activate : undefined}
     >
       {kind === 'tag' ? `#${value}` : `[[${value}]]`}
     </span>
@@ -207,21 +207,22 @@ function safeUrl(url: string | undefined): string | null {
  * @param readImage - decrypts media refs for inline images, when available.
  * @returns the nodes.
  */
-function renderTokens(
+export function renderTokens(
   tokens: readonly InlineToken[],
-  onTagClick: (tag: string) => void,
-  onLinkClick: (target: string) => void,
-  onMemoOpen: (id: string) => void,
+  onTagClick?: (tag: string) => void,
+  onLinkClick?: (target: string) => void,
+  onMemoOpen?: (id: string) => void,
   readImage?: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>,
 ): React.ReactNode[] {
   return tokens.map((token, index) => {
     const key = `${index}-${token.type}`
     switch (token.type) {
       case 'tag':
-        return <InlineMark key={key} kind="tag" value={token.value} onActivate={() => onTagClick(token.value)} />
+        return <InlineMark key={key} kind="tag" value={token.value} onActivate={onTagClick && (() => onTagClick(token.value))} />
       case 'link':
-        return <InlineMark key={key} kind="link" value={token.value} onActivate={() => onLinkClick(token.value)} />
+        return <InlineMark key={key} kind="link" value={token.value} onActivate={onLinkClick && (() => onLinkClick(token.value))} />
       case 'memoref':
+        if (!onMemoOpen) return <span key={key} className="fl-memo-ref">{readNodeRef(token.value)?.day ?? 'MEMO'}&gt;</span>
         return (
           <button
             key={key}
@@ -246,6 +247,7 @@ function renderTokens(
       case 'code':
         return <code key={key}>{token.value}</code>
       case 'url':
+        if (!onLinkClick) return <span key={key} className="fl-md-a">{token.value}</span>
         return (
           <a key={key} className="fl-md-a" href={token.value} target="_blank" rel="noopener noreferrer">
             {token.value}
@@ -253,6 +255,7 @@ function renderTokens(
         )
       case 'mdlink': {
         const href = safeUrl(token.url)
+        if (!onLinkClick) return <span key={key} className="fl-md-a">{containerContent(token)}</span>
         if (href === null) {
           return <span key={key}>{containerContent(token, onTagClick, onLinkClick, onMemoOpen, readImage)}</span>
         }
@@ -281,9 +284,9 @@ function renderTokens(
  */
 function containerContent(
   token: InlineToken,
-  onTagClick: (tag: string) => void,
-  onLinkClick: (target: string) => void,
-  onMemoOpen: (id: string) => void,
+  onTagClick?: (tag: string) => void,
+  onLinkClick?: (target: string) => void,
+  onMemoOpen?: (id: string) => void,
   readImage?: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>,
 ): React.ReactNode {
   if (token.children === undefined) return token.value

@@ -48,8 +48,9 @@ function inlinePattern(): RegExp {
       '`([^`\\n]+)`',
       '(?<![\\w\\\\])_([^_\\n]+)_(?!\\w)',
       '\\*([^*\\n]+)\\*',
-      '(https?://[^\\s<>()\\[\\]{}"\'，。！？；：、…（）【】《》]+)',
-      '#([^\\s#]+)',
+      // Typing up to an image in an outline must not absorb its opening '!'.
+      '(https?://(?:(?!!\\[)[^\\s<>()\\[\\]{}"\'，。！？；：、…（）【】《》])+)',
+      '#((?:(?!!\\[)[^\\s#])+)',
     ].join('|'),
     'gu',
   )
@@ -201,23 +202,28 @@ export function tokenizeInline(content: string): InlineToken[] {
 
 /** Preserve raw links, code, dates and references when replacing text in bulk.
  * Use match offsets directly, since serializing a token can normalize its markup. */
-export function protectedInlineSpans(text: string, offset = 0): Array<[number, number]> {
+export function protectedInlineSpans(text: string, offset = 0, imagesOnly = false): Array<[number, number]> {
   const spans: Array<[number, number]> = []
   for (const match of text.matchAll(inlinePattern())) {
     const start = offset + match.index!
     const end = start + match[0].length
     const tag = match[15]
     if (tag !== undefined) {
-      if (tag.startsWith('日记/')) spans.push([start, start + 1 + tag.replace(TRAILING_PUNCTUATION, '').length])
+      if (!imagesOnly && tag.startsWith('日记/')) spans.push([start, start + 1 + tag.replace(TRAILING_PUNCTUATION, '').length])
     } else if (match[1] !== undefined || match[2] !== undefined || match[5] !== undefined ||
                match[7] !== undefined || match[11] !== undefined || match[14] !== undefined) {
-      spans.push([start, end])
+      if (!imagesOnly || match[5] !== undefined) spans.push([start, end])
     } else {
       const inner = match[3] ?? match[8] ?? match[9] ?? match[10] ?? match[12] ?? match[13]
-      if (inner) spans.push(...protectedInlineSpans(inner, start + match[0].indexOf(inner)))
+      if (inner) spans.push(...protectedInlineSpans(inner, start + match[0].indexOf(inner), imagesOnly))
     }
   }
   return spans
+}
+
+/** The source ranges of actual inline images, excluding literal examples in code. */
+export function imageSpans(text: string) {
+  return protectedInlineSpans(text, 0, true)
 }
 
 /**
