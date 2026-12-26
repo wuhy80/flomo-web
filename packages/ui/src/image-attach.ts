@@ -48,6 +48,25 @@ export type PastedImage =
   /** A remote image URL; fetching may fail on CORS. */
   | { kind: 'remote-url'; url: string }
 
+/** Attach at the original selection without overwriting text typed during the upload. */
+export function insertImageAt(text: string, before: string, from: number, to: number, markdown: string) {
+  if (text !== before) {
+    if (text.startsWith(before.slice(0, from)) && text.endsWith(before.slice(to))) {
+      // Typing at the paste point already replaced the selection.
+      if (text.length < from + before.length - to) return null
+      if (!text.startsWith(before.slice(0, to))) to = from
+    } else if (text.endsWith(before.slice(from)) && from > 0) {
+      const delta = text.length - before.length
+      from += delta
+      to += delta
+    } else if (!text.startsWith(before.slice(0, to))) return null
+  }
+  const prefix = text.slice(0, from)
+  // Without a separator a tag absorbs the whole image and a URL absorbs its '!'.
+  if (/(?:#|https?:\/\/)\S*$/i.test(prefix)) markdown = ' ' + markdown
+  return { text: prefix + markdown + text.slice(to), caret: from + markdown.length }
+}
+
 /**
  * Re-encode an image through a canvas so what gets encrypted stays small.
  *

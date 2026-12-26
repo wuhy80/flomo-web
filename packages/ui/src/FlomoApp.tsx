@@ -32,6 +32,7 @@ import { readNodeRef } from '@flomo/core'
 import type { Memo, NodeAddress } from '@flomo/core'
 
 import { Composer } from './Composer.tsx'
+import { memoModeSlot } from './editor-drafts.ts'
 import { diaryTemplate, withTemplate } from './outline-settings.ts'
 import { readComposeDeepLink, readMemoDeepLink, readShareTarget } from './deep-link.ts'
 import { loadReviewScope, saveReviewScope } from './review-scope.ts'
@@ -473,7 +474,13 @@ export function FlomoApp({
   const handleAdd = useCallback(
     (content: string) => {
       const memo = session.add(content)
-      if (memo && session.drafts) session.drafts.submitted(session.drafts.captureSlot, memo.id, content)
+      if (memo && session.drafts) {
+        const { drafts } = session
+        const slot = memoModeSlot(memo, session.getSnapshot().memos)
+        const outline = drafts.outlineMode(drafts.captureSlot)
+        if (outline !== drafts.outlineMode(slot)) void drafts.rememberMode(slot, outline)
+        drafts.submitted(drafts.captureSlot, memo.id, content)
+      }
       // Writing is the common case, so pull the user back to the live feed if
       // they were browsing a tag or a review panel.
       setQuery('')
@@ -556,6 +563,7 @@ export function FlomoApp({
       onEdit: (id: string, content: string) => session.edit(id, content),
       onRemove: (id: string) => {
         session.drafts?.discard(`memo:${id}`)
+        session.drafts?.discard(`pref:outline-mode:memo:${id}`)
         session.remove(id)
       },
       onPin: (id: string) => session.pin(id),
@@ -825,6 +833,7 @@ export function FlomoApp({
               saveStatus={session.drafts ? diaryStatus : undefined}
               onSubmit={handleDiarySave}
               onAddImage={handleAddImage}
+              readImage={handleReadImage}
               knownTags={snapshot.tags}
               initialValue={diaryViewMemo?.content ?? ''}
               recentMemos={snapshot.memos}
@@ -842,6 +851,7 @@ export function FlomoApp({
               onSubmit={handleAdd}
               drafts={session.drafts}
               onAddImage={handleAddImage}
+              readImage={handleReadImage}
               knownTags={snapshot.tags}
               preset={composePreset ?? undefined}
               recentMemos={snapshot.memos}

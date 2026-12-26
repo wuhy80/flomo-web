@@ -8,10 +8,12 @@
 
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
+import { parseTags, tokenizeInline } from '@flomo/core'
 
 import {
   fileFromImageUrl,
   imageSourcesInHtml,
+  insertImageAt,
   prepareImage,
   readClipboardImages,
 } from '../src/image-attach.ts'
@@ -43,6 +45,29 @@ function clipboard(parts: {
     getData: (type: string) => (type === 'text/html' ? (parts.html ?? '') : ''),
   } as unknown as DataTransfer
 }
+
+describe('outline attachments', () => {
+  it('keeps tags and bare URLs intact when adding multiple pictures after them', () => {
+    const images = '![图片](2026-12-25/a.jpg) ![图片](2026-12-25/b.jpg)'
+    for (const prefix of ['散步 #生活', 'https://example.org']) {
+      const { text } = insertImageAt(prefix, prefix, prefix.length, prefix.length, images)!
+      assert.deepEqual(parseTags(text), parseTags(prefix))
+      assert.equal(tokenizeInline(text).filter((token) => token.type === 'image').length, 2)
+    }
+  })
+
+  it('replaces just the paste selection and positions the caret after the image', () => {
+    const image = '![图片](2026-12-25/a.jpg)'
+    assert.deepEqual(insertImageAt('左选中右', '左选中右', 1, 3, image), { text: '左' + image + '右', caret: 1 + image.length })
+  })
+
+  it('preserves typing while a picture is uploading and refuses a lost destination', () => {
+    assert.equal(insertImageAt('左新字右', '左右', 1, 1, '图')?.text, '左图新字右')
+    assert.equal(insertImageAt('左新字右', '左旧字右', 1, 3, '图')?.text, '左图新字右')
+    assert.equal(insertImageAt('新增左右', '左右', 1, 1, '图')?.text, '新增左图右')
+    assert.equal(insertImageAt('不相关', '左右', 1, 1, '图'), null)
+  })
+})
 
 describe('imageSourcesInHtml', () => {
   it('finds double-quoted, single-quoted and bare src attributes', () => {

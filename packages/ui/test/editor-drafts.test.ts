@@ -3,12 +3,47 @@ import { describe, it } from 'node:test'
 
 import { FlomoVault, MemoryCacheArea } from '@flomo/core'
 import { MemoryStore } from '@flomo/core/testing'
-import { EditorDrafts, emptyDiary } from '../src/editor-drafts.ts'
+import { EditorDrafts, emptyDiary, memoModeSlot } from '../src/editor-drafts.ts'
 import { diaryTemplate, withTemplate } from '../src/outline-settings.ts'
 
 const entry = { value: '最新内容 #私密', base: '原来的文字' }
 
 describe('encrypted editor drafts', () => {
+  it('remembers Markdown and outline independently after reload, including the old diary default', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const area = new MemoryCacheArea()
+    const drafts = new EditorDrafts(area, 'user/notes')
+    await drafts.load(vault, [])
+    await drafts.savePreference('outline-mode', true)
+    await drafts.rememberMode('diary:2026-12-25', false)
+    await drafts.rememberMode('diary:2026-12-26', true)
+    await drafts.rememberMode('memo:abc', true)
+    await drafts.rememberMode('capture:previous', true)
+    drafts.saved()
+    drafts.discard('memo:abc')
+    await drafts.load(vault, [])
+    assert.equal(drafts.outlineMode('diary:2026-12-25'), false)
+    assert.equal(drafts.outlineMode('diary:2026-12-26'), true)
+    assert.equal(drafts.outlineMode('diary:2026-12-27'), true)
+    assert.equal(drafts.outlineMode('memo:abc'), true)
+    assert.equal(drafts.outlineMode('memo:xyz'), false)
+    assert.equal(drafts.outlineMode('capture'), true)
+    assert.equal(drafts.outlineMode('capture:next'), true)
+    assert.deepEqual(drafts.diaryDays(), [])
+    const other = new EditorDrafts(area, 'user/other')
+    await other.load(vault, [])
+    assert.equal(other.outlineMode('memo:abc'), false)
+  })
+
+  it('shares the mode of the primary diary with its card without affecting duplicate day tags', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const diary = vault.add('#日记/2026/12/25\n主日记')
+    const another = { ...vault.add('#日记/2026/12/25\n其他记录'), createdAt: '2027-01-01T00:00:00Z' }
+    const entries = [another, { ...diary, createdAt: '2026-12-25T12:00:00Z' }]
+    assert.equal(memoModeSlot(diary, entries), 'diary:2026-12-25')
+    assert.equal(memoModeSlot(another, entries), 'memo:' + another.id)
+  })
+
   it('persists templates and per-day folds encrypted, outside the submission queue', async () => {
     const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
     const area = new MemoryCacheArea()

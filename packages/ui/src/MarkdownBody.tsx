@@ -89,9 +89,7 @@ export function MarkdownBody({
       case 'list':
         return renderList(
           { ordered: block.ordered, items: block.items },
-          onTagClick,
-          onLinkClick,
-          onMemoOpen,
+          inline,
           onTaskToggle,
           key,
         )
@@ -264,36 +262,12 @@ function renderTokens(
           </a>
         )
       }
-      case 'image': {
-        const href = safeUrl(token.url)
-        if (href !== null) {
-          return <WebImage key={key} href={href} alt={token.value} />
-        }
-        // Not a web URL: a media ref from the vault, decryptable only through
-        // the session. Without a loader or a target there is nothing to show.
-        if (readImage === undefined || token.url === undefined) return null
-        return <MediaImage key={key} mediaRef={token.url} alt={token.value} readImage={readImage} />
-      }
+      case 'image':
+        return <InlineImage key={key} url={token.url} alt={token.value} readImage={readImage} />
       default:
         return <span key={key}>{token.value}</span>
     }
   })
-}
-
-/**
- * Render a run of prose with its tags and links interactive.
- * @param text - the prose.
- * @param onTagClick - tag navigation.
- * @param onLinkClick - link navigation.
- * @returns the nodes.
- */
-function renderInline(
-  text: string,
-  onTagClick: (tag: string) => void,
-  onLinkClick: (target: string) => void,
-  onMemoOpen: (id: string) => void,
-): React.ReactNode[] {
-  return renderTokens(tokenizeInline(text), onTagClick, onLinkClick, onMemoOpen)
 }
 
 /**
@@ -367,14 +341,14 @@ function MediaImage({
   return <ZoomableImage src={src} alt={alt} />
 }
 
-/**
- * An `http(s)` image: the plain case, with the same click-to-zoom affordance as
- * a vault attachment so the two never feel like different kinds of picture.
- * @param props - the URL and its alt text.
- * @returns the image element.
- */
-function WebImage({ href, alt }: { href: string; alt: string }): React.ReactElement {
-  return <ZoomableImage src={href} alt={alt} />
+/** Use the same URL checks, decryption and object URL lifecycle in both editors. */
+export function InlineImage({ url, alt, readImage }: {
+  url?: string; alt: string; readImage?: MarkdownBodyProps['readImage']
+}) {
+  const href = safeUrl(url)
+  if (href !== null) return <ZoomableImage src={href} alt={alt} />
+  if (!readImage || !url) return null
+  return <MediaImage key={url} mediaRef={url} alt={alt} readImage={readImage} />
 }
 
 /**
@@ -416,14 +390,12 @@ function ZoomableImage({ src, alt }: { src: string; alt: string }): React.ReactE
  */
 function renderListItem(
   item: ListItem,
-  onTagClick: (tag: string) => void,
-  onLinkClick: (target: string) => void,
-  onMemoOpen: (id: string) => void,
+  inline: (text: string) => React.ReactNode,
   onTaskToggle?: (line: number) => void,
 ): React.ReactNode {
   let label: React.ReactNode
   if (item.task === null) {
-    label = renderInline(item.text, onTagClick, onLinkClick, onMemoOpen)
+    label = inline(item.text)
   } else {
     // A box with a line to rewrite is a real control — clicking it flips the
     // `[ ]`/`[x]` the parser recorded; without one it stays a glyph.
@@ -452,7 +424,7 @@ function renderListItem(
       <span className="fl-task">
         {box}
         <span className={item.task ? 'fl-task-text fl-task-done' : 'fl-task-text'}>
-          {renderInline(item.text, onTagClick, onLinkClick, onMemoOpen)}
+          {inline(item.text)}
         </span>
       </span>
     )
@@ -463,9 +435,7 @@ function renderListItem(
       {label}
       {renderList(
         item.children,
-        onTagClick,
-        onLinkClick,
-        onMemoOpen,
+        inline,
         onTaskToggle,
       )}
     </>
@@ -479,9 +449,7 @@ function renderListItem(
  */
 function renderList(
   group: { ordered: boolean; items: readonly ListItem[] },
-  onTagClick: (tag: string) => void,
-  onLinkClick: (target: string) => void,
-  onMemoOpen: (id: string) => void,
+  inline: (text: string) => React.ReactNode,
   onTaskToggle?: (line: number) => void,
   key?: string,
 ): React.ReactNode {
@@ -490,7 +458,7 @@ function renderList(
     <Tag key={key} className="fl-md-list">
       {group.items.map((item, index) => (
         <li key={index}>
-          {renderListItem(item, onTagClick, onLinkClick, onMemoOpen, onTaskToggle)}
+          {renderListItem(item, inline, onTaskToggle)}
         </li>
       ))}
     </Tag>

@@ -1,5 +1,5 @@
 import type { CacheArea, FlomoVault, Memo } from '@flomo/core'
-import { diaryFor, diaryTagOf } from './views.ts'
+import { diaryDayOf, diaryFor, diaryTagOf } from './views.ts'
 
 export interface EditorDraft {
   value: string
@@ -9,6 +9,20 @@ export interface EditorDraft {
 }
 
 export const DIARY_SAVE_MS = 2000
+
+/** A day's primary memo shares its mode with the diary editor, even before its first save. */
+export function memoModeSlot(memo: Memo, memos: readonly Memo[]) {
+  for (const tag of memo.tags) {
+    const day = diaryDayOf(tag)
+    if (day && diaryFor(memos, tag)?.id === memo.id) return 'diary:' + day
+  }
+  return 'memo:' + memo.id
+}
+
+// Capture slots rotate on submit. The next blank box keeps its own last choice.
+function modeKey(slot: string) {
+  return 'outline-mode:' + (slot.startsWith('capture:') ? 'capture' : slot)
+}
 
 /** An empty day can still have its date tag in the editor. */
 export function emptyDiary(slot: string, text: string): boolean {
@@ -88,6 +102,17 @@ export class EditorDrafts {
 
   diaryDays(): string[] {
     return [...this.entries.keys()].filter((key) => key.startsWith('diary:')).map((key) => key.slice(6))
+  }
+
+  outlineMode(slot: string): boolean {
+    // Older versions stored just one setting for all diary dates. Keep it as a
+    // read-only default until a day has its own choice, including explicit false.
+    const fallback = slot.startsWith('diary:') && this.preference<boolean>('outline-mode', false) === true
+    return this.preference(modeKey(slot), fallback) === true
+  }
+
+  rememberMode(slot: string, outline: boolean): Promise<boolean> {
+    return this.savePreference(modeKey(slot), outline)
   }
 
   /** Templates and folded paths share the encrypted local store, never the submit queue. */

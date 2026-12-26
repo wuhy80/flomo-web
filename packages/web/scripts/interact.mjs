@@ -384,6 +384,57 @@ try {
   await app.clickLabel('撤销')
   check(await app.evaluate('!!document.querySelector("textarea[aria-label=\\"大纲项 复盘\\"]")'),
     'one undo restores the original branch')
+  await app.clickLabel('关闭查找')
+  await app.clickLabel('后一天')
+  await app.clickLabel('Markdown')
+  await app.clickLabel('前一天')
+  await app.waitFor('!!document.querySelector(".fl-composer-tall .fl-outline")', 'the first diary to reopen in outline mode')
+  await app.clickLabel('后一天')
+  check(await app.evaluate('!!document.querySelector(".fl-composer-tall > textarea")'),
+    'each diary restores its own editor mode')
+  await app.clickLabel('前一天')
+  await app.clickLabel('全部展开')
+  await app.evaluate(`(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 32
+    canvas.getContext('2d').fillRect(0, 0, 64, 32)
+    const blob = await new Promise(resolve => canvas.toBlob(resolve))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([blob], 'capture.png', { type: 'image/png' }))
+    transfer.setData('text/plain', 'capture.png')
+    const field = document.querySelector('textarea[aria-label="大纲项 复盘"]')
+    field.focus()
+    field.setSelectionRange(1, 1)
+    field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+  })()`)
+  await app.waitFor('document.querySelector(".fl-outline-image img")?.naturalWidth === 64', 'decrypted pasted image')
+  const withImage = await app.evaluate('document.querySelector(".fl-outline-image").closest(".fl-outline-row").querySelector("textarea").value')
+  check(withImage.startsWith('复![图片](') && withImage.endsWith(')盘') && !withImage.includes('capture.png'),
+    'a pasted screenshot lands at the caret of the nested task')
+  // Inspect the ClipboardItem in isolation, leaving the user's clipboard alone.
+  await app.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    write: async ([item]) => {
+      const png = await item.getType('image/png')
+      const bitmap = await createImageBitmap(png)
+      window.__copiedImage = [png.type, bitmap.width, bitmap.height]
+      bitmap.close()
+    },
+  } })`)
+  await app.clickLabel('复制图片')
+  await app.waitFor('!!window.__copiedImage', 'copying a decoded attachment')
+  check(await app.evaluate('window.__copiedImage.join(",") === "image/png,64,32"'),
+    'copy image writes a full-size PNG to the clipboard')
+  await app.evaluate('delete navigator.clipboard')
+  await app.clickLabel('撤销')
+  check(await app.evaluate('!document.querySelector(".fl-outline-image") && !!document.querySelector(`textarea[aria-label="大纲项 复盘"]`)'),
+    'one undo removes just the image')
+  await app.clickLabel('重做')
+  await app.clickLabel('保存日记')
+  await app.clickLabel('全部')
+  await app.waitFor('document.querySelector(".fl-memo-body .fl-task img")?.naturalWidth === 64',
+    'the saved task image to render in the feed')
+  check(true, 'the nested task still displays the image outside the editor')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

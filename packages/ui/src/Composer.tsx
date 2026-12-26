@@ -14,7 +14,7 @@
 
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
+import type { KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode } from './EditorMode.tsx'
@@ -27,8 +27,7 @@ import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.t
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { useEditorDraft } from './useEditorDraft.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
-import { fileFromImageUrl, prepareImage, readClipboardImages } from './image-attach.ts'
-import type { PreparedImage } from './image-attach.ts'
+import { useEditorImages } from './useEditorImages.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import type { Memo, TagStat } from '@flomo/core'
@@ -48,6 +47,7 @@ export interface ComposerProps {
   onSubmit: (content: string) => void
   /** Uploads one image and resolves to its media ref. */
   onAddImage: (bytes: Uint8Array, mime: string) => Promise<string>
+  readImage?: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
   /** Tags already in the corpus, for completion. */
   knownTags?: readonly TagStat[]
   /** Disables submission while a save is in flight, when desired. */
@@ -98,6 +98,7 @@ export function Composer({
   saveStatus,
   onSubmit,
   onAddImage,
+  readImage,
   knownTags = [],
   disabled = false,
   placeholder = '有什么值得记录的？',
@@ -111,7 +112,7 @@ export function Composer({
 }: ComposerProps): React.ReactElement {
   const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', autosave)
   const { value, setValue, sent } = draft
-  const [outline, setOutline] = useState(() => !!navigation?.target || (tall && drafts?.preference<boolean>('outline-mode', false) === true))
+  const [outline, setOutline] = useState(() => !!navigation?.target || !!drafts?.outlineMode(draftSlot))
   const [writing, setWriting] = useState(false)
   const day = draftSlot.slice(6)
   useEffect(() => {
@@ -120,13 +121,10 @@ export function Composer({
   const switchMode = (enabled: boolean) => {
     setOutline(enabled)
     suggestions.close()
-    if (tall) void drafts?.savePreference('outline-mode', enabled || null)
+    void drafts?.rememberMode(draftSlot, enabled)
   }
-  const [busyImage, setBusyImage] = useState(false)
-  const [imageError, setImageError] = useState<string | null>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const diaryInsertion = useRef<{ before: string; after: string } | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
 
   const commitValue = useCallback(
     (next: string, caret: number, selectionEnd?: number) => {
@@ -137,6 +135,8 @@ export function Composer({
     [setValue],
   )
   const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos)
+  const images = useEditorImages(onAddImage, textarea, commitValue)
+  const { busy: busyImage, error: imageError } = images
   const applyDiaryEdit = (next: string, opensOutline = false) => {
     if (next === value) return
     if (outline || opensOutline) {
@@ -162,13 +162,12 @@ export function Composer({
   const lastPreset = useRef<string>()
   useEffect(() => {
     if (preset && preset !== lastPreset.current) {
-      if (outline) { setOutline(false); return }
-      const base = textarea.current?.value ?? ''
+      const base = value
       const next = base + (base && !/\s$/.test(base) ? ' ' : '') + preset
-      commitValue(next, next.length)
+      applyDiaryEdit(next)
     }
     lastPreset.current = preset
-  }, [preset, commitValue, outline])
+  }, [preset, value, outline])
   useEffect(() => {
     const field = textarea.current
     if (!field) return
@@ -190,9 +189,9 @@ export function Composer({
 
   const submit = useCallback(async () => {
     const text = trimMemo(value)
-    if (text.length === 0 || disabled) return
+    if (text.length === 0 || disabled || busyImage) return
     onSubmit(text)
-    setImageError(null)
+    images.clearError()
     if (keepValueOnSubmit) {
       // The text *is* the saved document: leave it in place and just keep the
       // caret where it is for the next sentence.
@@ -209,120 +208,7 @@ export function Composer({
       textarea.current?.focus()
       resize()
     })
-  }, [value, disabled, onSubmit, resize, keepValueOnSubmit, sent, suggestions.close])
-
-  /**
-   * Validate, upload and inline every picked or pasted image.
-   *
-   * Each upload resolves to a media ref, and the `![图片](ref)` run lands at
-   * the caret as it stands when the upload finishes — read from the live field
-   * rather than a snapshot, so text typed while the bytes were in flight
-   * survives. A selection under the caret is replaced, as any insert would.
-   */
-  const attachFiles = useCallback(
-    async (files: Iterable<File>): Promise<void> => {
-      const prepared: PreparedImage[] = []
-      let refusal: string | null = null
-      for (const file of files) {
-        const result = await prepareImage(file)
-        if (typeof result === 'string') refusal = result
-        else prepared.push(result)
-      }
-      if (refusal !== null) setImageError(refusal)
-      else setImageError(null)
-      if (prepared.length === 0) return
-      setBusyImage(true)
-      try {
-        const refs: string[] = []
-        for (const image of prepared) {
-          refs.push(await onAddImage(image.bytes, image.mime))
-        }
-        const el = textarea.current
-        if (el === null) return
-        const start = el.selectionStart ?? el.value.length
-        const end = el.selectionEnd ?? start
-        const snippet = refs.map((ref) => `![图片](${ref})`).join('\n')
-        const base = el.value
-        commitValue(base.slice(0, start) + snippet + base.slice(end), start + snippet.length)
-      } catch (error) {
-        setImageError(error instanceof Error ? error.message : '图片上传失败，请重试。')
-      } finally {
-        setBusyImage(false)
-      }
-    },
-    [onAddImage, commitValue],
-  )
-
-  /**
-   * Inline remote images that could not be fetched as markdown links.
-   *
-   * Only reached when the source refuses a CORS-free fetch; losing the picture
-   * entirely would be worse than a link that may go stale.
-   * @param urls - the remote image URLs.
-   */
-  const insertLinks = useCallback(
-    (urls: readonly string[]): void => {
-      const el = textarea.current
-      if (el === null) return
-      const start = el.selectionStart ?? el.value.length
-      const end = el.selectionEnd ?? start
-      const snippet = urls.map((url) => `![图片](${url})`).join('\n')
-      const base = el.value
-      commitValue(base.slice(0, start) + snippet + base.slice(end), start + snippet.length)
-    },
-    [commitValue],
-  )
-
-  /**
-   * Take whatever an image paste carries and turn it into attachments.
-   *
-   * A paste can arrive as files, as a `data:` URL inside copied HTML, or as a
-   * remote URL. Files upload directly; the URL shapes are fetched and uploaded
-   * too, so the note keeps working when the source page goes away. Only a remote
-   * image that refuses to be fetched degrades to a plain markdown link.
-   * @param event - the paste event.
-   */
-  const onPaste = useCallback(
-    (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-      const pasted = readClipboardImages(event.clipboardData)
-      if (pasted.length === 0) return
-      // The paste must not also drop the image's filename into the text.
-      event.preventDefault()
-      void (async () => {
-        const files: File[] = []
-        const links: string[] = []
-        for (const image of pasted) {
-          if (image.kind === 'file') {
-            files.push(image.file)
-            continue
-          }
-          const file = await fileFromImageUrl(image.url)
-          if (file !== null) files.push(file)
-          else if (image.kind === 'remote-url') links.push(image.url)
-        }
-        if (files.length > 0) await attachFiles(files)
-        if (links.length > 0) {
-          insertLinks(links)
-          // The picture could not be fetched, so it went in as a link. Say so:
-          // otherwise a site that blocks hotlinking looks like a broken paste.
-          setImageError(
-            '这张图来自别的网站，浏览器不允许直接抓取（CORS），已按远程链接插入；' +
-              '如果显示不出来，请截图或先「图片另存为」再上传。',
-          )
-        }
-      })()
-    },
-    [attachFiles, insertLinks],
-  )
-
-  const onPickFiles = useCallback(
-    (event: ChangeEvent<HTMLInputElement>): void => {
-      void attachFiles(event.target.files ?? [])
-      // Cleared so picking the same file twice still fires a change event.
-      event.target.value = ''
-    },
-    [attachFiles],
-  )
+  }, [value, disabled, busyImage, onSubmit, resize, keepValueOnSubmit, sent, suggestions.close])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing(event) || suggestions.handleKey(event)) return
@@ -333,7 +219,7 @@ export function Composer({
     }
     handleEditorKey(event, setValue, tools)
   }
-  const canSend = value.trim().length > 0 && !disabled
+  const canSend = value.trim().length > 0 && !disabled && !busyImage
 
   return (
     <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'} data-writing={writing}
@@ -351,7 +237,7 @@ export function Composer({
         toggleWriting={() => setWriting(!writing)}
         diary={tall ? { drafts, slot: draftSlot, value, setValue: (next) => applyDiaryEdit(next, true) } : undefined} />
       {outline ? <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
-        insertion={diaryInsertion}
+        insertion={diaryInsertion} images={images} readImage={readImage}
         navigation={navigation} onOpen={onOpen} onLinkClick={onLinkClick} writing={writing}
         tags={knownTags} memos={recentMemos} submit={() => void submit()}
         beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} /> : <textarea
@@ -375,7 +261,7 @@ export function Composer({
             caret, scroll: field.scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
           })
         }}
-        onPaste={onPaste}
+        onPaste={(e) => images.paste(e)}
         placeholder={placeholder}
         aria-label="记录一条 MEMO"
         spellCheck={false}
@@ -394,14 +280,7 @@ export function Composer({
           <button className="fl-button" type="button" onClick={draft.reset}>恢复已保存内容</button>
         </div>
       )}
-      <input
-        ref={fileInput}
-        type="file"
-        accept="image/*"
-        multiple
-        className="fl-visually-hidden"
-        onChange={onPickFiles}
-      />
+      {images.input}
 
       <div className="fl-composer-bar">
         {!outline && <FormatToolsBar
@@ -414,7 +293,7 @@ export function Composer({
               title="添加图片"
               aria-label="添加图片"
               disabled={busyImage}
-              onClick={() => fileInput.current?.click()}
+              onClick={() => images.pick()}
             >
               {busyImage ? (
                 <span className="fl-spinner" />
@@ -432,7 +311,7 @@ export function Composer({
           {(draft.status || saveStatus) && (
             <span className="fl-draft-status" role="status">{draft.status || saveStatus}</span>
           )}
-          {imageError !== null ? (
+          {imageError ? (
             <span className="fl-attach-error" role="alert">
               {imageError}
             </span>

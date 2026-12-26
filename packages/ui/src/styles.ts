@@ -1249,6 +1249,14 @@ del { color: var(--flomo-text-faint); }
 .fl-root .fl-composer[data-writing=true] .fl-outline-body { height: 70vh; max-height: 70vh; }
 .fl-composer[data-writing=true] .fl-outline-toc { display: none; }
 .fl-outline-content { flex: 1; min-width: 0; }
+.fl-outline-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 4px 8px; }
+.fl-outline-image {
+  max-width: min(100%, 270px); min-width: 0; padding: 4px; border: 1px solid var(--flomo-border);
+  background: var(--flomo-bg); border-radius: 8px; overflow-wrap: anywhere;
+}
+.fl-outline-image .fl-md-img { max-width: 100%; max-height: 165px; margin: 0; border-radius: 5px; }
+.fl-outline-image button { color: var(--flomo-green); font-size: 12px; margin-top: 3px; }
+.fl-outline-image [role=status] { display: inline-block; font-size: 12px; padding: 0 6px; }
 .fl-outline-row[data-lineage=true][data-root=false] { border-left-color: var(--flomo-green); }
 .fl-outline-row[data-lineage=true] > .fl-outline-dot { color: var(--flomo-green); }
 .fl-outline-row[data-picked=true] { background: var(--flomo-green-soft); }

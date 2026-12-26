@@ -16,8 +16,15 @@ import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { createFormatTools } from './format-tools.ts'
 import { diaryTagOf } from './views.ts'
+import { ImageLightbox, ImageZoomContext } from './ImageLightbox.tsx'
+import { OutlineImages } from './OutlineImages.tsx'
+import { insertImageAt } from './image-attach.ts'
+import type { EditorImages } from './useEditorImages.tsx'
+import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 
 interface Props {
+  images: EditorImages
+  readImage?: MarkdownBodyProps['readImage']
   insertion?: { current: { before: string; after: string } | null }
   writing?: boolean
   navigation?: DiaryNavigation
@@ -38,8 +45,9 @@ type Action = 'left' | 'right' | 'up' | 'down'
 const label = (row: OutlineRow) => row.text.trim().split('\n')[0]?.slice(0, 60) || '空白项'
 
 /** Each item keeps browser text selection, IME and completion in its own field. */
-function ItemField({ row, props, edit, select, keyDown, split, paste, hits, active }: {
+function ItemField({ row, props, edit, select, keyDown, split, paste, hits, active, imageTarget }: {
   row: OutlineRow
+  imageTarget: (el: HTMLTextAreaElement) => (snippet: string) => boolean
   hits?: OutlineMatch[]
   active?: OutlineMatch
   props: Props
@@ -99,6 +107,10 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
         onFocus={select} onBlur={suggestions.close}
         onSelect={raw ? undefined : suggestions.sync}
         onPaste={(e) => {
+          if (!raw && props.images.paste(e, imageTarget(e.currentTarget))) {
+            suggestions.close()
+            return
+          }
           const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
           if (raw || !text.includes('\n')) return
           e.preventDefault()
@@ -145,6 +157,7 @@ export function OutlineEditor(props: Props) {
   const redo = useRef<Snapshot[]>([])
   const lastEdit = useRef({ id: -1, time: 0 })
   const [zoom, setZoom] = useState<number | null>(null)
+  const [preview, setPreview] = useState<{ src: string; alt: string }>()
   const [hide, setHide] = useState(false)
   const [notice, setNotice] = useState('')
   const [menu, setMenu] = useState<number | null>(null)
@@ -430,6 +443,34 @@ export function OutlineEditor(props: Props) {
     next[i] = row
     commit(next, row.id, typing)
   }
+  // Uploads can finish after typing, reordering or deleting a branch. Resolve
+  // the original row by id against the latest committed frame, never by index.
+  const insertImage = useRef<(id: number, before: string, from: number, to: number, snippet: string) => boolean>()
+  useLayoutEffect(() => {
+    insertImage.current = (id, before, from, to, snippet) => {
+      const at = rows.findIndex((row) => row.id === id)
+      const row = rows[at]
+      if (!row || row.kind === 'block' || frame.value !== value) return false
+      const markdown = row.kind === 'list' ? snippet : snippet.replaceAll('\n', ' ')
+      const edit = insertImageAt(row.text, before, from, to, markdown)
+      if (!edit) return false
+      const next = rows.slice()
+      next[at] = { ...row, text: edit.text }
+      const field = container.current?.querySelector<HTMLTextAreaElement>(`textarea[data-node="${id}"]`)
+      const keepFocus = field && (field === document.activeElement || selected === id && row.text === before)
+      const caret = field && row.text !== before && field.selectionStart >= from
+        ? field.selectionStart + edit.text.length - row.text.length : edit.caret
+      commit(next, keepFocus ? id : selected, false, caret)
+      if (!keepFocus) pendingFocus.current = null
+      return true
+    }
+    return () => { insertImage.current = undefined }
+  })
+  const imageTarget = (el: HTMLTextAreaElement) => {
+    const id = Number(el.dataset.node)
+    const { value: before, selectionStart: from, selectionEnd: to } = el
+    return (snippet: string) => insertImage.current?.(id, before, from, to, snippet) ?? false
+  }
   const expand = (id: number) => setFolds((prev) => {
     const next = new Set(prev)
     next.delete(id)
@@ -677,7 +718,7 @@ export function OutlineEditor(props: Props) {
     </button>
     {deleting && <button type="button" onClick={() => setDeleting(false)}>取消删除</button>}
   </>
-  return (
+  return <ImageZoomContext.Provider value={(src, alt) => setPreview({ src, alt })}>
     <section className="fl-outline" aria-label="大纲编辑器"
       onSelectCapture={(e) => {
         const el = e.target
@@ -841,13 +882,14 @@ export function OutlineEditor(props: Props) {
                 {row.task !== null && <input type="checkbox" checked={row.task} aria-label={title}
                   onChange={() => replace(i, toggleOutlineTask(row, true))} />}
                 <div className="fl-outline-content">
-                  <ItemField row={row} props={props} hits={highlights.get(i)} active={matched} select={() => {
+                  <ItemField row={row} props={props} hits={highlights.get(i)} active={matched} imageTarget={imageTarget} select={() => {
                     setFrame((f) => ({ ...f, selected: row.id }))
                     setMenu(null)
                     setDeleting(false)
                   }}
                     split={(from, to) => split(i, from, to)} paste={(text, from, to) => paste(i, text, from, to)}
                     edit={(text) => replace(i, { ...row, text }, true)} keyDown={(event) => keyDown(event, i)} />
+                  {row.kind !== 'block' && <OutlineImages text={row.text} readImage={props.readImage} />}
                   {origin && <div className="fl-outline-links fl-day-actions">
                     <button type="button" title="跳转到来源日记" onClick={() => props.onOpen?.(origin)}>↗ {readNodeRef(origin)?.day}</button>
                   </div>}
@@ -874,6 +916,11 @@ export function OutlineEditor(props: Props) {
       <div className="fl-outline-tools">
         {picking && <span>已选 {batch.all.length} 项{!batch.siblings && ' · 移动时请选择同级分支'}</span>}
         {menu === null && controls}
+        {!picking && props.images.available && <button type="button" title="添加图片，也可在大纲项中直接粘贴"
+          disabled={props.images.busy || !selection || selection.kind === 'block'} onClick={() => {
+            const field = container.current?.querySelector<HTMLTextAreaElement>(`textarea[data-node="${selected}"]`)
+            if (field) props.images.pick(imageTarget(field))
+          }}>{props.images.busy ? '图片上传中…' : '添加图片'}</button>}
         {picking && <>
           <button type="button" onClick={() => {
             setPicked(new Set(visible.map((i) => rows[i]!.id)))
@@ -898,5 +945,6 @@ export function OutlineEditor(props: Props) {
       </div>}
       {notice && !(replacing && searching && notice.startsWith('已替换')) && <span role="status">{notice}</span>}
     </section>
-  )
+    {preview && <ImageLightbox {...preview} onClose={() => setPreview(undefined)} />}
+  </ImageZoomContext.Provider>
 }

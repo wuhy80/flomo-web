@@ -35,7 +35,7 @@ export function EditorMode({ outline, change, busy, diary, writing, toggleWritin
   return (
     <div className="fl-editor-mode">
       <div className="fl-mode-switch" role="group" aria-label="编辑模式">
-        <button type="button" aria-pressed={!outline} onClick={() => change(false)}>Markdown</button>
+        <button type="button" disabled={busy} aria-pressed={!outline} onClick={() => change(false)}>Markdown</button>
         <button type="button" disabled={busy} aria-pressed={outline} onClick={() => change(true)}>
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <path d="M2 3h12M2 8h2m3 0h7M2 13h2m3 0h7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
