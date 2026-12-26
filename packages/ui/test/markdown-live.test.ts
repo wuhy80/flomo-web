@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { parseTags } from '@flomo/core'
-import { liveCaret, liveRange, liveRows } from '../src/markdown-live.ts'
+import { imageRowKeys, liveCaret, liveRange, liveRows } from '../src/markdown-live.ts'
 import { insertWiki, suggestWiki, wikiFragment } from '../src/wiki-suggestions.ts'
 
 describe('in-place Markdown', () => {
@@ -19,6 +19,14 @@ describe('in-place Markdown', () => {
     assert.equal(rows[4]?.number, 4)
     assert.deepEqual(liveRange(rows, 0, value.length), { first: 0, last: units.length - 1 })
     assert.deepEqual(liveRows('').map((r) => r.source), [''])
+  })
+  it('preserves distinct image rows through line shifts, resize and label changes', () => {
+    const original = '上文\n![甲](2026-12-25/a.jpg)\n- ![乙](2026-12-25/a.jpg)\n![丙](https://example.org/b.png)'
+    const keys = imageRowKeys(liveRows(original))
+    assert.equal(new Set(keys.values()).size, 3)
+    const changed = '```md\n![示例](2026-12-25/a.jpg)\n```\n\n' + original.replace('[甲]', '[新说明]').replace('.jpg)', '.jpg){width=180}')
+    assert.deepEqual([...imageRowKeys(liveRows(changed)).values()], [...keys.values()])
+    assert.notEqual(imageRowKeys(liveRows(original.replace('a.jpg', 'other.jpg'))).get(1), keys.get(1))
   })
   it('keeps an unfinished fence editable without rendering fake headings and tasks', () => {
     const text = '说明\n```md\n- [ ] 任务\n# 不是标题\n'

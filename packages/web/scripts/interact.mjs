@@ -625,6 +625,28 @@ try {
   await app.evaluate('document.querySelector(".fl-journal .fl-day-hit button").click()')
   await app.waitFor('document.activeElement?.value?.includes("整理资料")', 'outline search to reveal a nested node')
   check(true, 'cross-day search opens the matching outline node')
+
+  // Reuse the encrypted screenshot uploaded above. Even a short-lived switch to
+  // the image's source line discards this element and its decrypted object URL.
+  await app.clickLabel('后一天')
+  const ref = await app.evaluate('window.__flomoWrites.find(w => w.path.startsWith("media/")).path.slice(6)')
+  await app.replaceText('.fl-composer-tall .fl-md-source textarea', `上文\n说明\n![截图](${ref})\n尾行`)
+  await app.evaluate('document.activeElement.setSelectionRange(5, 5)')
+  await app.waitFor('document.querySelector(".fl-md-live img")?.naturalWidth === 64', 'the Markdown picture')
+  await app.evaluate('void (window.__picture = document.querySelector(".fl-md-live img"))')
+  const samePicture = 'window.__picture.isConnected && document.querySelector(".fl-md-live img") === window.__picture'
+  for (const text of ['a', 'b', '中文']) await app.cdp.send('Input.insertText', { text })
+  await expectEditor(`上文\n说明ab中文\n![截图](${ref})\n尾行`, 'typing stays on the line immediately above a picture')
+  check(await app.evaluate(samePicture), 'typing above an image keeps its decrypted preview mounted')
+  // rawKeyDown only tests handlers. A plain textarea also needs the text event.
+  await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' })
+  await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  await app.waitFor('document.activeElement.value.includes("中文\\n\\n![截图]")', 'a new line before the picture')
+  check(await app.evaluate(samePicture), 'a line break above an image preserves the same element')
+  await app.cdp.send('Input.insertText', { text: '- 任务' })
+  await press('Enter')
+  await app.waitFor('document.activeElement.value.includes("- 任务\\n- \\n![截图]")', 'list continuation before a picture')
+  check(await app.evaluate(samePicture), 'continuing a list above an image preserves the same element')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

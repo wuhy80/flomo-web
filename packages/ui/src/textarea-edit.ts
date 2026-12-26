@@ -17,6 +17,13 @@ export function applyTextareaEdit(
     // Only replace the changed range so native text insertion keeps browser undo.
     let start = 0
     while (start < value.length && value[start] === next[start]) start++
+    // When continuing a list before another line, the new and old text both
+    // start with a newline at the caret. Inserting after that shared newline
+    // would briefly put the native caret (and undo position) on the next row.
+    const from = field.selectionStart
+    if (start > from && caret >= from && next.slice(caret) === value.slice(field.selectionEnd)) {
+      start = from
+    }
     let end = value.length
     let nextEnd = next.length
     while (end > start && nextEnd > start && value[end - 1] === next[nextEnd - 1]) {

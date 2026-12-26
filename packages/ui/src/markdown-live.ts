@@ -1,4 +1,4 @@
-import { markupOf, readNodeRef, readOutline, tokenizeInline } from '@flomo/core'
+import { flattenTokens, markupOf, readNodeRef, readOutline, tokenizeInline } from '@flomo/core'
 import type { InlineToken } from '@flomo/core'
 
 export interface LiveRow {
@@ -38,6 +38,22 @@ export function liveRows(value: string): LiveRow[] {
   }
   if (!parts.length) push(1)
   return parts
+}
+
+/** Inserting a line above a picture changes its line number, not its identity.
+ * Count all occurrences, including hidden and currently edited rows. */
+export function imageRowKeys(rows: readonly LiveRow[]) {
+  const keys = new Map<number, string>()
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (!row.source.includes('![') || row.source.startsWith('```')) continue
+    const url = flattenTokens(tokenizeInline(row.source)).find(t => t.type === 'image')?.url
+    if (!url) continue
+    const n = counts.get(url) ?? 0
+    counts.set(url, n + 1)
+    keys.set(row.line, 'image:' + n + ':' + url)
+  }
+  return keys
 }
 
 /** Newlines belong to the preceding row. A multi-row selection reveals all the

@@ -2,7 +2,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'r
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { MarkdownBody } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
-import { liveCaret, liveRange } from './markdown-live.ts'
+import { imageRowKeys, liveCaret, liveRange } from './markdown-live.ts'
 import { changeBlock, sectionEnd, tableCell, shiftSection } from './markdown-document.ts'
 import type { LiveRow } from './markdown-live.ts'
 import { ImageSizeContext } from './ImageSize.tsx'
@@ -136,7 +136,10 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     const el = field.current
     if (!enabled || !el) return
     sync()
-    const events = ['input', 'select', 'focus', 'blur', 'click', 'keyup', 'selectionchange']
+    // Handle input through React below so the new caret and the parent's
+    // onChange text commit together. A native listener can run one render
+    // ahead and briefly turn the following image into the active source row.
+    const events = ['select', 'focus', 'blur', 'click', 'keyup', 'selectionchange']
     for (const name of events) el.addEventListener(name, sync)
     el.ownerDocument.addEventListener('selectionchange', sync)
     return () => {
@@ -286,15 +289,17 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   useLayoutEffect(() => {
     if (cache.current.size > rows.length + 50) cache.current.clear()
   }, [rows.length])
+  const imageKeys = useMemo(() => imageRowKeys(rows), [rows])
   const render = (r: LiveRow) => {
     if (folded.has(r.line)) return null
     const prior = cache.current.get(r.line)
     const collapsed = folds.has(r.line + r.source)
     const activeCell = cellInput(r)
     if (!activeCell && prior && prior.image === readImage && prior.row.source === r.source && prior.row.indent === r.indent && !r.source.trimStart().startsWith('#')) return prior.element
-    const row = <RenderedRow key={r.line} source={r.source} line={r.line}
+    const key = imageKeys.get(r.line) ?? r.line
+    const row = <RenderedRow key={key} source={r.source} line={r.line}
       activeCell={activeCell} indent={r.indent} number={r.number} readImage={readImage} check={checkLine} collapsed={collapsed} />
-    if (r.source.includes('![')) return <ImageSizeContext.Provider key={r.line}
+    if (r.source.includes('![')) return <ImageSizeContext.Provider key={key}
       value={(...args) => resize(r.source, r.start, ...args)}>{row}</ImageSizeContext.Provider>
     if (!activeCell) cache.current.set(r.line, { row: r, image: readImage, element: row })
     return row
@@ -336,6 +341,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   }
   return (
     <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-center={center}
+      onInput={enabled ? e => { if (e.target === field.current) sync() } : undefined}
       onClick={enabled ? e => {
         const target = e.target as HTMLElement
         const line = Number(target.closest<HTMLElement>('.fl-md-row')?.dataset.line)
