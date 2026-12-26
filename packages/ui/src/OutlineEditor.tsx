@@ -22,6 +22,7 @@ import { OutlineCaption, OutlineMarker, OutlineOrigin, rowLabel as label, rowSty
 import { outlineField, readFolds } from './outline-display.ts'
 import type { FoldState } from './outline-display.ts'
 import { insertImageAt } from './image-attach.ts'
+import { pasteLink } from './clipboard.ts'
 import type { EditorImages } from './useEditorImages.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 
@@ -150,6 +151,8 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
             return
           }
           const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
+          const link = !raw && pasteLink(e.currentTarget, text)
+          if (link) { e.preventDefault(); commit(link.value, link.caret); return }
           if (raw || !text.includes('\n')) return
           e.preventDefault()
           paste(text, display.toSource(e.currentTarget.selectionStart), display.toSource(e.currentTarget.selectionEnd))

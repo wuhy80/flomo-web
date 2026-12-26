@@ -79,6 +79,18 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
   const [head, setHead] = useState<string[]>(draft.head)
   const [rows, setRows] = useState<string[][]>(draft.rows)
   const [align, setAlign] = useState<TableAlign[]>(draft.align)
+  const [ordering, setOrdering] = useState({ column: -1, ascending: false })
+  const sort = (column: number) => {
+    const ascending = ordering.column !== column || !ordering.ascending
+    const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+    setRows(rows => rows.slice().sort((a, b) => {
+      const x = a[column]?.trim() ?? ''
+      const y = b[column]?.trim() ?? ''
+      if (!x || !y) return Number(!x) - Number(!y)
+      return collator.compare(x, y) * (ascending ? 1 : -1)
+    }))
+    setOrdering({ column, ascending })
+  }
 
   const apply = useCallback((): void => {
     onApply(stringifyTable(head, rows, align))
@@ -143,10 +155,16 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
         const below = event.currentTarget.querySelector<HTMLInputElement>(
           `[data-table-cell][data-r="${Number(cell.r) + 1}"][data-c="${cell.c}"]`,
         )
-        below?.focus()
+        if (below) below.focus()
+        else {
+          const dialog = event.currentTarget
+          const column = cell.c
+          addRow()
+          requestAnimationFrame(() => dialog.querySelector<HTMLInputElement>(`tbody tr:last-child input[data-c="${column}"]`)?.focus())
+        }
       }
     },
-    [apply, onClose],
+    [apply, onClose, addRow],
   )
 
   return (
@@ -181,6 +199,10 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
                     onChange={(event) => setHeadCell(column, event.target.value)}
                   />
                   <span className="fl-table-coltools">
+                    <button type="button" className="fl-table-x" onClick={() => sort(column)}
+                      title="按本列排序" aria-label={`按第 ${column + 1} 列排序`}>
+                      {ordering.column === column ? ordering.ascending ? '↑' : '↓' : '↕'}
+                    </button>
                     <select
                       value={align[column] ?? ''}
                       aria-label={`第 ${column + 1} 列对齐`}

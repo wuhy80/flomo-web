@@ -108,6 +108,11 @@ export function createFormatTools(
       const end = el.selectionEnd ?? 0
       const current = el.value
       const selected = current.slice(start, end)
+      if (selected.includes('\n')) {
+        const next = formatLines(current, start, end, before, after)
+        if (next !== selected) commit(current.slice(0, start) + next + current.slice(end), start, start + next.length)
+        return
+      }
       // A single star inside **bold** would strip half the bold pair.
       // Use the supported underscore spelling for nested italics.
       if (before === '*' && after === '*' && (
@@ -225,6 +230,38 @@ export function flipTaskLine(line: string): string | null {
 
 type ListLine = NonNullable<ReturnType<typeof parseListLine>>
 
+/** Keep structural prefixes, blank lines, hard breaks and fenced examples intact. */
+function formatLines(value: string, start: number, end: number, left: string, right: string) {
+  let fenced = isInsideFence(value, start)
+  let offset = start
+  const parts = value.slice(start, end).split('\n').map((line) => {
+    const full = value.slice(offset ? value.lastIndexOf('\n', offset - 1) + 1 : 0, offset + line.length)
+    offset += line.length + 1
+    if (full.startsWith('```')) { fenced = !fenced; return { lead: line } }
+    if (fenced || !line.trim() || /^\s*(?:\||---+\s*$)/.test(full)) return { lead: line }
+    const item = parseListLine(full)
+    const content = item?.text ?? full.replace(/^\s*(?:#{1,6}\s+|> ?)?/, '')
+    const lead = line.slice(0, Math.max(0, line.length - content.length))
+    const body = line.slice(lead.length).trimEnd()
+    const tail = line.slice(lead.length + body.length)
+    const bold = left === '*' && body.length >= 4 && body.startsWith('**') && body.endsWith('**')
+    const wrapped = bold ? body.length >= 6 && body.startsWith('**_') && body.endsWith('_**')
+      : body.length >= left.length + right.length && body.startsWith(left) && body.endsWith(right)
+    return { lead, body, tail, wrapped, bold }
+  })
+  const remove = parts.every(p => !p.body || p.wrapped)
+  return parts.map(({ lead, body, tail, wrapped, bold }) => {
+    if (!body) return lead + (tail ?? '')
+    if (bold) {
+      const next = remove ? '**' + body.slice(3, -3) + '**' : wrapped ? body : '**_' + body.slice(2, -2) + '_**'
+      return lead + next + tail
+    }
+    const next = remove ? body.slice(left.length, -right.length) : wrapped ? body
+      : left + body + right
+    return lead + next + tail
+  }).join('\n')
+}
+
 function nextMarker(item: ListLine, first = false): string {
   const marker = item.marker.replace(/^\d+/, (n) => first ? '1' : String(Number(n) + 1))
   return marker + (item.task === null ? ' ' : ' [ ] ')
@@ -270,18 +307,51 @@ function emptyMarkerAt(value: string, start: number, depth: number, item: ListLi
 export function indentLines(value: string, from: number, to: number, outdent: boolean): KeyEdit | null {
   const { start, end, lines } = selectedLines(value, from, to)
   const shift = (line: string) => outdent ? line.replace(/^(?: {1,2}|\t|　)/, '') : '  ' + line
-  if (from === to && to === end) {
-    const item = parseListLine(lines[0] ?? '')
-    if (item?.text === '' && !isInsideFence(value, from)) {
-      const indent = shift(item.indent)
-      if (indent === item.indent) return null
-      const line = indent + emptyMarkerAt(value, start, indent.length, item)
-      const tail = shiftSiblings(value.slice(end), lines[0] ?? '', -1)
-      return {
-        value: value.slice(0, start) + line + shiftSiblings(tail, line, 1),
-        caret: start + line.length,
-      }
+  const root = parseListLine(lines[0]!)
+  if (root && !isInsideFence(value, start) && lines.every((line) => {
+    const item = parseListLine(line)
+    return item && item.indent.length >= root.indent.length
+  })) {
+    const depth = root.indent.length
+    const indent = shift(root.indent)
+    if (indent === root.indent) return null
+    const rest = value.slice(end).split('\n')
+    let stop = 1
+    while (stop < rest.length && (parseListLine(rest[stop]!)?.indent.length ?? -1) > depth) stop++
+    const branch = lines.concat(rest.slice(1, stop))
+    const after = stop < rest.length ? '\n' + rest.slice(stop).join('\n') : ''
+    const prefix = value.slice(0, start)
+    let tail = after
+    // Remove old sibling numbers in reverse, then make space at the new level.
+    for (const line of branch.slice().reverse()) {
+      if (parseListLine(line)?.indent.length === depth) tail = shiftSiblings(tail, line, -1)
     }
+    let caret = from
+    let selectionEnd = to
+    let at = start
+    let moved = ''
+    for (const line of branch) {
+      const item = parseListLine(line)!
+      let next = indent + line.slice(depth)
+      if (item.indent.length === depth) {
+        const previous = prefix + moved
+        const marker = emptyMarkerAt(previous, previous.length, indent.length, item)
+        if (!item.text && from === to && to === end) next = indent + marker
+        else if (/^\d/.test(item.marker)) {
+          const number = /^\d+/.exec(marker)?.[0] ?? '1'
+          next = next.replace(/\d+/, number)
+        }
+        tail = shiftSiblings(tail, next, 1)
+      }
+      const map = (pos: number) => pos < at ? 0 : pos < at + item.indent.length + item.marker.length
+        ? Math.max(indent.length - depth, at - pos) : next.length - line.length
+      caret += map(from)
+      selectionEnd += map(to)
+      moved += next + '\n'
+      at += line.length + 1
+    }
+    const result = { value: prefix + moved.slice(0, -1) + tail, caret }
+    return !root.text && from === to && to === end ? result : { ...result, selectionEnd }
   }
 
   let caret = from
@@ -319,6 +389,10 @@ export function continueListOnEnter(value: string, caret: number): KeyEdit | nul
   if (isInsideFence(value, caret)) return null
   const { start, end, lines } = selectedLines(value, caret, caret)
   const item = parseListLine(lines[0] ?? '')
+  if (!item && lines[0]?.startsWith('> ') && caret >= start + 2) {
+    if (!lines[0].slice(2).trim()) return { value: value.slice(0, start) + value.slice(end), caret: start }
+    return { value: value.slice(0, caret) + '\n> ' + value.slice(caret), caret: caret + 3 }
+  }
   if (item === null || caret < end - item.text.length) return null
   if (item.text === '') {
     if (item.indent) return indentLines(value, caret, caret, true)

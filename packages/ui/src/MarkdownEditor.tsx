@@ -5,11 +5,16 @@ import { MarkdownBody } from './MarkdownBody.tsx'
 import { MarkdownLive, markdownScroller } from './MarkdownLive.tsx'
 import { ImageSizeContext } from './ImageSize.tsx'
 import { resizeImage } from './image-size.ts'
+import type { ImageChange } from './image-size.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import type { FormatTools } from './format-tools.ts'
+import { continueListOnEnter } from './format-tools.ts'
 import { markdownBlock, markdownIndex, markdownTask } from './markdown-edit.ts'
+import { MarkdownFind } from './MarkdownFind.tsx'
+import { updateRows } from './markdown-document.ts'
+import type { LiveRow } from './markdown-live.ts'
 
 interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'onLinkClick' | 'onMemoOpen'> {
   header: ComponentProps<typeof EditorMode>
@@ -59,14 +64,88 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   const [selection, setSelection] = useState<number>()
   const [notice, setNotice] = useState('')
   const rendered = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = field.current
+    if (!el) return
+    let soft = false
+    const key = (e: globalThis.KeyboardEvent) => { soft = e.key === 'Enter' && e.shiftKey }
+    const reset = () => { soft = false }
+    const input = (event: InputEvent) => {
+      if (event.isComposing || !event.cancelable || !['insertParagraph', 'insertLineBreak'].includes(event.inputType)) return
+      if (soft) { reset(); return }
+      if (el.selectionStart !== el.selectionEnd) return
+      const edit = continueListOnEnter(el.value, el.selectionStart)
+      if (!edit) return
+      event.preventDefault()
+      commit(edit.value, edit.caret)
+    }
+    el.addEventListener('keydown', key)
+    el.addEventListener('keyup', reset)
+    el.addEventListener('beforeinput', input)
+    return () => {
+      el.removeEventListener('keydown', key)
+      el.removeEventListener('keyup', reset)
+      el.removeEventListener('beforeinput', input)
+    }
+  }, [field, commit])
   const target = navigation?.target
-  const { headings, location } = useMemo(() => markdownIndex(value, target), [value, target])
+  const previous = useRef<{ value: string; rows: LiveRow[] }>()
+  const rows = useMemo(() => updateRows(value, previous.current, field.current?.selectionEnd), [value, field])
+  useLayoutEffect(() => { previous.current = { value, rows } }, [rows, value])
+  const location = useMemo(() => target ? markdownIndex(value, target).location : undefined, [value, target])
+  const headings = useMemo(() => rows.flatMap(r => {
+    const h = /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(r.source)
+    return h ? [{ title: h[2]!.replace(/[*~`]/g, '').slice(0, 80), level: h[1]!.length, start: r.start, line: r.line }] : []
+  }), [rows])
+  const [directory, setDirectory] = useState(() => drafts?.preference('md-directory', true) ?? true)
+  const [section, setSection] = useState(0)
+  const directoryPanel = useRef<HTMLElement>(null)
+  const [find, setFind] = useState<{ replace: boolean; initial: string }>()
+  const search = (replace: boolean) => {
+    const el = field.current
+    const initial = el?.value.slice(el.selectionStart, el.selectionEnd) ?? ''
+    setFind({ replace, initial: initial.includes('\n') ? '' : initial })
+    setSelection(undefined)
+  }
+  const showDirectory = live && directory && !header.writing && headings.length >= 2
+  const track = () => {
+    const el = field.current
+    if (!el || !showDirectory) return
+    const panel = markdownScroller(el)
+    const top = panel.getBoundingClientRect().top + 5
+    const nodes = panel.children
+    // Rows are laid out in document order. Skip the trailing hidden textarea
+    // and floating menu, which need not be below the last rendered row.
+    let high = nodes.length - 1
+    while (high >= 0 && nodes[high]!.matches('.fl-block-menu, .fl-md-clip[data-active=false]')) high--
+    let low = 0
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      if (nodes[mid]!.getBoundingClientRect().bottom <= top) low = mid + 1
+      else high = mid
+    }
+    const line = Number(nodes[low]?.getAttribute('data-line') ?? 0)
+    let sectionIndex = headings.length - 1
+    while (sectionIndex > 0 && headings[sectionIndex]!.line > line) sectionIndex--
+    setSection(headings[sectionIndex]!.line)
+  }
+  useLayoutEffect(() => { track() }, [showDirectory, headings.length])
+  useLayoutEffect(() => {
+    const nav = directoryPanel.current
+    const button = nav?.querySelector('[aria-current=true]')
+    if (!nav || !button || !nav.clientHeight) return
+    const { top, bottom } = button.getBoundingClientRect()
+    const box = nav.getBoundingClientRect()
+    if (top < box.top) nav.scrollTop += top - box.top
+    else if (bottom > box.bottom) nav.scrollTop += bottom - box.bottom
+  }, [showDirectory, section, headings.length])
 
-  const jump = (start: number) => {
+  const jump = (start: number, end = start) => {
     const el = field.current
     if (!el) return
     el.focus({ preventScroll: true })
-    el.setSelectionRange(start, start)
+    el.setSelectionRange(start, end)
+    setSection(headings.filter(h => h.start <= start).at(-1)?.line ?? 0)
     if (!live) el.scrollTop = Math.max(0, linePosition(el, start) - 36)
     markdownScroller(el).scrollIntoView({ block: 'nearest' })
     setNotice('')
@@ -99,6 +178,12 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     }
     if (!event.ctrlKey && !event.metaKey) return
     const key = event.key.toLowerCase()
+    if (!event.altKey && !event.shiftKey && (key === 'f' || key === 'h')) {
+      event.preventDefault()
+      event.stopPropagation()
+      search(key === 'h')
+      return
+    }
     if (event.altKey && /^[1-6]$/.test(key)) {
       event.preventDefault()
       if (!event.repeat) block(Number(key))
@@ -174,7 +259,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     const el = field.current
     if (!el || el.selectionStart === el.selectionEnd || document.activeElement !== el) return setSelection(undefined)
     const text = el.value.slice(el.selectionStart, el.selectionEnd)
-    if (!text.trim() || text.includes('\n')) return setSelection(undefined)
+    if (!text.trim()) return setSelection(undefined)
     const scroller = markdownScroller(el)
     const y = linePosition(el, el.selectionStart) - el.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
     setSelection(y < -22 || y > scroller.clientHeight ? undefined : y > 42 ? y - 42 : y + 27)
@@ -192,17 +277,28 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     const next = markdownTask(value, line)
     if (el && next) commit(next, el.selectionStart, el.selectionEnd)
   }
-  const resize = (source: string, start: number, index: number, url: string, alt: string, width?: number) => {
+  const resize = (source: string, start: number, index: number, url: string, alt: string, width?: ImageChange) => {
     const el = field.current
-    if (!el || el.value.slice(start, start + source.length) !== source) return
+    if (!el || el.value.slice(start, start + source.length) !== source) return false
     const edit = resizeImage(source, index, url, alt, width)
-    if (!edit) return
+    if (!edit) return false
     const position = (at: number) => start + edit.position(at - start)
     commit(el.value.slice(0, start) + edit.value + el.value.slice(start + source.length),
       position(el.selectionStart), position(el.selectionEnd))
+    return true
   }
   return <>
     <EditorMode {...header}>
+      {value && <button type="button" title="查找与替换 (Ctrl+F)" aria-label="查找本篇" onClick={() => search(false)}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 4.5 4.5"/>
+        </svg>
+      </button>}
+      {live && headings.length >= 2 && !header.writing && <button type="button" className="fl-directory-toggle"
+        aria-pressed={directory} title="固定或收起侧边目录" onClick={() => {
+          setDirectory(!directory)
+          void drafts?.savePreference('md-directory', !directory)
+        }}>侧栏</button>}
       {headings.length > 0 && <label className="fl-md-choice">
         <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <path d="M2 4h2m2 0h10M2 9h2m2 0h10M2 14h2m2 0h10" />
@@ -241,14 +337,20 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         </svg>
       </button>
     </EditorMode>
+    {find && <MarkdownFind value={value} {...find} jump={jump} commit={commit}
+      close={() => { setFind(undefined); field.current?.focus({ preventScroll: true }) }} />}
     {notice && <span className="fl-draft-status" role="status">{notice}</span>}
-    <div className="fl-md-workspace" data-preview={preview}>
+    <div className="fl-md-workspace" data-preview={preview} data-directory={showDirectory}>
+      {showDirectory && <nav ref={directoryPanel} className="fl-directory" aria-label="章节目录">
+        {headings.map(h => <button type="button" key={h.line} title={h.title} aria-current={section === h.line}
+          style={{ paddingLeft: 8 + (h.level - 1) * 10 }} onClick={() => jump(h.start)}>{h.title}</button>)}
+      </nav>}
       <div className="fl-md-source" onKeyDownCapture={shortcut} onSelectCapture={select}
         onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(undefined) }}
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
-        onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll() } }}>
+        onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll(); track() } }}>
         <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable}
-          resize={resize}>
+          resize={resize} rows={rows} commit={commit}>
           {children}
         </MarkdownLive>
         {suggestions}

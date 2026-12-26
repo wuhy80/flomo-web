@@ -2,12 +2,15 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'r
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { MarkdownBody } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
-import { liveCaret, liveRange, liveRows } from './markdown-live.ts'
+import { liveCaret, liveRange } from './markdown-live.ts'
+import { changeBlock, sectionEnd, tableCell } from './markdown-document.ts'
 import type { LiveRow } from './markdown-live.ts'
 import { ImageSizeContext } from './ImageSize.tsx'
 import type { Resize } from './ImageSize.tsx'
 
 interface Props {
+  rows: LiveRow[]
+  commit: (value: string, caret: number) => void
   enabled: boolean
   field: RefObject<HTMLTextAreaElement>
   value: string
@@ -15,20 +18,25 @@ interface Props {
   readImage: MarkdownBodyProps['readImage']
   check: (line: number) => void
   editTable: (offset: number, row: number, column: number) => void
-  resize: (source: string, start: number, ...args: Parameters<Resize>) => void
+  resize: (source: string, start: number, ...args: Parameters<Resize>) => boolean
 }
 
 // Rerender only changed lines. Long diaries can contain hundreds of rows,
 // some of which hold images whose decrypted object URLs should stay alive.
-const RenderedRow = memo(function RenderedRow({ source, line, indent, number, readImage, check }: {
-  source: string; line: number; indent: number; number?: number
+const RenderedRow = memo(function RenderedRow({ source, line, indent, number, readImage, check, collapsed, activeCell }: {
+  activeCell?: MarkdownBodyProps['activeCell']
+  source: string; line: number; indent: number; number?: number; collapsed: boolean
 } & Pick<Props, 'readImage' | 'check'>) {
   return <div className="fl-md-row fl-memo-body" data-line={line} style={{ paddingLeft: indent + 'ch' }}
     ref={(node) => {
       const ordered = number === undefined ? null : node?.querySelector('ol')
       if (ordered) ordered.start = number!
     }}>
-    <MarkdownBody editing content={source} readImage={readImage} onTaskToggle={() => check(line)} />
+    {source.trim() && <button type="button" className="fl-grip" draggable title="拖动排序，点击操作段落"
+      aria-label={'段落操作 ' + (line + 1)} />}
+    {/^ {0,3}#{1,6}\s/.test(source) && <button type="button" className="fl-fold" aria-expanded={!collapsed}
+      aria-label={(collapsed ? '展开章节 ' : '折叠章节 ') + source.replace(/^\s*#+\s*/, '')} />}
+    <MarkdownBody editing activeCell={activeCell} content={source} readImage={readImage} onTaskToggle={() => check(line)} />
   </div>
 })
 
@@ -52,7 +60,9 @@ function hit(element: HTMLElement, row: LiveRow, x: number, y: number) {
   const before = element.ownerDocument.createRange()
   before.selectNodeContents(label)
   before.setEnd(range.startContainer, range.startOffset)
-  return liveCaret(row, before.toString().length)
+  const visible = before.cloneContents()
+  visible.querySelectorAll('.fl-size-badge, .fl-size-reset, .fl-image-options').forEach(node => node.remove())
+  return liveCaret(row, visible.textContent?.length ?? 0)
 }
 
 export function markdownScroller(field: HTMLTextAreaElement) {
@@ -62,13 +72,21 @@ export function markdownScroller(field: HTMLTextAreaElement) {
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize }: Props) {
+export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const prefix = useRef<HTMLDivElement>(null)
   const clip = useRef<HTMLDivElement>(null)
   const measure = useRef<HTMLDivElement>(null)
   const [cursor, setCursor] = useState({ from: 0, to: 0, focused: false })
-  const rows = useMemo(() => enabled ? liveRows(value) : [], [enabled, value])
+  const [folds, setFolds] = useState(new Set<string>())
+  const [menu, setMenu] = useState<number>()
+  const [cell, setCell] = useState<{ block: LiveRow; row: number; column: number }>()
+  const moving = useRef<number>()
+  const drop = useRef<HTMLElement>()
+  const clearDrop = () => {
+    if (drop.current) delete drop.current.dataset.drop
+    drop.current = undefined
+  }
   const sync = useCallback(() => {
     const el = field.current
     if (!el) return
@@ -90,6 +108,18 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   }, [enabled, field, sync])
   const { first, last } = liveRange(rows, cursor.from, cursor.to)
   const active = enabled && (cursor.focused || !value)
+  const folded = useMemo(() => {
+    const hidden = new Set<number>()
+    if (folds.size) rows.forEach((row, i) => {
+      if (!folds.has(row.line + row.source)) return
+      const until = sectionEnd(rows, i)
+      for (let j = i + 1; j < until; j++) hidden.add(rows[j]!.line)
+    })
+    return hidden
+  }, [rows, folds])
+  useLayoutEffect(() => {
+    if (active && folded.size && rows.slice(first, last + 1).some(r => folded.has(r.line))) setFolds(new Set())
+  }, [active, first, last, rows, folded])
   const start = rows[first]?.start ?? 0
   const end = rows[last]?.end ?? 0
   const current = value.slice(start, end)
@@ -103,20 +133,23 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     if (!enabled || !el || !frame || !viewport) return
     sync()
     const fit = () => {
-      el.style.top = -(prefix.current?.offsetHeight ?? 0) + 'px'
-      el.style.height = 'auto'
-      el.style.height = el.scrollHeight + 'px'
+      const height = prefix.current?.offsetHeight ?? 0
+      el.style.top = -height + 'px'
+      el.style.height = height + frame.offsetHeight + 40 + 'px'
       el.scrollTop = 0
     }
     fit()
     const observer = new ResizeObserver(fit)
-    observer.observe(viewport)
+    observer.observe(frame)
+    if (prefix.current) observer.observe(prefix.current)
     return () => {
       observer.disconnect()
       el.style.removeProperty('top')
       el.style.removeProperty('height')
     }
-  }, [enabled, field, start, end, value, active, sync])
+  // A selection can extend to another row without changing its start. Fit
+  // before revealing the moving end, while the browser still scrolls the field.
+  }, [enabled, field, start, last, active, sync])
 
   useLayoutEffect(() => {
     const viewport = panel.current
@@ -181,28 +214,56 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     doc.addEventListener('mouseup', () => doc.removeEventListener('mousemove', move), { once: true })
     place(anchor, offset)
   }
-  const render = (r: LiveRow) => {
-    const row = <RenderedRow key={r.line} source={r.source} line={r.line}
-      indent={r.indent} number={r.number} readImage={readImage} check={checkLine} />
-    return r.source.includes('![') ? <ImageSizeContext.Provider key={r.line}
-      value={(...args) => resize(r.source, r.start, ...args)}>{row}</ImageSizeContext.Provider> : row
+  const perform = (from: number, at: number, action: 'copy' | 'move' | 'delete') => {
+    setMenu(undefined)
+    const edit = changeBlock(rows, from, at, action)
+    if (edit) { setFolds(new Set()); commit(edit.value, edit.caret) }
   }
-  return (
-    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'}
-      onMouseDown={enabled ? (e) => {
-        if ((e.target as Element).closest('button, th, td, .fl-code-head')) e.preventDefault()
-        else press(e)
-      } : undefined}
-      onClickCapture={enabled ? (e) => {
-        if ((e.target as Element).closest('button')) return
-        const cell = (e.target as Element).closest<HTMLTableCellElement>('td, th')
-        if (!cell) return
-        const line = Number(cell.closest<HTMLElement>('.fl-md-row')?.dataset.line)
-        const row = rows.find((r) => r.line === line)
-        if (row) editTable(row.start, (cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex)
-      } : undefined}>
-      {enabled && rows.slice(0, active ? first : rows.length).map(render)}
-      <div ref={clip} className="fl-md-clip" data-active={active}>
+  const cache = useRef(new Map<number, { row: LiveRow; image: Props['readImage']; element: ReactNode }>())
+  const cellInput = (block: LiveRow): MarkdownBodyProps['activeCell'] => {
+    if (!cell || cell.block !== block) return
+    const { row, column } = cell
+    const edit = tableCell(block.source, row, column)
+    if (!edit) return
+    const input = <input className="fl-inline-cell" aria-label="快速编辑单元格" autoFocus defaultValue={edit.text}
+      onFocus={e => e.currentTarget.select()} onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229 || !['Enter', 'Escape'].includes(e.key)) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === 'Escape') e.currentTarget.value = edit.text
+        e.currentTarget.blur()
+      }} onBlur={e => {
+        setCell(undefined)
+        const el = field.current
+        if (!el || el.value.slice(block.start, block.end) !== block.source) return
+        const next = edit.replace(e.currentTarget.value)
+        if (next === block.source) return
+        const caret = el.selectionStart
+        commit(el.value.slice(0, block.start) + next + el.value.slice(block.end),
+          caret < block.start ? caret : Math.max(block.end, caret) + next.length - block.source.length)
+      }} />
+    return { row, column, input }
+  }
+  useLayoutEffect(() => {
+    if (cache.current.size > rows.length + 50) cache.current.clear()
+  }, [rows.length])
+  const render = (r: LiveRow) => {
+    if (folded.has(r.line)) return null
+    const prior = cache.current.get(r.line)
+    const collapsed = folds.has(r.line + r.source)
+    const activeCell = cellInput(r)
+    if (!activeCell && prior && prior.image === readImage && prior.row.source === r.source && prior.row.indent === r.indent && !r.source.trimStart().startsWith('#')) return prior.element
+    const row = <RenderedRow key={r.line} source={r.source} line={r.line}
+      activeCell={activeCell} indent={r.indent} number={r.number} readImage={readImage} check={checkLine} collapsed={collapsed} />
+    if (r.source.includes('![')) return <ImageSizeContext.Provider key={r.line}
+      value={(...args) => resize(r.source, r.start, ...args)}>{row}</ImageSizeContext.Provider>
+    if (!activeCell) cache.current.set(r.line, { row: r, image: readImage, element: row })
+    return row
+  }
+  // Keep stable sibling keys when a dialog temporarily takes focus. Image
+  // elements and their decrypted object URLs must survive the active row moving.
+  const content = enabled ? rows.slice(0, active ? first : rows.length).map(render) : []
+  content.push(<div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active}>
         {active && <>
           <div ref={prefix} aria-hidden="true" className="fl-md-measure fl-md-prefix">{value.slice(0, start)}</div>
           <div ref={measure} aria-hidden="true" data-start={start} className="fl-md-measure">
@@ -210,8 +271,82 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
           </div>
         </>}
         {children}
-      </div>
-      {active && rows.slice(last + 1).map(render)}
+      </div>)
+  if (active) for (let i = last + 1; i < rows.length; i++) content.push(render(rows[i]!))
+  return (
+    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'}
+      onClick={enabled ? e => {
+        const target = e.target as HTMLElement
+        const line = Number(target.closest<HTMLElement>('.fl-md-row')?.dataset.line)
+        const index = rows.findIndex(r => r.line === line)
+        if (target.closest('.fl-grip')) setMenu(menu === index ? undefined : index)
+        else setMenu(undefined)
+        if (index < 0 || !target.closest('.fl-fold')) return
+        const r = rows[index]!
+        const key = r.line + r.source
+        const next = new Set(folds)
+        if (next.has(key)) next.delete(key)
+        else {
+          if (first > index && first < sectionEnd(rows, index)) field.current?.blur()
+          next.add(key)
+        }
+        setFolds(next)
+      } : undefined}
+      onDragStart={e => {
+        const grip = (e.target as Element).closest('.fl-grip')
+        if (!grip) return
+        const line = Number(grip.closest<HTMLElement>('.fl-md-row')?.dataset.line)
+        moving.current = rows.findIndex(r => r.line === line)
+        e.dataTransfer.setData('text/plain', rows[moving.current]!.source)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragOver={e => {
+        if (moving.current === undefined) return
+        e.preventDefault()
+        const node = (e.target as Element).closest<HTMLElement>('.fl-md-row, .fl-md-clip')
+        clearDrop()
+        if (!node) return
+        drop.current = node
+        const rect = node.getBoundingClientRect()
+        node.dataset.drop = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+      }}
+      onDrop={e => {
+        if (moving.current === undefined) return
+        e.preventDefault()
+        const node = drop.current
+        const at = rows.findIndex(r => r.line === Number(node?.dataset.line))
+        if (node && at >= 0) perform(moving.current, at + Number(node.dataset.drop === 'after'), 'move')
+        moving.current = undefined
+        clearDrop()
+      }}
+      onDragEnd={() => { moving.current = undefined; clearDrop() }}
+      onMouseDown={enabled ? (e) => {
+        if ((e.target as Element).closest('.fl-grip, .fl-inline-cell')) return
+        if (cell) panel.current?.querySelector<HTMLInputElement>('.fl-inline-cell')?.blur()
+        if (!(e.target as Element).closest('.fl-block-menu')) setMenu(undefined)
+        if ((e.target as Element).closest('button, th, td, .fl-code-head')) e.preventDefault()
+        else press(e)
+      } : undefined}
+      onClickCapture={enabled ? (e) => {
+        if ((e.target as Element).closest('button, input')) return
+        const cell = (e.target as Element).closest<HTMLTableCellElement>('td, th')
+        if (!cell) return
+        const line = Number(cell.closest<HTMLElement>('.fl-md-row')?.dataset.line)
+        const row = rows.find((r) => r.line === line)
+        if (!row) return
+        const index = (cell.parentElement as HTMLTableRowElement).rowIndex
+        if (e.shiftKey) setCell({ block: row, row: index, column: cell.cellIndex })
+        else editTable(row.start, index, cell.cellIndex)
+      } : undefined}>
+      {content}
+      {enabled && menu !== undefined && rows[menu] && <div className="fl-block-menu"
+        style={{ top: panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`)?.offsetTop ?? 0 }}>
+        <button type="button" onClick={() => perform(menu, menu, 'copy')}>创建副本</button>
+        <button type="button" onClick={() => {
+          if (window.confirm('删除选中段落及其下级内容？可撤销。')) perform(menu, menu, 'delete')
+        }}>删除段落</button>
+        <button type="button" onClick={() => setMenu(undefined)}>×</button>
+      </div>}
     </div>
   )
 }

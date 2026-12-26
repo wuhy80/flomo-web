@@ -1,4 +1,5 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useState } from 'react'
+import { BlockPreview } from './BlockPreview.tsx'
 import type { ReactNode } from 'react'
 import type { highlight } from './highlight.ts'
 
@@ -19,9 +20,15 @@ function colored(nodes: Tree['children']): ReactNode {
 export const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language: string }) {
   const [result, setResult] = useState<{ code: string; language: string; tree: Tree }>()
   const [notice, setNotice] = useState('')
+  const [source, setSource] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const fallback = useCallback(() => setFailed(true), [])
+  const kind = language.trim().split(/\s+/)[0]!.toLowerCase()
+  const visual = ['mermaid', 'math', 'tex', 'latex'].includes(kind)
+  useEffect(() => { setFailed(false); setSource(false) }, [language, code])
   const tree = result?.code === code && result.language === language ? result.tree : undefined
   useEffect(() => {
-    if (!code || code.length > 50000) return
+    if (visual || !code || code.length > 50000) return
     let obsolete = false
     void import('./highlight.ts').then(({ highlight }) => {
       if (obsolete) return
@@ -29,7 +36,7 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
       if (next) setResult({ code, language, tree: next })
     }).catch(() => { /* Keep the raw code for unavailable or invalid grammars. */ })
     return () => { obsolete = true }
-  }, [code, language])
+  }, [code, language, visual])
   useEffect(() => {
     if (!notice) return
     const id = setTimeout(() => setNotice(''), 2300)
@@ -39,6 +46,8 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
   return <div className="fl-code-wrap">
     <div className="fl-code-head" onMouseDown={(e) => e.preventDefault()}>
       <span>{label}</span>
+      {visual && (failed ? <small>无法预览，已保留源码</small> :
+        <button type="button" onClick={() => setSource(!source)}>{source ? '预览' : '源码'}</button>)}
       <button type="button" aria-label="复制代码" onClick={async (e) => {
         e.stopPropagation()
         try {
@@ -52,8 +61,9 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
         <span aria-live="polite">{notice || '复制'}</span>
       </button>
     </div>
+    {visual && !source && !failed ? <BlockPreview code={code} language={kind} onError={fallback} /> :
     <pre className="fl-code" data-language={language || undefined}>
       <code>{tree ? colored(tree.children) : code}</code>
-    </pre>
+    </pre>}
   </div>
 })

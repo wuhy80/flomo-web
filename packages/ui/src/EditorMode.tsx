@@ -2,9 +2,12 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { emptyDiary } from './editor-drafts.ts'
+import { History } from './History.tsx'
+import type { HistoryProps } from './History.tsx'
 import { presets, templateBook, templateIndex, withTemplate } from './outline-settings.ts'
 
 interface Props {
+  history?: HistoryProps
   outline: boolean
   choose?: (mode: EditorModeName) => void
   children?: ReactNode
@@ -38,7 +41,7 @@ export function ModeChoices({ choose, outline, busy }: Pick<Props, 'choose' | 'o
   </div>
 }
 
-export function EditorMode({ outline, choose, busy, diary, writing, toggleWriting, children }: Props) {
+export function EditorMode({ outline, choose, busy, diary, writing, toggleWriting, children, history }: Props) {
   const [book, setBook] = useState(() => templateBook(diary?.drafts))
   const [active, setActive] = useState(0)
   const text = book.bodies[active]!
@@ -62,6 +65,7 @@ export function EditorMode({ outline, choose, busy, diary, writing, toggleWritin
       {choose ? <ModeChoices choose={choose} outline={outline} busy={busy} /> : <ModeIcon outline={outline} />}
       <div className="fl-editor-actions">
         {children}
+        {history && !writing && <History {...history} busy={busy} />}
         {diary && !writing && <button type="button" className="fl-template-toggle" aria-expanded={open}
           onClick={() => {
             if (!open) setActive(templateIndex(book, diary.slot.slice(6)))

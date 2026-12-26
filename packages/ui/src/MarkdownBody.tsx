@@ -23,6 +23,7 @@ import { CodeBlock } from './CodeBlock.tsx'
 export interface MarkdownBodyProps {
   /** In-place editing uses the field for navigation and the row for hit testing. */
   editing?: boolean
+  activeCell?: { row: number; column: number; input: React.ReactNode }
   /** The raw markdown-ish body. */
   content: string
   /** Navigate to a tag; omitted renders tags as inert pills. */
@@ -51,6 +52,7 @@ export interface MarkdownBodyProps {
 export function MarkdownBody({
   content,
   editing = false,
+  activeCell,
   onTagClick = editing ? undefined : () => {},
   onLinkClick = editing ? undefined : () => {},
   onMemoOpen = editing ? undefined : () => {},
@@ -67,12 +69,16 @@ export function MarkdownBody({
     switch (block.type) {
       case 'code':
         return <CodeBlock key={key} language={block.language} code={block.code} />
-      case 'quote':
+      case 'quote': {
+        const kind = /^\[!(NOTE|TIP|CAUTION|IMPORTANT|WARNING)\](?:\n|$)/i.exec(block.text)?.[1]?.toUpperCase()
+        const names: Record<string, string> = { NOTE: '备注', TIP: '提示', IMPORTANT: '重要', WARNING: '注意', CAUTION: '警告' }
         return (
-          <blockquote key={key} className="fl-quote">
-            {inline(block.text)}
+          <blockquote key={key} className="fl-quote" data-alert={kind}>
+            {kind ? <><span className="fl-alert-name" data-title={names[kind]}>{block.text.split('\n')[0]}</span>
+              {inline(block.text.slice(kind.length + 3))}</> : inline(block.text)}
           </blockquote>
         )
+      }
       case 'heading': {
         const Tag = `h${block.level}` as 'h1'
         return (
@@ -91,17 +97,19 @@ export function MarkdownBody({
           key,
         )
       case 'table': {
+        const renderCell = (row: number, column: number, text: string) =>
+          activeCell?.row === row && activeCell.column === column ? activeCell.input : inline(text)
         const align = (column: number): React.CSSProperties | undefined =>
           block.align[column]
             ? { textAlign: block.align[column] as React.CSSProperties['textAlign'] }
             : undefined
         return (
-          <table key={key} className="fl-md-table">
+          <table key={key} className="fl-md-table" title={editing ? '点击打开表格，Shift + 点击直接编辑单元格' : undefined}>
             <thead>
               <tr>
                 {block.head.map((cell, column) => (
                   <th key={column} style={align(column)}>
-                    {inline(cell)}
+                    {renderCell(0, column, cell)}
                   </th>
                 ))}
               </tr>
@@ -111,7 +119,7 @@ export function MarkdownBody({
                 <tr key={rowIndex}>
                   {block.head.map((_, column) => (
                     <td key={column} style={align(column)}>
-                      {inline(row[column] ?? '')}
+                      {renderCell(rowIndex + 1, column, row[column] ?? '')}
                     </td>
                   ))}
                 </tr>
@@ -172,6 +180,7 @@ function InlineMark({
   return (
     <span
       className={kind === 'tag' ? 'fl-memo-tag' : 'fl-memo-link'}
+      data-wiki={kind === 'link' ? value : undefined}
       role={onActivate ? 'button' : undefined}
       tabIndex={onActivate ? 0 : undefined}
       onClick={onActivate ? activate : undefined}

@@ -30,11 +30,13 @@ import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { useEditorDraft } from './useEditorDraft.ts'
 import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
+import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import type { Memo, TagStat } from '@flomo/core'
 
 export interface ComposerProps {
+  historyId?: string
   navigation?: DiaryNavigation
   onOpen?: (id: string) => void
   onLinkClick?: (name: string) => void
@@ -89,6 +91,7 @@ export interface ComposerProps {
  * @returns the composer element.
  */
 export function Composer({
+  historyId,
   navigation,
   onOpen,
   onLinkClick,
@@ -213,6 +216,7 @@ export function Composer({
   }
   const canSend = value.trim().length > 0 && !disabled && !busyImage
   const header = { outline, choose, busy: busyImage, writing, toggleWriting: () => setWriting(!writing),
+    history: historyId && drafts ? { id: historyId, drafts, value, day, restore: applyDiaryEdit } : undefined,
     diary: tall ? { drafts, slot: draftSlot, value, setValue: applyDiaryEdit } : undefined }
 
   return (
@@ -227,6 +231,7 @@ export function Composer({
           applyDiaryEdit(text)
           return true
         }} />}
+      <ImageOptions picker={images}>
       {outline ? <>
         <EditorMode {...header} />
         <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
@@ -265,6 +270,7 @@ export function Composer({
             spellCheck={false}
           />
         </MarkdownEditor>}
+      </ImageOptions>
       {draft.conflict && (
         <div className="fl-notice" role="alert">
           已保存的日记有更新，已暂停自动同步。手动保存将使用当前草稿。

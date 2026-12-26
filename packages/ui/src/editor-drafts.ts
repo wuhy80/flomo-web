@@ -1,3 +1,4 @@
+import { isInsideFence, parseTags, tagKey } from '@flomo/core'
 import type { CacheArea, FlomoVault, Memo } from '@flomo/core'
 import { diaryDayOf, diaryFor, diaryTagOf } from './views.ts'
 
@@ -12,6 +13,15 @@ export interface EditorDraft {
 }
 
 export const DIARY_SAVE_MS = 2000
+
+/** Save and history comparison must use the same day tag. In an unfinished
+ * code block a trailing tag would be code, so put it first in that case. */
+export function diaryContent(content: string, tag: string) {
+  if (parseTags(content).some(t => tagKey(t) === tagKey(tag))) return content
+  return isInsideFence(content, content.length) ? `#${tag}\n${content}` : `${content}\n#${tag}`
+}
+
+export interface Revision { id: string; time: number; text: string }
 
 /** A day's primary memo shares its mode with the diary editor, even before its first save. */
 export function memoModeSlot(memo: Memo, memos: readonly Memo[]) {
@@ -108,6 +118,41 @@ export class EditorDrafts {
 
   get(slot: string): EditorDraft | undefined {
     return this.entries.get(slot)
+  }
+
+  private revisions(): Revision[] {
+    const saved = this.preference<Revision[]>('history', [])
+    return Array.isArray(saved) ? saved.filter(r => r && typeof r.id === 'string' && typeof r.text === 'string' && Number.isFinite(r.time)) : []
+  }
+
+  history(id: string) {
+    return this.revisions().filter(r => r.id === id)
+  }
+
+  /** Only the previously saved body goes into history. Group frequent diary
+   * autosaves, keeping the start of each interval. Never store in plaintext. */
+  rememberVersion(id: string, text: string, automatic = false, time = Date.now()) {
+    const entries = this.revisions()
+    const last = entries.find(r => r.id === id)
+    if (!text.trim() || last?.text === text || (automatic && last && time - last.time < 60000)) return
+    const current = { id, time, text }
+    let bytes = 0
+    let count = 0
+    const bounded = [current, ...entries].filter(r => {
+      if (r.id === id && (++count > 15 || r.text === text && r !== current)) return false
+      const size = new TextEncoder().encode(r.text).length
+      if (bytes + size > 600000) return false
+      bytes += size
+      return true
+    })
+    if (bounded[0] === current) return this.savePreference('history', bounded)
+    return Promise.resolve(false)
+  }
+
+  forgetHistory(id: string) {
+    const entries = this.revisions()
+    const keep = entries.filter(r => r.id !== id)
+    if (keep.length !== entries.length) return this.savePreference('history', keep.length ? keep : null)
   }
 
   diaryDays(): string[] {

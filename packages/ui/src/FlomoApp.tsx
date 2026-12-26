@@ -18,21 +18,20 @@ import {
   dailyReview,
   dayOf,
   exportFilename,
-  isInsideFence,
   memosToJson,
   memosToMarkdown,
   outgoingLinks,
   randomWalk,
   resolveLinkTarget,
   searchMemos,
-  parseTags,
-  tagKey,
 } from '@flomo/core'
 import { readNodeRef } from '@flomo/core'
 import type { Memo, NodeAddress } from '@flomo/core'
 
 import { Composer } from './Composer.tsx'
-import { memoEditorMode } from './editor-drafts.ts'
+import { EditorViewport } from './EditorViewport.tsx'
+import { WikiPreview } from './WikiPreview.tsx'
+import { diaryContent, memoEditorMode } from './editor-drafts.ts'
 import type { EditorModeName } from './editor-drafts.ts'
 import { ModeChoices } from './EditorMode.tsx'
 import { diaryTemplate, withTemplate } from './outline-settings.ts'
@@ -452,16 +451,11 @@ export function FlomoApp({
       // The timer can fire after navigation. Re-read the day at commit time.
       const current = diaryFor(session.getSnapshot().memos, view.tag)
       if (base !== undefined && (current?.content ?? '') !== base) return
-      // The day tag is what makes the memo today's diary. If the writer deleted
-      // it from the text, put it back rather than silently turning the diary
-      // into an ordinary memo (which would also make this view look empty).
-      const carriesTag = parseTags(content).some((tag) => tagKey(tag) === tagKey(view.tag))
-      // While the writer is still typing a code block, a trailing tag would
-      // be part of that block and the diary would disappear from its day.
-      const next = carriesTag ? content : isInsideFence(content, content.length)
-        ? `#${view.tag}\n${content}`
-        : `${content}\n#${view.tag}`
-      if (current && next !== current.content) session.edit(current.id, next, mode)
+      const next = diaryContent(content, view.tag)
+      if (current && next !== current.content) {
+        void session.drafts?.rememberVersion(current.id, current.content, base !== undefined)
+        session.edit(current.id, next, mode)
+      }
       const memo = current ?? session.add(next, undefined, mode)
       if (memo && session.drafts) {
         if (!current && !session.drafts.get(slot)) {
@@ -557,8 +551,13 @@ export function FlomoApp({
       drafts: session.drafts,
       recentMemos: snapshot.memos,
       knownTags: snapshot.tags,
-      onEdit: (id: string, content: string, mode?: EditorModeName) => session.edit(id, content, mode),
+      onEdit: (id: string, content: string, mode?: EditorModeName) => {
+        const old = session.getSnapshot().memos.find(m => m.id === id)
+        if (old && old.content !== content) void session.drafts?.rememberVersion(id, old.content)
+        session.edit(id, content, mode)
+      },
       onRemove: (id: string) => {
+        void session.drafts?.forgetHistory(id)
         session.drafts?.discard(`memo:${id}`)
         session.drafts?.discard(`pref:outline-mode:memo:${id}`)
         session.remove(id)
@@ -667,6 +666,8 @@ export function FlomoApp({
 
   return (
     <div className="fl-root">
+      <EditorViewport />
+      <WikiPreview memos={snapshot.memos} />
       <Sidebar
         view={view}
         memos={snapshot.memos}
@@ -834,6 +835,7 @@ export function FlomoApp({
               onOpen={handleOpen}
               onLinkClick={handleLinkClick}
               draftSlot={diarySlot}
+              historyId={diaryViewMemo?.id}
               savedMode={diaryViewMemo ? memoEditorMode(diaryViewMemo, snapshot.memos, session.drafts) : undefined}
               drafts={session.drafts}
               autosave={session.drafts ? handleDiarySave : undefined}

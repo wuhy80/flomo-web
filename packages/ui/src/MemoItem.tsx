@@ -22,6 +22,7 @@ import { useEditorDraft } from './useEditorDraft.ts'
 import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { memoEditorMode } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
+import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import { clockOf, dayOf } from '@flomo/core'
@@ -124,6 +125,7 @@ export function MemoItem({
   const mode = useMemo(() => memoEditorMode(memo, recentMemos, drafts), [memo, recentMemos, drafts])
   const outline = mode === 'outline'
   const editor = useEditorDraft(drafts, slot, memo.content)
+  const insertion = useRef<{ before: string; after: string } | null>(null)
   const { value: draft, setValue: setDraft } = editor
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -243,18 +245,26 @@ export function MemoItem({
   }
 
   if (editing) {
+    const header = { outline, busy: busyImage, history: drafts && {
+      id: memo.id, drafts, value: draft, restore: (next: string) => {
+        if (!outline) return commitDraft(next, next.length)
+        insertion.current = { before: draft, after: next }
+        setDraft(next)
+      },
+    } }
     return (
       <article className="fl-memo">
         <div className="fl-memo-edit">
+          <ImageOptions picker={images}>
           {outline ? <>
-            <EditorMode outline={outline} />
-            <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts}
+            <EditorMode {...header} />
+            <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts} insertion={insertion}
               folded={folded} changeFolds={changeFolds}
               onOpen={onOpen} onLinkClick={onLinkClick} images={images} readImage={readImage}
               tags={knownTags} memos={recentMemos} submit={commit}
               beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
           </> :
-            <MarkdownEditor header={{ outline, busy: busyImage }} field={editArea} value={draft} tools={tools} commit={commitDraft}
+            <MarkdownEditor header={header} field={editArea} value={draft} tools={tools} commit={commitDraft}
               drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
               readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick} onTagClick={onTagClick}>
               <textarea
@@ -275,6 +285,7 @@ export function MemoItem({
                 aria-label="编辑 MEMO"
               />
             </MarkdownEditor>}
+          </ImageOptions>
           {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新，保存将使用当前草稿。取消可保留已保存版本。</div>}
           {images.input}
           <div className="fl-memo-edit-bar" onMouseDown={(e) => {

@@ -5,28 +5,9 @@ import { InlineImage } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import { ImageSizeContext } from './ImageSize.tsx'
 import { resizeImage } from './image-size.ts'
+import { clipboardPng } from './clipboard.ts'
 
 type ReadImage = MarkdownBodyProps['readImage']
-
-/** Clipboard implementations agree on PNG, including for JPEG and WebP sources. */
-async function clipboardPng(image: HTMLImageElement) {
-  let source = image
-  if (/^https?:/i.test(image.src) && new URL(image.src).origin !== location.origin) {
-    source = new Image()
-    source.crossOrigin = 'anonymous'
-    source.src = image.src
-  }
-  await source.decode()
-  const canvas = document.createElement('canvas')
-  canvas.width = source.naturalWidth
-  canvas.height = source.naturalHeight
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Canvas unavailable')
-  context.drawImage(source, 0, 0)
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PNG unavailable')), 'image/png')
-  })
-}
 
 function Thumbnail({ url, alt, width, readImage }: { url: string; alt: string; width?: number; readImage?: ReadImage }) {
   const tile = useRef<HTMLDivElement>(null)
@@ -64,6 +45,7 @@ export function OutlineImages({ row, readImage, edit }: { row: OutlineRow; readI
   return <ImageSizeContext.Provider value={edit && ((index, url, alt, width) => {
     const next = resizeImage(row.text, index, url, alt, width)
     if (next) edit(next.value)
+    return !!next
   })}>
     <div className="fl-outline-images">
       {images.map((t, i) => <Thumbnail key={t.url + ':' + i} url={t.url!} alt={t.value} width={t.width} readImage={readImage} />)}
