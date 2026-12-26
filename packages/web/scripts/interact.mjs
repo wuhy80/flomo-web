@@ -164,6 +164,11 @@ try {
   await app.evaluate('document.querySelector(".fl-md-live .fl-code-head button").click()')
   check(await app.evaluate('window.__copiedCode === "const count = 42"'), 'copy code omits markup and controls')
   await app.evaluate('delete navigator.clipboard')
+  await app.replaceText('.fl-composer textarea', '```mermaid\nunsupported example\n```\n尾行')
+  await app.waitFor('document.querySelector(".fl-md-live .fl-code-head small")?.textContent.includes("无法预览")',
+    'an unsupported diagram to fall back to the original code')
+  check(await app.evaluate('document.querySelector(".fl-md-live .fl-code code")?.textContent === "unsupported example"'),
+    'unsupported diagrams retain their source')
 
   await app.replaceText('.fl-composer textarea', '# 心流\n- [ ] 阅读\n[[深度')
   await app.waitFor('document.querySelector(".fl-md-live h1")?.textContent === "心流"', 'an inactive heading to render')

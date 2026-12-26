@@ -7,7 +7,9 @@ export function BlockPreview({ code, language, onError }: {
 }) {
   const host = useRef<HTMLSpanElement>(null)
   const [url, setUrl] = useState('')
+  const [ready, setReady] = useState(false)
   useEffect(() => {
+    setReady(false)
     let closed = false
     let blob = ''
     const render = async () => {
@@ -22,9 +24,11 @@ export function BlockPreview({ code, language, onError }: {
       } else {
         if (code.length > 6000) return onError()
         const { default: temml } = await import('temml')
-        if (!closed && host.current) temml.render(code, host.current, {
+        if (closed || !host.current) return
+        temml.render(code, host.current, {
           displayMode: true, trust: false, throwOnError: true, maxExpand: 400, maxSize: [50, 50],
         })
+        setReady(true)
       }
     }
     void render().catch(() => { if (!closed) onError() })
@@ -33,7 +37,14 @@ export function BlockPreview({ code, language, onError }: {
       if (blob) URL.revokeObjectURL(blob)
     }
   }, [code, language, onError])
-  return <span className="fl-block-preview" ref={host}>
-    {url && <img src={url} alt="Mermaid 图表" onError={onError} />}
-  </span>
+  return <>
+    {!ready && <pre className="fl-code" aria-busy="true">
+      <small role="status">正在加载预览…</small>{'\n'}<code>{code}</code>
+    </pre>}
+    <span className="fl-block-preview" style={ready ? undefined : { display: 'none' }}>
+      {language === 'mermaid'
+        ? url && <img src={url} alt="Mermaid 图表" onLoad={() => setReady(true)} onError={onError} />
+        : <span ref={host} />}
+    </span>
+  </>
 }

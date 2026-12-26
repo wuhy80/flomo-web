@@ -21,11 +21,12 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
   const [result, setResult] = useState<{ code: string; language: string; tree: Tree }>()
   const [notice, setNotice] = useState('')
   const [source, setSource] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const fallback = useCallback(() => setFailed(true), [])
+  const [failure, setFailure] = useState<{ code: string; language: string }>()
+  const failed = failure?.code === code && failure.language === language
+  const fallback = useCallback(() => setFailure({ code, language }), [code, language])
   const kind = language.trim().split(/\s+/)[0]!.toLowerCase()
   const visual = ['mermaid', 'math', 'tex', 'latex'].includes(kind)
-  useEffect(() => { setFailed(false); setSource(false) }, [language, code])
+  useEffect(() => { setSource(false) }, [language, code])
   const tree = result?.code === code && result.language === language ? result.tree : undefined
   useEffect(() => {
     if (visual || !code || code.length > 50000) return
