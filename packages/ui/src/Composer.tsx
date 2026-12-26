@@ -17,6 +17,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
+import { EditorMode } from './EditorMode.tsx'
+import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
@@ -100,6 +102,12 @@ export function Composer({
 }: ComposerProps): React.ReactElement {
   const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', autosave)
   const { value, setValue, sent } = draft
+  const [outline, setOutline] = useState(() => tall && drafts?.preference<boolean>('outline-mode', false) === true)
+  const switchMode = (enabled: boolean) => {
+    setOutline(enabled)
+    suggestions.close()
+    if (tall) void drafts?.savePreference('outline-mode', enabled || null)
+  }
   const [busyImage, setBusyImage] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
@@ -123,21 +131,22 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`
   }, [])
 
-  useEffect(resize, [value, resize])
+  useEffect(resize, [value, resize, outline])
 
   // A shared link or annotation appends once to a recovered draft.
   const lastPreset = useRef<string>()
   useEffect(() => {
     if (preset && preset !== lastPreset.current) {
+      if (outline) { setOutline(false); return }
       const base = textarea.current?.value ?? ''
       const next = base + (base && !/\s$/.test(base) ? ' ' : '') + preset
       commitValue(next, next.length)
     }
     lastPreset.current = preset
-  }, [preset, commitValue])
+  }, [preset, commitValue, outline])
   useEffect(() => {
     if (autoFocus) textarea.current?.focus()
-  }, [autoFocus])
+  }, [autoFocus, outline])
 
   useEffect(() => {
     // Runs on mount and again whenever the token changes, so a host can both ask
@@ -295,7 +304,11 @@ export function Composer({
 
   return (
     <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'}>
-      <textarea
+      <EditorMode outline={outline} change={switchMode} busy={busyImage}
+        diary={tall ? { drafts, slot: draftSlot, value, setValue } : undefined} />
+      {outline ? <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
+        tags={knownTags} memos={recentMemos} submit={() => void submit()}
+        beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} /> : <textarea
         ref={textarea}
         value={value}
         onChange={(event) => {
@@ -312,9 +325,9 @@ export function Composer({
         placeholder={placeholder}
         aria-label="记录一条 MEMO"
         spellCheck={false}
-      />
+      />}
 
-      {suggestions.menu}
+      {!outline && suggestions.menu}
       {draft.conflict && (
         <div className="fl-notice" role="alert">
           已保存的日记有更新，已暂停自动同步。手动保存将使用当前草稿。
@@ -337,7 +350,7 @@ export function Composer({
       />
 
       <div className="fl-composer-bar">
-        <FormatToolsBar
+        {!outline && <FormatToolsBar
           tools={tools}
           table={{ onClick: tableTool.openTable }}
           imageSlot={
@@ -360,7 +373,7 @@ export function Composer({
               )}
             </button>
           }
-        />
+        />}
         <div className="fl-composer-side">
           {(draft.status || saveStatus) && (
             <span className="fl-draft-status" role="status">{draft.status || saveStatus}</span>

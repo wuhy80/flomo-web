@@ -12,6 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, MouseEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
+import { EditorMode } from './EditorMode.tsx'
+import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
@@ -114,6 +116,7 @@ export function MemoItem({
   onAddImage,
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
+  const [outline, setOutline] = useState(false)
   const slot = `memo:${memo.id}`
   const editor = useEditorDraft(drafts, slot, memo.content)
   const { value: draft, setValue: setDraft } = editor
@@ -132,7 +135,7 @@ export function MemoItem({
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-  }, [draft, editing])
+  }, [draft, editing, outline])
 
   // The more-menu closes on any click outside the card and resets its delete
   // confirmation, so abandoning the menu never leaves an armed delete behind.
@@ -337,7 +340,10 @@ export function MemoItem({
     return (
       <article className="fl-memo">
         <div className="fl-memo-edit">
-          <textarea
+          <EditorMode outline={outline} change={(enabled) => { suggestions.close(); setOutline(enabled) }} busy={busyImage} />
+          {outline ? <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts}
+            tags={knownTags} memos={recentMemos} submit={commit}
+            beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} /> : <textarea
             ref={editArea}
             value={draft}
             autoFocus
@@ -351,8 +357,8 @@ export function MemoItem({
             onKeyDown={handleKeyDown}
             onPaste={onPaste}
             aria-label="编辑 MEMO"
-          />
-          {suggestions.menu}
+          />}
+          {!outline && suggestions.menu}
           {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新，保存将使用当前草稿。取消可保留已保存版本。</div>}
           <input
             ref={fileInput}
@@ -363,7 +369,7 @@ export function MemoItem({
             onChange={onPickFiles}
           />
           <div className="fl-memo-edit-bar">
-            <FormatToolsBar
+            {!outline && <FormatToolsBar
               tools={tools}
               table={{ onClick: tableTool.openTable }}
               imageSlot={
@@ -388,7 +394,7 @@ export function MemoItem({
                   </button>
                 )
               }
-            />
+            />}
             {editor.status && <span className="fl-draft-status" role="status">{editor.status}</span>}
             <span className="fl-edit-count" aria-hidden="true">
               {draft.length} 字

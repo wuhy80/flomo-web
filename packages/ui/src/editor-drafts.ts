@@ -86,6 +86,26 @@ export class EditorDrafts {
     return this.entries.get(slot)
   }
 
+  /** Templates and folded paths share the encrypted local store, never the submit queue. */
+  preference<T>(name: string, fallback: T): T {
+    const stored = this.get('pref:' + name)
+    if (!stored) return fallback
+    try {
+      return JSON.parse(stored.value) as T
+    } catch {
+      return fallback
+    }
+  }
+
+  savePreference(name: string, value: unknown): Promise<boolean> {
+    const slot = 'pref:' + name
+    if (value === null) {
+      this.discard(slot)
+      return Promise.resolve(true)
+    }
+    return this.put(slot, { value: JSON.stringify(value), base: '' })
+  }
+
   /** Encryption can finish out of order. Only the latest revision may touch storage. */
   async put(slot: string, draft: EditorDraft): Promise<boolean> {
     this.cancel(slot)

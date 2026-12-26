@@ -133,6 +133,39 @@ function alignOf(cell: string): TableAlign {
   return null
 }
 
+/** Source ranges used by the outline. Never treat lines in a code sample or table as nodes. */
+export function outlineBlockAt(lines: readonly string[], start: number) {
+  const line = lines[start] ?? ''
+  const heading = HEADING.exec(line)
+  if (heading) {
+    const title = heading[2] ?? ''
+    const hashes = heading[1] ?? '#'
+    const offset = line.indexOf(title, line.indexOf(hashes) + hashes.length)
+    return { type: 'heading' as const, level: hashes.length, title, offset }
+  }
+  let end = start + 1
+  if (FENCE.test(line)) {
+    while (end < lines.length && !FENCE.test(lines[end] ?? '')) end++
+    if (end < lines.length) end++
+  } else if (TABLE_ROW.test(line) && isTableSeparator(lines[end] ?? '')) {
+    while (end < lines.length && TABLE_ROW.test(lines[end] ?? '')) end++
+  } else if (QUOTE.test(line)) {
+    while (end < lines.length && QUOTE.test(lines[end] ?? '')) end++
+  } else if (!HR.test(line)) return null
+  return { type: 'block' as const, end }
+}
+
+/** Two trailing spaces and an indented continuation are a hard break within the item. */
+export function listContinuation(lines: readonly string[], start: number, indent: string, text: string) {
+  const prefix = indent + '  '
+  let last = start
+  while (text.endsWith('  ') && lines[last + 1]?.startsWith(prefix) &&
+         !parseListLine(lines[last + 1]!) && !outlineBlockAt(lines, last + 1)) {
+    text = text.slice(0, -2) + '\n' + lines[++last]!.slice(prefix.length)
+  }
+  return { text, last }
+}
+
 /**
  * Split a memo body into blocks.
  *
@@ -243,7 +276,8 @@ export function parseBlocks(content: string): Block[] {
           top = stack[stack.length - 1]
         }
         if (top === undefined) break
-        const item: ListItem = { text: next.text, task: next.task, line: index }
+        const continuation = listContinuation(lines, index, next.indent, next.text)
+        const item: ListItem = { text: continuation.text, task: next.task, line: index }
         if (indent > top.indent) {
           // A deeper line nests under the item just added. A flavour switch
           // while nesting is allowed: `1.` inside a `-` item is the author's
@@ -253,10 +287,12 @@ export function parseBlocks(content: string): Block[] {
           const child: NonNullable<ListItem['children']> = { ordered: nextOrdered, items: [item] }
           last.children = child
           stack.push({ indent, ordered: nextOrdered, items: child.items })
+          index = continuation.last
           continue
         }
         if (nextOrdered !== top.ordered) break
         top.items.push(item)
+        index = continuation.last
       }
       index -= 1
       blocks.push({ type: 'list', ordered, items: stack[0]?.items ?? [] })

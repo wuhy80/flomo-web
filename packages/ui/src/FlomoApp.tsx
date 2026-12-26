@@ -31,6 +31,7 @@ import {
 import type { Memo } from '@flomo/core'
 
 import { Composer } from './Composer.tsx'
+import { diaryTemplate, withTemplate } from './outline-settings.ts'
 import { readComposeDeepLink, readMemoDeepLink, readShareTarget } from './deep-link.ts'
 import { loadReviewScope, saveReviewScope } from './review-scope.ts'
 import type { ReviewScope } from '@flomo/core'
@@ -424,7 +425,8 @@ export function FlomoApp({
     const tag = diaryTagOf(dayOf(new Date()))
     const slot = `diary:${diaryDayOf(tag)}`
     if (!session.drafts?.get(slot) && !diaryFor(snapshot.memos, tag)) {
-      const created = session.add(`#${tag}`)
+      const template = diaryTemplate(session.drafts)
+      const created = session.add(template.automatic ? withTemplate('', slot, template.text) : `#${tag}`)
       if (created && session.drafts) {
         void session.drafts.put(slot, {
           value: created.content, base: '', submitted: { id: created.id, content: created.content },

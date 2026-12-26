@@ -94,7 +94,7 @@ try {
   // Exercise the actual focused field. Refocusing before each key would mask
   // both the toolbar losing the caret and Tab moving to the file picker.
   const press = async (key, modifiers = 0) => {
-    const codes = { Tab: 9, Enter: 13, ArrowDown: 40, b: 66 }
+    const codes = { Tab: 9, Enter: 13, ArrowUp: 38, ArrowDown: 40, b: 66 }
     const event = { key, code: key === 'b' ? 'KeyB' : key, windowsVirtualKeyCode: codes[key], modifiers }
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event })
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
@@ -327,6 +327,25 @@ try {
     await app.evaluate('document.querySelector(".fl-composer-tall textarea").value.startsWith("日记自动保存\\n#日记/")'),
     'the synced diary reopens with its date and content',
   )
+  const outline = '- 计划\n  - [ ] 复盘\n- 生活'
+  await app.replaceText(diary, outline)
+  await app.clickLabel('大纲')
+  await app.clickLabel('只看一级')
+  check(await app.evaluate('document.querySelectorAll(".fl-outline-row").length === 2'), 'folding shows only roots')
+  await app.clickLabel('聚焦计划')
+  check(await app.evaluate('document.querySelector(".fl-outline-field textarea")?.value === "复盘"'), 'zoom reveals the folded branch')
+  await app.clickLabel('整篇日记')
+  await app.clickLabel('全部展开')
+  await app.replaceText('.fl-outline-row:last-of-type textarea', '生活')
+  await app.evaluate('document.activeElement.setSelectionRange(0, 0)')
+  await press('ArrowUp')
+  await expectEditor('复盘', 'ArrowUp at the start selects the previous visible item')
+  await press('ArrowDown')
+  await expectEditor('生活', 'ArrowDown at the end selects the next visible item')
+  await press('Tab')
+  await app.clickLabel('Markdown')
+  check(await app.evaluate('document.querySelector(".fl-composer-tall textarea").value') === '- 计划\n  - [ ] 复盘\n  - 生活',
+    'Tab moves a whole branch and switching modes preserves hidden Markdown')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

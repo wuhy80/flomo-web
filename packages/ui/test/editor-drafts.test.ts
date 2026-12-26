@@ -4,10 +4,32 @@ import { describe, it } from 'node:test'
 import { FlomoVault, MemoryCacheArea } from '@flomo/core'
 import { MemoryStore } from '@flomo/core/testing'
 import { EditorDrafts, emptyDiary } from '../src/editor-drafts.ts'
+import { diaryTemplate, withTemplate } from '../src/outline-settings.ts'
 
 const entry = { value: '最新内容 #私密', base: '原来的文字' }
 
 describe('encrypted editor drafts', () => {
+  it('persists templates and per-day folds encrypted, outside the submission queue', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const area = new MemoryCacheArea()
+    const drafts = new EditorDrafts(area, 'me/data')
+    const slot = 'diary:2026-12-25'
+    await drafts.load(vault, [])
+    assert.equal(diaryTemplate(drafts).automatic, false)
+    const template = { text: '- 内部项目\n  - [ ] 设计进度', automatic: true }
+    assert.ok(await drafts.savePreference('diary-template', template))
+    await drafts.savePreference('folds:' + slot, [[0, '内部项目']])
+    drafts.saved()
+    for (const key of area.keys()) assert.ok(!area.getItem(key)?.includes('内部项目'))
+    await drafts.load(vault, [])
+    assert.deepEqual(diaryTemplate(drafts), template)
+    assert.equal(withTemplate('', slot, template.text), '#日记/2026/12/25\n' + template.text)
+    assert.deepEqual(drafts.preference('folds:' + slot, []), [[0, '内部项目']])
+    assert.deepEqual(drafts.preference('folds:diary:2026-12-26', []), [])
+    drafts.clear()
+    assert.equal(area.size, 0)
+  })
+
   it('separates repositories, branches, slots and vault keys across reloads', async () => {
     const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
     const { vault: another } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
