@@ -106,7 +106,10 @@ it('restores an encrypted repository and colliding bucket pictures without touch
   vault.pin(note.id)
   vault.trash(vault.add('回收内容', [local]).id)
   vault.addTag('手动标签')
-  vault.addTodo('单独待办')
+  const task = vault.addTodo('单独待办')
+  vault.updateTodo(task.id, { plan: day, time: '09:00', remind: true, project: '备份',
+    tags: ['文档'], repeat: { unit: 'week', every: 2 } })
+  vault.removeTodo(vault.addTodo('待办回收站', task.id).id)
   await vault.flush()
   const original = vault.all()
   const files = await unpack(await archiveBlob(w => vault.backup(w), () => {}, signal()))
@@ -114,13 +117,14 @@ it('restores an encrypted repository and colliding bucket pictures without touch
   assert.deepEqual(vault.all(), original)
   const copy = new MemoryStore()
   for (const [path, bytes] of Object.entries(files)) {
-    assert.doesNotMatch(decode(bytes), /隐私正文|回收内容|手动标签|单独待办/)
+    assert.doesNotMatch(decode(bytes), /隐私正文|回收内容|手动标签|单独待办|待办回收站/)
     if (path.startsWith('media/')) await copy.writeBlob(path, bytes, { message: 'restore' })
     else await copy.writeText(path, decode(bytes), { message: 'restore' })
   }
   const restored = await FlomoVault.open(copy, 'pw')
   await restored.loadAll()
   assert.deepEqual(restored.todos(), vault.todos())
+  assert.deepEqual(restored.todoTrash(), vault.todoTrash())
   assert.deepEqual(restored.addedTags(), ['手动标签'])
   assert.deepEqual(restored.trashed(), vault.trashed())
   const renamed = local.replace('/', '/flomo-r2-0-')

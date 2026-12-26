@@ -647,6 +647,36 @@ try {
   await press('Enter')
   await app.waitFor('document.activeElement.value.includes("- 任务\\n- \\n![截图]")', 'list continuation before a picture')
   check(await app.evaluate(samePicture), 'continuing a list above an image preserves the same element')
+
+  // The planner uses the same vault as the diary but its own encrypted file.
+  await app.evaluate('void (location.hash = "view=todo")')
+  await app.waitFor('!!document.querySelector(".fl-todo")', 'the task planner')
+  await app.clickLabel('四象限')
+  await app.clickLabel('新建任务')
+  check(await app.evaluate('document.activeElement.matches(".fl-todo-add textarea")'), 'quadrant add focuses the shared composer')
+  await app.replaceText('.fl-todo-add textarea', '明天下午3点 和客户开会 P1\n每月最后一天 整理账单')
+  await app.evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",isComposing:true,bubbles:true}))')
+  check(await app.evaluate('document.activeElement.value.includes("整理账单")'), 'Chinese IME confirmation never submits a task')
+  await press('Enter')
+  await app.waitFor('document.querySelectorAll(".fl-quad-item").length === 2', 'two tasks created by one paste')
+  check(await app.evaluate('document.querySelector(".fl-quadrants").innerText.includes("15:00")'), 'smart capture keeps the parsed time')
+  await app.clickLabel('安排到今天「和客户开会」')
+  await app.clickLabel('今天')
+  check(await app.evaluate('document.querySelector(".fl-todo-text")?.textContent === "和客户开会"'), 'a planned task is visible today')
+  await app.clickLabel('完成「和客户开会」')
+  await app.clickLabel('已完成')
+  await app.clickLabel('删除「和客户开会」')
+  await app.clickLabel('确认删除「和客户开会」及其子任务')
+  await app.evaluate('document.querySelector(".fl-todo-modes [aria-label=回收站]").click()')
+  await app.waitFor('!!document.querySelector(".fl-task-trash")', 'a recoverable task')
+  await app.clickLabel('恢复')
+  await app.clickLabel('已完成')
+  check(await app.evaluate('!!document.querySelector(".fl-todo-done .fl-todo-text")'), 'restoring a deleted task preserves completion')
+  check(await app.evaluate('document.querySelector(".fl-todo").scrollWidth <= document.querySelector(".fl-todo").clientWidth + 1'),
+    'the planner fits the viewport')
+  await app.waitFor('window.__flomoWrites.some(w => w.path === "todo.json")', 'encrypted task save')
+  check(await app.evaluate('window.__flomoWrites.filter(w => w.path === "todo.json").every(w => { const doc = JSON.parse(atob(JSON.parse(w.body).content)); return doc.v === 1 && !!doc.ct && !!doc.iv })'),
+    'the task document uses the encrypted envelope')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

@@ -50,6 +50,7 @@ import { Sidebar } from './Sidebar.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
 import { TodoView } from './TodoView.tsx'
+import { useTodoReminders } from './TaskTools.tsx'
 import { TagManager } from './TagManager.tsx'
 import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
@@ -168,6 +169,7 @@ export function FlomoApp({
   injectStyles = true,
 }: FlomoAppProps): React.ReactElement {
   const snapshot = useFlomoSession(session)
+  useTodoReminders(snapshot.todos, snapshot.status === 'unlocked')
   useEffect(() => {
     if (snapshot.status === 'unlocked') return warmPreviews(snapshot.memos)
   }, [session, snapshot.status])
@@ -864,6 +866,13 @@ export function FlomoApp({
               // The first autosave creates an id. Keep the editor and caret in place.
               key={view.tag}
               navigation={{ open: openDiary, target: locator?.day === diarySlot.slice(6) ? locator : undefined,
+                tasks: session.linkTodos ? {
+                  items: snapshot.todos, trash: snapshot.todoTrash ?? [], memo: diaryViewMemo,
+                  connect: (ids) => {
+                    const current = diaryFor(session.getSnapshot().memos, view.tag)
+                    return current ? session.linkTodos?.(current.id, diarySlot.slice(6), ids) ?? 0 : 0
+                  },
+                } : undefined,
                 fromJournal, review: (tab) => {
                   if (!fromJournal || tab) setJournal(journalState(diarySlot.slice(6), tab))
                   setView({ kind: 'journal' })
@@ -925,6 +934,15 @@ export function FlomoApp({
                TodoView uses to show its "use the web app" notice. */
             <TodoView
               todos={snapshot.todos}
+              trash={snapshot.todoTrash}
+              canUndo={snapshot.canUndoTodos}
+              onBatch={session.batchTodos?.bind(session)}
+              onSource={(ref) => openDiary(ref.day, ref)}
+              memos={snapshot.memos}
+              hasDraft={ref => ['diary:' + ref.day, 'memo:' + ref.memoId].some(slot => {
+                const entry = session.drafts?.get(slot)
+                return !!entry && !entry.submitted
+              })}
               onAdd={session.addTodo?.bind(session)}
               onAddFields={session.addTodoFields?.bind(session)}
               aiConfig={aiConfig}

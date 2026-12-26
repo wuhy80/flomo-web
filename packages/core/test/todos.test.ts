@@ -404,19 +404,21 @@ describe('the todo forest', () => {
     assert.equal(findTodo([revived], 'a1')?.completedAt, undefined)
   })
 
-  it('strips completed tasks with their subtrees and counts what went', () => {
+  it('keeps an open child and repairs its completed parent when clearing history', () => {
     const mixed: Todo[] = [
       task('open', { children: [task('open-child')] }),
       task('done', { completedAt: '2026-10-11T00:00:00.000Z', children: [task('done-child')] }),
       task('open2', { children: [task('done-child2', { completedAt: '2026-10-11T00:00:00.000Z' })] }),
     ]
     const [next, dropped] = stripCompleted(mixed)
-    assert.equal(dropped, 3, 'a completed root takes its subtree; a done leaf goes alone')
+    assert.equal(dropped, 1)
+    assert.equal(findTodo(next, 'done')?.completedAt, undefined)
+    assert.ok(findTodo(next, 'done-child'))
     assert.deepEqual(
       next.map((todo) => todo.id),
-      ['open', 'open2'],
+      ['open', 'done', 'open2'],
     )
-    assert.equal(next[1]?.children, undefined, 'the emptied children field is dropped')
+    assert.equal(next[2]?.children, undefined, 'the emptied children field is dropped')
   })
 
   it('derives due state against a reference day', () => {

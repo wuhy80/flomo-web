@@ -29,6 +29,7 @@ export {
 } from './crypto.ts'
 export type { KdfParams, NewVault, Sealed } from './crypto.ts'
 
+export { nextTodoDate, occurrenceDate, todoLinks, sourceRow, validRepeat } from './todo-schedule.ts'
 export { isInsideFence, parseBlocks, parseListLine, proseText } from './blocks.ts'
 export type { Block, ListItem, TableAlign } from './blocks.ts'
 export {
@@ -192,5 +193,7 @@ export type {
   ShardRef,
   Todo,
   TodoPatch,
+  TodoRepeat,
+  TodoSource,
   VaultHeader,
 } from './types.ts'

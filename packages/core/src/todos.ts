@@ -17,6 +17,7 @@
 
 import type { Todo, TodoPriority } from './types.ts'
 import { dayLabel, dayOf } from './time.ts'
+import { validRepeat } from './todo-schedule.ts'
 
 export type { TodoPriority }
 
@@ -87,6 +88,20 @@ function parseOne(item: unknown): Todo | null {
   }
   if (candidate.due !== undefined && DATE_ONLY.test(candidate.due)) todo.due = candidate.due
   if (typeof candidate.completedAt === 'string') todo.completedAt = candidate.completedAt
+  if (typeof candidate.plan === 'string' && DATE_ONLY.test(candidate.plan)) todo.plan = candidate.plan
+  if (typeof candidate.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) todo.time = candidate.time
+  if (candidate.remind === true) todo.remind = true
+  if (validRepeat(candidate.repeat)) todo.repeat = candidate.repeat
+  if (typeof candidate.project === 'string' && candidate.project.trim()) todo.project = candidate.project.trim()
+  if (Array.isArray(candidate.tags)) todo.tags = candidate.tags.filter((t) => typeof t === 'string' && t.trim())
+  if (typeof candidate.checkedBy === 'string') todo.checkedBy = candidate.checkedBy
+  if (typeof candidate.nextId === 'string') todo.nextId = candidate.nextId
+  const removed = candidate.removed
+  if (removed && typeof removed.at === 'string' && (removed.parent === null || typeof removed.parent === 'string')
+    && Number.isInteger(removed.index) && removed.index >= 0) todo.removed = removed
+  const ref = candidate.source
+  if (ref && typeof ref.memoId === 'string' && typeof ref.day === 'string' && DATE_ONLY.test(ref.day)
+    && Number.isInteger(ref.at) && ref.at >= 0 && typeof ref.text === 'string' && typeof ref.token === 'string') todo.source = ref
   if (Array.isArray(candidate.children)) {
     const children = candidate.children.map(parseOne).filter((child): child is Todo => child !== null)
     if (children.length > 0) todo.children = children
@@ -488,52 +503,64 @@ export function reorderTodoAt(
  */
 export function setTodoDone(todo: Todo, done: boolean, stamp: string): Todo {
   const apply = (task: Todo): Todo => {
-    const next: Todo = { ...task }
-    if (done) next.completedAt = stamp
-    else delete next.completedAt
-    if (next.children !== undefined) next.children = next.children.map(apply)
+    if (done && task.completedAt) return task
+    if (!done && task !== todo && task.checkedBy !== (todo.checkedBy ?? todo.id)) return task
+    const next = { ...task }
+    if (done) {
+      next.completedAt = stamp
+      if (task !== todo) next.checkedBy = todo.id
+    } else {
+      delete next.completedAt
+      delete next.checkedBy
+    }
+    if (task.children) next.children = task.children.map(apply)
     return next
   }
   return apply(todo)
 }
 
-/** Drop empty `children` arrays left behind by edits, all the way down. */
-function tidy(task: Todo): Todo {
-  const next = { ...task }
-  if (next.children !== undefined) {
-    const children = next.children.map(tidy)
-    if (children.length > 0) next.children = children
-    else delete next.children
-  }
-  if (next.notes !== undefined && next.notes.trim() === '') delete next.notes
-  return next
+/** An open descendant always keeps its ancestors reachable, including in older
+ * documents which allowed reopening a child of a completed task. */
+export function reopenAncestors(todos: Todo[]): Todo[] {
+  let changed = false
+  const rows = todos.map((todo) => {
+    if (!todo.children) return todo
+    const children = reopenAncestors(todo.children)
+    const reopen = todo.completedAt && children.some((child) => !child.completedAt)
+    if (!reopen && children === todo.children) return todo
+    changed = true
+    const next = { ...todo, children }
+    if (reopen) {
+      delete next.completedAt
+      delete next.checkedBy
+    }
+    return next
+  })
+  return changed ? rows : todos
 }
 
-/**
- * Drop every completed task anywhere in the forest, completed roots taking
- * their whole subtree with them.
- * @param todos - the forest.
- * @returns the new forest, and how many tasks (subtree members included) went.
- */
-export function stripCompleted(todos: readonly Todo[]): [Todo[], number] {
-  let dropped = 0
-  const count = (task: Todo): number => {
-    let total = 1
-    for (const child of task.children ?? []) total += count(child)
-    return total
-  }
-  const keep = (list: readonly Todo[]): Todo[] =>
-    list.flatMap((todo) => {
-      if (todo.completedAt !== undefined) {
-        dropped += count(todo)
+/** Keep each removed branch intact and record its exact sibling position. */
+export function collectCompleted(todos: readonly Todo[], at: string) {
+  const removed: Todo[] = []
+  const keep = (list: readonly Todo[], parent: string | null): Todo[] =>
+    list.flatMap((todo, index) => {
+      if (todo.completedAt) {
+        removed.push({ ...todo, removed: { at, parent, index } })
         return []
       }
-      return [{ ...todo, children: todo.children === undefined ? undefined : keep(todo.children) }]
+      if (!todo.children) return [todo]
+      const next: Todo = { ...todo, children: keep(todo.children, todo.id) }
+      if (!next.children?.length) delete next.children
+      return [next]
     })
-  const next = keep(todos).map(tidy)
-  return [next, dropped]
+  const active = keep(reopenAncestors([...todos]), null)
+  return { active, removed }
 }
 
+export function stripCompleted(todos: readonly Todo[]): [Todo[], number] {
+  const { active, removed } = collectCompleted(todos, '')
+  return [active, flattenTodos(removed).length]
+}
 /** The checklist split the way Google Tasks lays it out. */
 export interface TodoGroups {
   /** Open roots, in list order — new ones go to the top. */
@@ -693,7 +720,9 @@ export function todoDueState(due: string, today: Date = new Date()): TodoDueStat
   const day = startOfDay(today).getTime()
   const dueDay = parseDateOnly(due).getTime()
   if (dueDay < day) return 'overdue'
-  if (dueDay <= day + NEAR_DAYS * 86_400_000) return 'near'
+  const end = startOfDay(today)
+  end.setDate(end.getDate() + NEAR_DAYS)
+  if (dueDay <= end.getTime()) return 'near'
   return 'later'
 }
 
@@ -721,7 +750,7 @@ export const QUADRANTS: ReadonlyArray<{ key: TodoQuadrant; label: string; hint: 
  */
 export function todoQuadrant(todo: Todo, today: Date = new Date()): TodoQuadrant {
   const important = todo.priority === 'P1' || todo.priority === 'P2'
-  const urgent = todo.due !== undefined && todoDueState(todo.due, today) !== 'later'
+  const urgent = [todo.due, todo.plan].some((day) => day && todoDueState(day, today) !== 'later')
   if (important && urgent) return 'do'
   if (important) return 'plan'
   if (urgent) return 'delegate'

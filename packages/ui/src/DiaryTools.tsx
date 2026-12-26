@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { dayOf, nodeRef, outlineText } from '@flomo/core'
+import { dayOf, flattenTodos, nodeRef, outlineText, todoLinks } from '@flomo/core'
+import type { Todo } from '@flomo/core'
 import type { Memo } from '@flomo/core'
 import type { Destination } from './journal.ts'
 import type { JournalTab } from './JournalView.tsx'
@@ -10,6 +11,7 @@ import { OutlineAi } from './OutlineAi.tsx'
 import type { EditorDrafts } from './editor-drafts.ts'
 
 export interface DiaryNavigation {
+  tasks?: { items: readonly Todo[]; trash: readonly Todo[]; memo: Memo | null; connect: (ids: number[]) => number }
   open: (day: string, address?: Destination) => void
   target?: Destination
   review?: (tab?: JournalTab) => void
@@ -33,7 +35,7 @@ type Tab = typeof tabs[number]
 const size = 15
 
 export function DiaryTools({ day, text, drafts, memos, navigation, append, apply, busy }: Props) {
-  const [panel, setPanel] = useState<'pending' | 'review' | null>(null)
+  const [panel, setPanel] = useState<'pending' | 'review' | 'tasks' | null>(null)
   const [tab, setTab] = useState<Tab>('主题')
   const [q, setQ] = useState('')
   const [state, setState] = useState('全部状态')
@@ -117,10 +119,13 @@ export function DiaryTools({ day, text, drafts, memos, navigation, append, apply
       <span className="fl-day-divider" />
       <button type="button" aria-expanded={panel === 'pending'} onClick={() => toggle('pending')}>昨日待办</button>
       <button type="button" aria-expanded={panel === 'review'} onClick={() => toggle('review')}>跨日汇总</button>
+      {navigation.tasks && <button type="button" aria-expanded={panel === 'tasks'} onClick={() => toggle('tasks')}>关联 TODO</button>}
       {navigation.review && <button type="button" disabled={busy} onClick={() => navigation.review?.()}>
         {navigation.fromJournal ? '返回日记回顾' : '日记回顾'}
       </button>}
     </nav>
+    {panel === 'tasks' && navigation.tasks && <DiaryTasks tasks={navigation.tasks} day={day} text={text} busy={busy}
+      insert={add} />}
     {panel === 'pending' && <section className="fl-day-panel" aria-label="昨日待办">
       <div className="fl-day-actions">
         <strong>{pending.length} 项可延续</strong>
@@ -240,4 +245,56 @@ export function DiaryTools({ day, text, drafts, memos, navigation, append, apply
     </section>}
     {error && <div role="status">{error}</div>}
   </div>
+}
+
+function DiaryTasks({ tasks, day, text, busy, insert }: {
+  tasks: NonNullable<DiaryNavigation['tasks']>; day: string; text: string; busy: boolean
+  insert: (content: string) => void
+}) {
+  const [selected, setSelected] = useState<string[]>([])
+  const [notice, setNotice] = useState('')
+  const flat = flattenTodos(tasks.items).map(entry => entry.todo)
+  const deleted = flattenTodos(tasks.trash).map(entry => entry.todo)
+  const rows = todoLinks(tasks.memo?.id ?? '', day, text)
+  const saved = tasks.memo && withoutDate(day, tasks.memo.content).text === withoutDate(day, text).text
+  const status = (title: string) => {
+    const matches = (task: Todo) => task.source?.day === day && task.source.text === title
+    if (rows.filter(r => r.source.text === title).length > 1) return '同名任务，请先区分标题'
+    if (flat.some(matches)) return '已关联'
+    if (deleted.some(matches)) return '已在回收站'
+    return ''
+  }
+  const ids = rows.filter(r => selected.includes(r.source.text) && !status(r.source.text)).map(r => r.source.at)
+  const pending = flat.filter(t => !t.completedAt && (t.plan === day || t.due === day))
+  const done = flat.filter(t => t.completedAt && dayOf(new Date(t.completedAt)) === day)
+  const summary = (label: string, items: Todo[]) => {
+    const lines = items.map(t => '- ' + (t.completedAt ? '✓ ' : '○ ') + t.content.replace(/\s*\n\s*/g, ' '))
+    const fresh = lines.filter(line => !text.split('\n').includes(line))
+    return <div><b>{label} · {items.length}</b>
+      <button type="button" disabled={busy || !fresh.length} onClick={() => insert(['### ' + label, ...fresh].join('\n'))}>
+        插入{label}
+      </button>
+      {fresh.length > 0 && <p>{fresh.join('　')}</p>}
+    </div>
+  }
+  return <section className="fl-day-panel fl-task-diary" aria-label="关联 TODO">
+    <strong>选中日记任务加入 TODO</strong>
+    {rows.length === 0 && <p>在 Markdown 里输入「- [ ] 任务」，或在大纲里添加任务。</p>}
+    {rows.map(({ source, done }) => <label key={source.at}>
+      <input type="checkbox" checked={selected.includes(source.text)} disabled={!!status(source.text)}
+        onChange={e => setSelected(e.target.checked ? [...selected, source.text] : selected.filter(v => v !== source.text))} />
+      {done && '✓ '}{source.text} <small>{status(source.text)}</small>
+    </label>)}
+    <div className="fl-day-actions">
+      <button type="button" disabled={!ids.length || !saved || busy} onClick={() => {
+        const count = tasks.connect(ids)
+        setSelected([])
+        setNotice('已关联 ' + count + ' 项')
+      }}>加入 TODO（{ids.length}）</button>
+      <span role="status">{!saved && rows.length ? '日记保存后即可关联' : notice}</span>
+    </div>
+    <p>关联后双向同步勾选状态。下面可插入当天摘要，摘要不会生成新任务。</p>
+    {summary('当天待办', pending)}
+    {summary('当天已完成', done)}
+  </section>
 }

@@ -3327,6 +3327,131 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 
 .fl-quad-parent { color: var(--flomo-text-faint); font-size: 12.5px; }
 
+/* Planner controls fit the host column and compact quadrant rows. */
+.fl-todo { min-width: 0; container: tasks / inline-size; }
+.fl-todo h3 { margin: 12px 0; font-size: 14px; }
+.fl-todo .fl-todo-modes {
+  width: 100%; flex-wrap: wrap; background: transparent; padding: 0 0 10px;
+  border-bottom: 1px solid var(--flomo-border-strong); border-radius: 0; gap: 4px 2px;
+}
+.fl-todo .fl-todo-modes button { padding: 7px 9px; border-radius: 7px; color: var(--flomo-text); }
+.fl-todo-modes small { margin-left: 5px; color: var(--flomo-text-soft); font-variant-numeric: tabular-nums; }
+.fl-todo .fl-todo-modes button:hover { background: var(--flomo-bg); }
+.fl-todo .fl-todo-modes button[data-active=true], .fl-todo .fl-todo-modes button[data-active=true] small {
+  color: var(--flomo-green); background: var(--flomo-green-soft); box-shadow: none;
+}
+.fl-task-tools, .fl-task-trash, .fl-task-remind, .fl-task-notice, .fl-task-fields {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0;
+  margin: 2px 0 10px; font-size: 12.5px; color: var(--flomo-text-soft);
+}
+.fl-task-tools label, .fl-task-remind label { display: flex; align-items: center; gap: 6px; }
+.fl-task-tools input, .fl-task-tools select, .fl-task-fields input:not([type=checkbox]), .fl-task-fields select,
+.fl-task-stats textarea, .fl-task-diary > div > button, .fl-task-trash button, .fl-task-remind button,
+.fl-task-tools button:not(.fl-todo-head-add) {
+  min-width: 0; max-width: 100%; padding: 6px 9px; border-radius: 7px; font: inherit; color: var(--flomo-text);
+  background: var(--flomo-bg); border: 1px solid var(--flomo-border-strong); line-height: 1.45;
+}
+.fl-task-tools input[type=search] { flex: 1 1 180px; }
+.fl-task-tools button:not(:disabled), .fl-task-remind button, .fl-task-diary button, .fl-task-trash button { cursor: pointer; }
+.fl-todo button:disabled { cursor: default; opacity: .5; }
+.fl-task-tools button:is([aria-pressed=true],[aria-expanded=true],:hover):not(:disabled),
+.fl-task-diary > div > button:not(:disabled):hover, .fl-task-trash button:hover {
+  color: var(--flomo-green); background: var(--flomo-green-soft); border-color: var(--flomo-green-soft);
+}
+.fl-todo .fl-todo-add { background: var(--flomo-bg); border-color: var(--flomo-border-strong); gap: 8px; padding: 9px 12px; }
+.fl-todo .fl-todo-add:focus-within { border-color: var(--flomo-green); }
+.fl-todo-add > .fl-todo-add-icon { background: none; box-shadow: none; color: var(--flomo-green); font-size: 20px; width: 18px; }
+.fl-todo-add textarea {
+  border: 0; background: transparent; padding: 3px 0; font: inherit; font-size: 14px; line-height: 1.6;
+  color: var(--flomo-text); flex: 1; min-width: 0; outline: none; resize: none;
+}
+.fl-todo-add .fl-task-create {
+  background: var(--flomo-green); color: white; font: inherit; font-size: 13px;
+  padding: 7px 12px; border: 0; border-radius: 6px; cursor: pointer; order: 3;
+}
+.fl-todo .fl-todo-quick { padding-left: 2px; }
+.fl-todo .fl-todo-compose-detail { margin: 10px 0; }
+.fl-task-preview { display: grid; gap: 4px; max-height: 150px; overflow: auto; padding: 8px; font-size: 12px; color: var(--flomo-text-soft); overflow-wrap: anywhere; }
+.fl-task-preview button { justify-self: start; }
+.fl-task-fields { align-items: end; gap: 10px; }
+.fl-task-fields > label { display: grid; flex: 1 1 132px; min-width: 0; gap: 6px; font-size: 12px; }
+.fl-task-fields > label > :is(input, select) { width: 100%; height: 35px; }
+.fl-task-remind { width: 100%; margin: 4px 0; }
+.fl-task-notice { justify-content: space-between; background: var(--flomo-green-soft); color: var(--flomo-green); border-radius: 6px; padding: 8px 12px; }
+.fl-task-trash { padding: 12px; border-radius: 8px; background: var(--flomo-bg); border: 1px solid var(--flomo-border); }
+.fl-task-trash > div { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
+.fl-task-trash strong, .fl-task-tools strong { color: var(--flomo-text); }
+.fl-task-trash small { display: block; margin-top: 4px; }
+.fl-task-trash button:last-child { color: var(--flomo-danger); }
+.fl-todo .fl-todo-list > li + li { border-top: 1px solid var(--flomo-border); border-radius: 0; }
+.fl-todo .fl-todo-line { align-items: center; gap: 8px; padding: 10px; }
+.fl-todo .fl-todo-line > .fl-todo-check { margin-top: 0; }
+.fl-todo .fl-todo-caret[aria-hidden] { display: none; }
+.fl-todo .fl-todo-sub { flex-wrap: wrap; gap: 5px; min-width: 0; font-size: 12px; color: var(--flomo-text-soft); overflow-wrap: anywhere; }
+.fl-todo .fl-todo-sub:empty { display: none; }
+.fl-todo .fl-todo-text { overflow-wrap: anywhere; }
+.fl-todo .fl-todo-sub-note { max-width: 100%; }
+.fl-todo .fl-quad-parent, .fl-todo .fl-todo-compose-hint { color: var(--flomo-text-soft); }
+.fl-task-link, .fl-task-star {
+  border: 0; font: inherit; background: transparent; cursor: pointer; padding: 0; color: var(--flomo-green);
+}
+.fl-task-link:hover { text-decoration: underline; }
+.fl-task-when { display: flex; align-items: center; gap: 7px; flex-shrink: 0; font-size: 12px; }
+.fl-task-when .fl-task-link { display: flex; align-items: flex-end; flex-direction: column; gap: 2px; }
+.fl-task-star { font-size: 21px; color: var(--flomo-text-faint); line-height: 1; padding: 3px; }
+.fl-task-star[aria-pressed=true], .fl-task-star:hover { color: #dc9408; }
+.fl-todo .fl-todo-actions, .fl-todo .fl-todo-remove { opacity: 1; }
+.fl-todo .fl-todo-actions { align-items: center; }
+.fl-todo .fl-todo-item > .fl-task-tools { padding: 6px 10px; margin-bottom: 0; }
+.fl-todo .fl-todo-item > .fl-todo-detail { margin: 4px; }
+.fl-todo .fl-todo-subprogress { margin-left: 40px; }
+.fl-todo .fl-quad-list .fl-todo-list { border: 0; background: transparent; box-shadow: none; padding: 0; }
+.fl-todo .fl-quad { min-width: 0; background: var(--flomo-bg); }
+.fl-todo .fl-quad-item { display: block; padding: 0; }
+.fl-todo .fl-quad-list { min-width: 0; }
+.fl-todo .fl-quad-item .fl-todo-line { flex-wrap: wrap; padding: 8px 2px; }
+.fl-todo .fl-quad-item .fl-todo-main { flex-basis: calc(100% - 60px); }
+.fl-todo .fl-quad-item .fl-todo-actions { margin-left: auto; }
+.fl-task-calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; font-size: 12px; text-align: center; }
+.fl-task-calendar strong { padding: 7px 0; font-weight: 500; color: var(--flomo-text-soft); }
+.fl-task-calendar > div { min-height: 87px; padding: 3px; background: var(--flomo-bg); border: 1px solid var(--flomo-border-strong); border-radius: 7px; }
+.fl-task-calendar [data-faded=true] { opacity: .55; }
+.fl-task-calendar [data-selected=true], .fl-task-calendar [data-hover=true] { border-color: var(--flomo-green); background: var(--flomo-green-soft); }
+.fl-task-calendar button { display: block; width: 100%; padding: 5px 2px; color: inherit; border: none; border-radius: 4px; background: transparent; cursor: pointer; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-task-calendar [data-current=true] button:first-child { color: var(--flomo-green); font-weight: 700; }
+.fl-task-calendar small { margin-left: 4px; font-size: 10px; color: var(--flomo-green); }
+.fl-task-calendar [draggable] { cursor: grab; background: var(--flomo-green-soft); text-align: left; color: var(--flomo-green); margin-top: 2px; }
+.fl-task-calendar [data-deadline=true] { background: #fff3df; color: #a16100; }
+.fl-task-stats { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.fl-task-stats textarea { width: 100%; resize: vertical; font-size: 13px; line-height: 1.75; }
+.fl-task-chart { padding: 4px 14px 12px; background: var(--flomo-bg); border: 1px solid var(--flomo-border); border-radius: 10px; }
+.fl-task-chart > div { display: flex; align-items: flex-end; }
+.fl-task-chart button { flex: 1; padding: 0; font: inherit; font-size: 12px; background: transparent; border: 0; color: var(--flomo-text-soft); cursor: pointer; }
+.fl-task-chart i { display: block; width: 42%; background: var(--flomo-green); margin: 5px auto; border-radius: 3px; }
+.fl-task-diary > label { display: flex; gap: 6px; align-items: center; padding: 4px 0; overflow-wrap: anywhere; }
+.fl-task-diary > div > button { margin-left: 12px; }
+.fl-task-diary > div { margin: 8px 0; }
+.fl-task-diary p { margin: 6px 0; color: var(--flomo-text-soft); overflow-wrap: anywhere; }
+@container tasks (max-width: 620px) {
+  .fl-todo .fl-quadrants { grid-template-columns: minmax(0, 1fr); }
+  .fl-todo .fl-todo-add { flex-wrap: wrap; padding: 8px; gap: 5px; }
+  .fl-todo-add textarea { flex-basis: calc(100% - 34px); }
+  .fl-todo-add .fl-todo-ai-toggle { margin-left: auto; }
+  .fl-todo .fl-todo-modes button { font-size: 12px; padding: 7px; }
+  .fl-todo .fl-todo-line { flex-wrap: wrap; gap: 6px; padding: 8px 6px; }
+  .fl-todo .fl-todo-main { flex-basis: calc(100% - 78px); }
+  .fl-todo .fl-todo-actions { margin-left: auto; }
+  .fl-todo .fl-todo-children { padding-left: 8px; margin-left: 4px; }
+  .fl-todo .fl-todo-detail { padding: 8px; }
+  .fl-todo .fl-todo-hints { display: none; }
+  .fl-todo .fl-todo-head { padding: 2px 0 10px; gap: 3px; }
+  .fl-todo-head .fl-task-tools { flex-wrap: nowrap; white-space: nowrap; }
+  .fl-task-calendar > div { min-height: 60px; padding: 2px; }
+  .fl-task-chart { padding-inline: 5px; }
+  .fl-task-chart button { font-size: 10px; }
+  .fl-task-tools input[type=search] { flex-basis: 100%; }
+}
+
 /* ── heatmap ─────────────────────────────────────────────────────────── */
 
 /* The wrapper scrolls, not the grid, so the month labels travel with the cells

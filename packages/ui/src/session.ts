@@ -24,7 +24,6 @@ import type {
   TagStat,
   Todo,
   TodoPatch,
-  TodoPriority,
 } from '@flomo/core'
 
 /**
@@ -32,12 +31,14 @@ import type {
  * composer's chips and its expandable detail editor. Absent fields leave the
  * task's defaults, exactly as the plain `addTodo` does.
  */
-export type TodoQuickFields = {
-  content: string
-  due?: string | null
-  priority?: TodoPriority | null
-  notes?: string | null
-}
+export type TodoQuickFields = TodoPatch & { content: string }
+
+export type TodoBatch =
+  | { type: 'add'; rows: (TodoQuickFields & { subtasks?: string[] })[] }
+  | { type: 'complete'; ids: string[] }
+  | { type: 'edit'; ids: string[]; patch: TodoPatch }
+  | { type: 'restore' | 'purge' | 'duplicate'; id: string }
+  | { type: 'undo' }
 
 /** Where the session currently is in its lifecycle. */
 export type SessionStatus =
@@ -67,6 +68,8 @@ export interface SessionSnapshot {
    * loaded one; a backend without todo support keeps it empty for good.
    */
   todos: readonly Todo[]
+  todoTrash?: readonly Todo[]
+  canUndoTodos?: boolean
   /** User-facing failure text, already localized. */
   error: string | null
   /** True while a save is in flight. */
@@ -307,6 +310,8 @@ export interface FlomoSession {
   moveTodoBeside?(id: string, targetId: string, side: 'before' | 'after'): void
   /** Drop every completed task. */
   clearCompletedTodos?(): void
+  batchTodos?(action: TodoBatch): void
+  linkTodos?(memoId: string, day: string, selected: number[]): number
 
   /** Push pending changes now, bypassing the auto-save debounce. */
   save(): Promise<void>

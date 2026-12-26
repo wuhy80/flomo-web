@@ -65,11 +65,36 @@ export interface Shard {
 /** A task's priority. P1 is the hottest; absent means the task carries none. */
 export type TodoPriority = 'P1' | 'P2' | 'P3'
 
+export interface TodoRepeat {
+  unit: 'day' | 'weekday' | 'week' | 'month' | 'monthEnd'
+  every: number
+  /** Preserve the preferred day across short months. */
+  anchor?: number
+}
+
+export interface TodoSource {
+  memoId: string
+  day: string
+  at: number
+  token: string
+  text: string
+}
+
+interface TodoDetails {
+  plan?: string
+  time?: string
+  remind?: boolean
+  repeat?: TodoRepeat
+  project?: string
+  tags?: string[]
+  source?: TodoSource
+}
+
 /**
  * One entry of the standalone TODO list — a task that may carry subtasks.
  *
- * Todos deliberately share nothing with {@link Memo}: no tags, no shards, no
- * feed. They live in their own encrypted document so the checklist stays a
+ * Tasks can refer to a memo without entering the memo feed. They live in
+ * their own encrypted document so the checklist stays a
  * checklist, and completion is carried by `completedAt` rather than a boolean —
  * the field's presence *is* the done state, the same trick `pinned` uses.
  *
@@ -78,7 +103,12 @@ export type TodoPriority = 'P1' | 'P2' | 'P3'
  * older flat format reads back without any migration — a bare id/content/createdAt
  * entry is still a complete task.
  */
-export interface Todo {
+export interface Todo extends TodoDetails {
+  /** Only children checked by this ancestor reopen along with it. */
+  checkedBy?: string
+  /** A historical occurrence keeps its successor id even if reopened. */
+  nextId?: string
+  removed?: { at: string; parent: string | null; index: number }
   /** Stable unique id, minted client-side. */
   id: string
   /** The task title, plain — no tag or link syntax is parsed out of it. */
@@ -102,7 +132,7 @@ export interface Todo {
  * `undefined` leaves a field untouched, `null` clears it — a patch that only
  * ever set values could never un-set a description or a date.
  */
-export type TodoPatch = {
+export type TodoPatch = { [K in keyof TodoDetails]?: TodoDetails[K] | null } & {
   content?: string
   notes?: string | null
   priority?: TodoPriority | null

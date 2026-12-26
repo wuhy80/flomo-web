@@ -19,7 +19,6 @@ import {
   GitHubContentsStore,
   GitHubError,
   describeImportResult,
-  findTodo,
   isExternalMediaRef,
   nodeRef,
   parseMemosJson,
@@ -40,6 +39,7 @@ import type {
   ImageStats,
   SessionSnapshot,
   TodoQuickFields,
+  TodoBatch,
   UnlockOptions,
 } from './session.ts'
 
@@ -158,6 +158,14 @@ export class GitHubVaultSession implements FlomoSession {
   private async adopt(vault: FlomoVault): Promise<void> {
     vault.attachMediaStore(this.media)
     await this.drafts.load(vault, vault.all())
+    vault.canWriteTodoSource = (day, memo) => {
+      for (const slot of ['diary:' + day, 'memo:' + memo.id]) {
+        const draft = this.drafts.get(slot)
+        if (draft && !draft.submitted && draft.value !== memo.content) return false
+      }
+      void this.drafts.rememberVersion(memo.id, memo.content, false)
+      return true
+    }
     this.vault = vault
   }
 
@@ -217,13 +225,14 @@ export class GitHubVaultSession implements FlomoSession {
       }
     }
     const todos: Todo[] = this.vault ? this.vault.todos() : []
-    this.update({ memos, tags, todos, trashed: this.vault?.trashed() ?? [], ...patch })
+    this.update({ memos, tags, todos, todoTrash: this.vault?.todoTrash() ?? [],
+      canUndoTodos: this.vault?.canUndoTodos ?? false, trashed: this.vault?.trashed() ?? [], ...patch })
   }
 
   /** {@inheritDoc FlomoSession.refresh} */
   async refresh(): Promise<void> {
     this.drafts.close()
-    this.update({ status: 'probing', error: null, authFailed: false, memos: [], trashed: [], tags: [], todos: [] })
+    this.update({ status: 'probing', error: null, authFailed: false, memos: [], trashed: [], tags: [], todos: [], todoTrash: [], canUndoTodos: false })
     try {
       const exists = await FlomoVault.exists(this.store)
       this.vault = null
@@ -588,74 +597,96 @@ export class GitHubVaultSession implements FlomoSession {
     this.mutate((vault) => vault.pin(id, pinned))
   }
 
+  private changeTodos<T>(change: (vault: FlomoVault) => T): T {
+    return this.mutate((vault) => vault.changeTodos(() => change(vault)))
+  }
+
+  private createTask(vault: FlomoVault, fields: TodoQuickFields, parentId?: string | null): Todo {
+    const item = vault.addTodo(fields.content, parentId ?? null)
+    return vault.updateTodo(item.id, fields)
+  }
+
+  linkTodos(memoId: string, day: string, selected: number[]): number {
+    return this.changeTodos(vault => vault.linkTodos(memoId, day, selected))
+  }
+
+  batchTodos(action: TodoBatch): void {
+    if (action.type === 'undo') return this.mutate(vault => vault.undoTodos())
+    if (action.type === 'purge') return this.mutate(vault => vault.purgeTodo(action.id))
+    this.changeTodos(vault => {
+      switch (action.type) {
+        case 'add':
+          for (const { subtasks, ...fields } of action.rows.slice().reverse()) {
+            const item = this.createTask(vault, fields)
+            for (const title of subtasks?.slice().reverse() ?? []) vault.addTodo(title, item.id)
+          }
+          break
+        case 'edit': for (const id of action.ids) vault.updateTodo(id, action.patch); break
+        case 'complete': for (const id of action.ids) vault.toggleTodo(id, true); break
+        case 'restore': vault.restoreTodo(action.id); break
+        case 'duplicate': vault.duplicateTodo(action.id); break
+      }
+    })
+  }
+
   /** {@inheritDoc FlomoSession.addTodo} */
   addTodo(content: string, parentId?: string | null): void {
-    this.mutate((vault) => vault.addTodo(content, parentId ?? null))
+    this.changeTodos((vault) => vault.addTodo(content, parentId ?? null))
   }
 
   /** {@inheritDoc FlomoSession.addTodoFields} */
   addTodoFields(fields: TodoQuickFields, parentId?: string | null): Todo {
-    return this.mutate((vault) => {
-      const todo = vault.addTodo(fields.content, parentId ?? null)
-      // One dirty shard either way — the debounce coalesces the add and the
-      // patch into the same write, so the chips cost nothing on the wire.
-      const patch: TodoPatch = {}
-      if (fields.due !== undefined) patch.due = fields.due
-      if (fields.priority !== undefined) patch.priority = fields.priority
-      if (fields.notes !== undefined) patch.notes = fields.notes
-      if (Object.keys(patch).length > 0) vault.updateTodo(todo.id, patch)
-      return findTodo(vault.todos(), todo.id) ?? todo
-    })
+    return this.changeTodos(vault => this.createTask(vault, fields, parentId))
   }
 
   /** {@inheritDoc FlomoSession.updateTodo} */
   updateTodo(id: string, patch: TodoPatch): void {
-    this.mutate((vault) => vault.updateTodo(id, patch))
+    this.changeTodos((vault) => vault.updateTodo(id, patch))
   }
 
   /** {@inheritDoc FlomoSession.editTodo} */
   editTodo(id: string, content: string): void {
-    this.mutate((vault) => vault.editTodo(id, content))
+    this.changeTodos((vault) => vault.editTodo(id, content))
   }
 
   /** {@inheritDoc FlomoSession.toggleTodo} */
   toggleTodo(id: string, done?: boolean): void {
-    this.mutate((vault) => vault.toggleTodo(id, done))
+    this.changeTodos((vault) => vault.toggleTodo(id, done))
   }
 
   /** {@inheritDoc FlomoSession.removeTodo} */
   removeTodo(id: string): void {
-    this.mutate((vault) => vault.removeTodo(id))
+    this.changeTodos((vault) => vault.removeTodo(id))
   }
 
   /** {@inheritDoc FlomoSession.indentTodo} */
   indentTodo(id: string): void {
-    this.mutate((vault) => vault.indentTodo(id))
+    this.changeTodos((vault) => vault.indentTodo(id))
   }
 
   /** {@inheritDoc FlomoSession.outdentTodo} */
   outdentTodo(id: string): void {
-    this.mutate((vault) => vault.outdentTodo(id))
+    this.changeTodos((vault) => vault.outdentTodo(id))
   }
 
   /** {@inheritDoc FlomoSession.moveTodo} */
   moveTodo(id: string, dir: -1 | 1): void {
-    this.mutate((vault) => vault.moveTodo(id, dir))
+    this.changeTodos((vault) => vault.moveTodo(id, dir))
   }
 
   /** {@inheritDoc FlomoSession.moveTodoUnder} */
   moveTodoUnder(id: string, parentId: string): void {
-    this.mutate((vault) => vault.moveTodoUnder(id, parentId))
+    this.changeTodos((vault) => vault.moveTodoUnder(id, parentId))
   }
 
   /** {@inheritDoc FlomoSession.moveTodoBeside} */
   moveTodoBeside(id: string, targetId: string, side: 'before' | 'after'): void {
-    this.mutate((vault) => vault.moveTodoBeside(id, targetId, side))
+    this.changeTodos((vault) => vault.moveTodoBeside(id, targetId, side))
   }
 
   /** {@inheritDoc FlomoSession.clearCompletedTodos} */
   clearCompletedTodos(): void {
-    this.mutate((vault) => vault.clearCompletedTodos())
+    this.changeTodos((vault) => vault.clearCompletedTodos())
   }
 
   /** {@inheritDoc FlomoSession.importJson} */

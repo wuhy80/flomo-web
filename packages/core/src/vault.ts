@@ -42,7 +42,8 @@ import {
 import type { GitHubDirEntry } from './github.ts'
 import { EXTERNAL_MEDIA_PREFIX, isExternalMediaRef } from './r2.ts'
 import type { ExternalMediaStore } from './r2.ts'
-import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, stripCompleted, TODO_FILE, updateTodoAt } from './todos.ts'
+import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, collectCompleted, flattenTodos, insertAfterTodoAt, reopenAncestors, TODO_FILE, updateTodoAt } from './todos.ts'
+import { occurrenceDate, sourceRow, todoLinks } from './todo-schedule.ts'
 import type { TodoDocument } from './todos.ts'
 import { dayOf, monthOf } from './time.ts'
 import { archivedMediaName, mapMemoImages, storedImage, type ArchiveWriter } from './archive.ts'
@@ -210,6 +211,8 @@ export class FlomoVault {
   }
   /** The standalone checklist, in stored order; open tasks first, new at the top. */
   private todoItems: Todo[] = []
+  private removedTodos: Todo[] = []
+  private todoHistory: { active: Todo[]; removed: Todo[] }[] = []
   private todoSha: string | null = null
   private todosDirty = false
   /**
@@ -494,13 +497,17 @@ export class FlomoVault {
     // The checklist rides along with the same full load: one small document, so
     // an absent file simply means an empty list.
     this.todoItems = []
+    this.removedTodos = []
+    this.todoHistory = []
     this.todoSha = null
     this.todosDirty = false
     const todoFile = await this.store.readText(TODO_FILE)
     if (todoFile) {
       const doc = parseTodoDocument(todoFile.text)
       const plain = await openSealed(this.key, { iv: doc.iv, ct: doc.ct })
-      this.todoItems = parseTodoPlain(plain)
+      const tasks = parseTodoPlain(plain)
+      this.todoItems = reopenAncestors(tasks.filter((todo) => !todo.removed))
+      this.removedTodos = tasks.filter((todo) => todo.removed)
       this.todoSha = todoFile.sha
     }
 
@@ -804,6 +811,7 @@ export class FlomoVault {
     }
     copy.merge(notes.map(m => mapMemoImages(m, ref => paths.get(ref) ?? ref)))
     copy.todoItems = this.todoItems.slice()
+    copy.removedTodos = this.removedTodos.slice()
     copy.todosDirty = true
     copy.manualTags = this.manualTags.slice()
     copy.tagsDirty = true
@@ -964,6 +972,7 @@ export class FlomoVault {
     }
     this.memos.set(id, updated)
     this.markDirty(monthOf(existing.createdAt))
+    this.syncFromDiary(updated, existing)
     return updated
   }
 
@@ -1031,7 +1040,92 @@ export class FlomoVault {
    * debounce-and-flush pipeline, only ever landing in their own file.
    */
   private touchTodos(): void {
+    const beforeRepair = this.todoItems
+    this.todoItems = reopenAncestors(beforeRepair)
     this.todosDirty = true
+    if (this.todoItems !== beforeRepair) this.syncChecks(beforeRepair)
+  }
+
+  todoTrash(): Todo[] { return this.removedTodos.slice() }
+  get canUndoTodos(): boolean { return this.todoHistory.length > 0 }
+
+  /** The tree operations are immutable. A multi-row action needs one pair of
+   * references, never a plaintext history file or a snapshot of the diary. */
+  changeTodos<T>(run: () => T): T {
+    const prior = { active: this.todoItems, removed: this.removedTodos }
+    const result = run()
+    if (prior.active !== this.todoItems || prior.removed !== this.removedTodos) {
+      this.todoHistory.push(prior)
+      if (this.todoHistory.length > 30) this.todoHistory.shift()
+    }
+    return result
+  }
+
+  undoTodos(): void {
+    const prior = this.todoHistory.pop()
+    if (!prior) return
+    const before = this.todoItems
+    this.todoItems = prior.active
+    this.removedTodos = prior.removed
+    this.syncChecks(before)
+    this.touchTodos()
+  }
+
+  /** The host can veto a write when another editor has a pending draft. */
+  canWriteTodoSource?: (day: string, memo: Memo) => boolean
+
+  private syncChecks(before: Todo[]): void {
+    const old = new Map(flattenTodos(before).map(({ todo }) => [todo.id, !!todo.completedAt]))
+    for (const { todo } of flattenTodos(this.todoItems)) {
+      const ref = todo.source
+      if (!ref || !old.has(todo.id) || old.get(todo.id) === !!todo.completedAt) continue
+      const memo = this.memos.get(ref.memoId)
+      if (!memo || memo.deletedAt !== undefined || !memo.tags.includes('日记/' + ref.day.replaceAll('-', '/'))) continue
+      const row = sourceRow(todoLinks(memo.id, ref.day, memo.content), ref)
+      if (!row || row.done === !!todo.completedAt) continue
+      const lines = memo.content.split('\n')
+      const line = lines[row.line]
+      if (!line?.startsWith(row.prefix) || this.canWriteTodoSource?.(ref.day, memo) === false) continue
+      lines[row.line] = row.prefix.replace(/\[[ xX]\]/, todo.completedAt ? '[x]' : '[ ]') + line.slice(row.prefix.length)
+      this.memos.set(memo.id, { ...memo, content: lines.join('\n'), updatedAt: new Date().toISOString() })
+      this.markDirty(monthOf(memo.createdAt))
+    }
+  }
+
+  private syncFromDiary(memo: Memo, previous: Memo): void {
+    const linked = flattenTodos(this.todoItems).filter(({ todo }) => todo.source?.memoId === memo.id)
+    if (!linked.length) return
+    const days = new Set(linked.map(({ todo }) => todo.source!.day))
+    for (const day of days) {
+      if (!memo.tags.includes('日记/' + day.replaceAll('-', '/'))) continue
+      const rows = todoLinks(memo.id, day, memo.content)
+      const before = todoLinks(memo.id, day, previous.content)
+      for (const { todo } of linked) {
+        const row = sourceRow(rows, todo.source!)
+        if (!row || row.done === sourceRow(before, todo.source!)?.done) continue
+        // A subsequent diary edit must never be undone by an older TODO action.
+        this.todoHistory = []
+        this.toggleTodo(todo.id, row.done)
+      }
+    }
+  }
+
+  /** Import explicit diary selections, ignoring an existing link or an ambiguous row. */
+  linkTodos(memoId: string, day: string, selected: number[]): number {
+    const memo = this.memos.get(memoId)
+    if (!memo || memo.deletedAt !== undefined || !memo.tags.includes('日记/' + day.replaceAll('-', '/'))) return 0
+    const rows = todoLinks(memoId, day, memo.content)
+    const existing = flattenTodos([...this.todoItems, ...this.removedTodos])
+    let added = 0
+    for (const row of rows.slice().reverse()) {
+      if (!selected.includes(row.source.at) || !sourceRow(rows, row.source)) continue
+      if (existing.some(({ todo }) => todo.source && sourceRow(rows, todo.source) === row)) continue
+      const item = this.addTodo(row.source.text)
+      this.updateTodo(item.id, { source: row.source, plan: day })
+      if (row.done) this.toggleTodo(item.id, true)
+      added++
+    }
+    return added
   }
 
   /**
@@ -1074,6 +1168,17 @@ export class FlomoVault {
     if (patch.due !== undefined) {
       if (patch.due === null || patch.due === '') delete updated.due
       else updated.due = patch.due
+    }
+    for (const key of ['plan', 'time', 'remind', 'repeat', 'project', 'tags', 'source'] as const) {
+      const value = patch[key]
+      if (value === undefined) continue
+      if (!value || (Array.isArray(value) && !value.length)) delete updated[key]
+      else Object.assign(updated, { [key]: value })
+    }
+    if (!updated.time || !(updated.plan || updated.due)) delete updated.remind
+    if ((patch.plan !== undefined || (!updated.plan && patch.due !== undefined)) && updated.repeat?.anchor) {
+      updated.repeat = { ...updated.repeat }
+      delete updated.repeat.anchor
     }
     this.todoItems = updateTodoAt(this.todoItems, id, () => updated)
     this.touchTodos()
@@ -1172,8 +1277,8 @@ export class FlomoVault {
   }
 
   /**
-   * Complete or reopen a task. Completing a parent retires its whole subtree
-   * with it; reopening revives the subtree the same way.
+   * Completing a parent checks its open descendants. Reopening preserves
+   * independently completed work, and makes all ancestors reachable again.
    * @param id - the todo to change.
    * @param done - the new value; omitted toggles.
    * @returns the updated todo.
@@ -1184,36 +1289,100 @@ export class FlomoVault {
     if (todo === null) throw new Error(`找不到 todo：${id}`)
     const next = done ?? todo.completedAt === undefined
     if (next === (todo.completedAt !== undefined)) return todo
-    const updated = setTodoDone(todo, next, new Date().toISOString())
-    this.todoItems = updateTodoAt(this.todoItems, id, () => updated)
+    const before = this.todoItems
+    const stamp = new Date().toISOString()
+    const updated = setTodoDone(todo, next, stamp)
+    this.todoItems = reopenAncestors(updateTodoAt(before, id, () => updated))
+    if (next) {
+      const previouslyDone = new Set(flattenTodos([todo]).filter((e) => e.todo.completedAt).map((e) => e.todo.id))
+      for (const entry of flattenTodos([updated])) {
+        const task = entry.todo
+        if (!task.repeat || task.nextId || previouslyDone.has(task.id)) continue
+        // A repeating parent carries its subtree as a unit. Its children must
+        // not also create independent copies on the same completion.
+        if (entry.parents.some((p) => p.repeat)) continue
+        const copy = this.freshTask(task, stamp)
+        Object.assign(copy, occurrenceDate(task, dayOf(new Date(stamp))))
+        const parent = flattenTodos(before).find((e) => e.todo.id === task.id)?.parents.at(-1)
+        this.todoItems = updateTodoAt(this.todoItems, task.id, (t) => ({ ...t, nextId: copy.id }))
+        this.todoItems = insertTodoAt(this.todoItems, copy, parent && !findTodo(this.todoItems, parent.id)?.completedAt ? parent.id : null)
+      }
+    }
+    this.syncChecks(before)
     this.touchTodos()
-    return updated
+    return findTodo(this.todoItems, id)!
   }
 
-  /**
-   * Delete one task and its whole subtree, from any depth.
-   * @param id - the todo to remove.
-   * @returns true when something was removed.
-   */
+  private freshTask(todo: Todo, stamp: string): Todo {
+    const copy = { ...todo, id: this.newId(), createdAt: stamp }
+    delete copy.source
+    delete copy.checkedBy
+    delete copy.completedAt
+    delete copy.nextId
+    delete copy.removed
+    if (todo.children) copy.children = todo.children.map((child) => this.freshTask(child, stamp))
+    return copy
+  }
+
+  duplicateTodo(id: string): void {
+    const task = findTodo(this.todoItems, id)
+    if (!task) return
+    const copy = this.freshTask(task, new Date().toISOString())
+    copy.content += '（副本）'
+    this.todoItems = insertAfterTodoAt(this.todoItems, id, copy)
+    this.touchTodos()
+  }
+
   removeTodo(id: string): boolean {
-    const [next, removed] = removeTodoAt(this.todoItems, id)
-    if (!removed) return false
-    this.todoItems = next
+    const entry = flattenTodos(this.todoItems).find((e) => e.todo.id === id)
+    if (!entry) return false
+    const parent = entry.parents.at(-1)
+    const index = (parent?.children ?? this.todoItems).indexOf(entry.todo)
+    const removed = { at: new Date().toISOString(), parent: parent?.id ?? null, index }
+    this.removedTodos = [{ ...entry.todo, removed }, ...this.removedTodos]
+    this.todoItems = removeTodoAt(this.todoItems, id)[0]
+    if (parent?.children?.length === 1) {
+      this.todoItems = updateTodoAt(this.todoItems, parent.id, (task) => {
+        const leaf = { ...task }
+        delete leaf.children
+        return leaf
+      })
+    }
     this.touchTodos()
     return true
   }
 
-  /**
-   * Drop every completed task, completed parents taking their subtrees along.
-   * @returns how many tasks were removed, subtree members included.
-   */
+  restoreTodo(id: string): void {
+    const task = this.removedTodos.find((item) => item.id === id)
+    if (!task?.removed || findTodo(this.todoItems, id)) return
+    const { removed, ...restored } = task
+    const parent = removed.parent && findTodo(this.todoItems, removed.parent)
+    const insert = (rows: Todo[]) => {
+      const copy = rows.slice()
+      copy.splice(removed.index, 0, restored)
+      return copy
+    }
+    this.todoItems = parent
+      ? updateTodoAt(this.todoItems, parent.id, (item) => ({ ...item, children: insert(item.children ?? []) }))
+      : insert(this.todoItems)
+    this.removedTodos = this.removedTodos.filter((item) => item.id !== id)
+    this.touchTodos()
+  }
+
+  purgeTodo(id: string): void {
+    this.removedTodos = this.removedTodos.filter((item) => item.id !== id)
+    this.todoHistory = []
+    this.touchTodos()
+  }
+
   clearCompletedTodos(): number {
-    const [next, dropped] = stripCompleted(this.todoItems)
-    if (dropped > 0) {
-      this.todoItems = next
+    const { active, removed } = collectCompleted(this.todoItems, new Date().toISOString())
+    if (removed.length) {
+      this.todoItems = active
+      this.removedTodos = [...removed, ...this.removedTodos]
       this.touchTodos()
     }
-    return dropped
+    return flattenTodos(removed).length
   }
 
   /** @returns the shard months with unsaved changes. */
@@ -1313,7 +1482,9 @@ export class FlomoVault {
       // month of notes. The write joins the same chained run as the shards, so
       // overlapping flushes still cannot interleave.
       if (this.todosDirty) {
-        const body = await seal(this.key, JSON.stringify(this.todoItems))
+        const active = this.todoItems
+        const removed = this.removedTodos
+        const body = await seal(this.key, JSON.stringify([...active, ...removed]))
         const doc: TodoDocument = {
           v: 1,
           iv: body.iv,
@@ -1325,7 +1496,7 @@ export class FlomoVault {
           message: 'flomo: update todo',
         })
         this.todoSha = sha
-        this.todosDirty = false
+        this.todosDirty = active !== this.todoItems || removed !== this.removedTodos
       }
 
       // The hand-added tag vocabulary, same envelope as the checklist.
