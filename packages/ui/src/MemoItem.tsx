@@ -342,6 +342,7 @@ export function MemoItem({
         <div className="fl-memo-edit">
           <EditorMode outline={outline} change={(enabled) => { suggestions.close(); setOutline(enabled) }} busy={busyImage} />
           {outline ? <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts}
+            onOpen={onOpen} onLinkClick={onLinkClick}
             tags={knownTags} memos={recentMemos} submit={commit}
             beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} /> : <textarea
             ref={editArea}

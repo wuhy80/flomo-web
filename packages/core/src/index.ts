@@ -32,9 +32,12 @@ export type { KdfParams, NewVault, Sealed } from './crypto.ts'
 export { isInsideFence, parseBlocks, parseListLine, proseText } from './blocks.ts'
 export type { Block, ListItem, TableAlign } from './blocks.ts'
 export {
-  readOutline, writeOutline, outlineIndex, outlineItem, moveBranch, insertSibling, removeEmptyItem, toggleOutlineTask,
+  readOutline, writeOutline, outlineIndex, outlineItem, moveBranch, insertSibling, removeEmptyItem, deleteBranches, toggleOutlineTask,
 } from './outline.ts'
 export type { OutlineDocument, OutlineRow, OutlinePosition, OutlineMove } from './outline.ts'
+export { addChild, selectedBranches, branchMarkdown, moveBranches } from './outline-operations.ts'
+export { nodeRef, readNodeRef, addressOf, findAddress } from './node-reference.ts'
+export type { NodeAddress } from './node-reference.ts'
 
 export { stringifyTable, tableRangeAt } from './tables.ts'
 export type { TableRange } from './tables.ts'

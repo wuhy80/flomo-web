@@ -28,7 +28,8 @@ import {
   parseTags,
   tagKey,
 } from '@flomo/core'
-import type { Memo } from '@flomo/core'
+import { readNodeRef } from '@flomo/core'
+import type { Memo, NodeAddress } from '@flomo/core'
 
 import { Composer } from './Composer.tsx'
 import { diaryTemplate, withTemplate } from './outline-settings.ts'
@@ -170,6 +171,7 @@ export function FlomoApp({
     return { kind: 'all' }
   })
   const [query, setQuery] = useState('')
+  const [locator, setLocator] = useState<NodeAddress>()
   const [pageSize, setPageSize] = useState(loadPageSize)
   const [page, setPage] = useState(() => routing === 'hash' && typeof location !== 'undefined'
     ? readPage(new URLSearchParams(location.hash.slice(1)).get('page')) : 1)
@@ -425,7 +427,7 @@ export function FlomoApp({
     const tag = diaryTagOf(dayOf(new Date()))
     const slot = `diary:${diaryDayOf(tag)}`
     if (!session.drafts?.get(slot) && !diaryFor(snapshot.memos, tag)) {
-      const template = diaryTemplate(session.drafts)
+      const template = diaryTemplate(session.drafts, slot.slice(6))
       const created = session.add(template.automatic ? withTemplate('', slot, template.text) : `#${tag}`)
       if (created && session.drafts) {
         void session.drafts.put(slot, {
@@ -514,10 +516,19 @@ export function FlomoApp({
     setQuery('')
   }, [])
 
+  const openDiary = useCallback((day: string, address?: NodeAddress) => {
+    if (!diaryDayOf(diaryTagOf(day))) return
+    setLocator(address)
+    setView({ kind: 'tag', tag: diaryTagOf(day) })
+    setQuery('')
+  }, [routing])
+
   const handleOpen = useCallback((id: string) => {
+    const address = readNodeRef(id)
+    if (address) return openDiary(address.day, address)
     setView({ kind: 'focus', id })
     setQuery('')
-  }, [])
+  }, [openDiary])
 
   // 批注: pull the user back to the capture box with the referenced memo's
   // link already in it — flomo's flow, exactly.
@@ -804,6 +815,10 @@ export function FlomoApp({
             <Composer
               // The first autosave creates an id. Keep the editor and caret in place.
               key={view.tag}
+              navigation={{ open: openDiary, target: locator?.day === diarySlot.slice(6) ? locator : undefined,
+                consumed: () => setLocator(undefined) }}
+              onOpen={handleOpen}
+              onLinkClick={handleLinkClick}
               draftSlot={diarySlot}
               drafts={session.drafts}
               autosave={session.drafts ? handleDiarySave : undefined}
@@ -821,6 +836,8 @@ export function FlomoApp({
           ) : showsComposer(view) ? (
             <Composer
               key={session.drafts?.captureSlot}
+              onOpen={handleOpen}
+              onLinkClick={handleLinkClick}
               draftSlot={session.drafts?.captureSlot}
               onSubmit={handleAdd}
               drafts={session.drafts}

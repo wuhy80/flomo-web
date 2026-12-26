@@ -18,6 +18,9 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode } from './EditorMode.tsx'
+import { DiaryTools } from './DiaryTools.tsx'
+import type { DiaryNavigation } from './DiaryTools.tsx'
+import { appendToDay } from './diary-review.ts'
 import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
@@ -34,6 +37,9 @@ import type { Memo, TagStat } from '@flomo/core'
 const MAX_HEIGHT = 320
 
 export interface ComposerProps {
+  navigation?: DiaryNavigation
+  onOpen?: (id: string) => void
+  onLinkClick?: (name: string) => void
   drafts?: EditorDrafts
   draftSlot?: string
   autosave?: (text: string, base: string) => void
@@ -83,6 +89,9 @@ export interface ComposerProps {
  * @returns the composer element.
  */
 export function Composer({
+  navigation,
+  onOpen,
+  onLinkClick,
   drafts,
   draftSlot = 'capture',
   autosave,
@@ -102,7 +111,12 @@ export function Composer({
 }: ComposerProps): React.ReactElement {
   const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', autosave)
   const { value, setValue, sent } = draft
-  const [outline, setOutline] = useState(() => tall && drafts?.preference<boolean>('outline-mode', false) === true)
+  const [outline, setOutline] = useState(() => !!navigation?.target || (tall && drafts?.preference<boolean>('outline-mode', false) === true))
+  const [writing, setWriting] = useState(false)
+  const day = draftSlot.slice(6)
+  useEffect(() => {
+    if (navigation?.target) setOutline(true)
+  }, [navigation?.target])
   const switchMode = (enabled: boolean) => {
     setOutline(enabled)
     suggestions.close()
@@ -145,8 +159,16 @@ export function Composer({
     lastPreset.current = preset
   }, [preset, commitValue, outline])
   useEffect(() => {
-    if (autoFocus) textarea.current?.focus()
-  }, [autoFocus, outline])
+    const field = textarea.current
+    if (!field) return
+    if (autoFocus) field.focus()
+    if (!tall || !drafts) return
+    const saved = drafts.preference<{ caret: number; scroll: number; context: string } | null>('markdown:' + draftSlot, null)
+    if (saved && field.value.slice(Math.max(0, saved.caret - 12), saved.caret + 12) === saved.context) {
+      field.setSelectionRange(saved.caret, saved.caret)
+      field.scrollTop = saved.scroll
+    }
+  }, [autoFocus, outline, tall, drafts, draftSlot])
 
   useEffect(() => {
     // Runs on mount and again whenever the token changes, so a host can both ask
@@ -303,10 +325,22 @@ export function Composer({
   const canSend = value.trim().length > 0 && !disabled
 
   return (
-    <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'}>
-      <EditorMode outline={outline} change={switchMode} busy={busyImage}
+    <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'} data-writing={writing}
+      onKeyDown={(e) => {
+        if (writing && e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented) setWriting(false)
+      }}>
+      {tall && navigation && !writing && <DiaryTools day={day} text={value} memos={recentMemos} drafts={drafts}
+        navigation={navigation} busy={busyImage} append={(extra) => {
+          const text = appendToDay({ day, text: value }, extra)
+          if (text === null) return false
+          setValue(text)
+          return true
+        }} />}
+      <EditorMode outline={outline} change={switchMode} busy={busyImage} writing={writing}
+        toggleWriting={() => setWriting(!writing)}
         diary={tall ? { drafts, slot: draftSlot, value, setValue } : undefined} />
       {outline ? <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
+        navigation={navigation} onOpen={onOpen} onLinkClick={onLinkClick} writing={writing}
         tags={knownTags} memos={recentMemos} submit={() => void submit()}
         beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} /> : <textarea
         ref={textarea}
@@ -320,7 +354,15 @@ export function Composer({
         onCompositionEnd={draft.onCompositionEnd}
         onClick={suggestions.sync}
         onSelect={suggestions.sync}
-        onBlur={suggestions.close}
+        onBlur={(e) => {
+          suggestions.close()
+          if (!tall || !drafts) return
+          const field = e.currentTarget
+          const caret = field.selectionEnd
+          void drafts.savePreference('markdown:' + draftSlot, {
+            caret, scroll: field.scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
+          })
+        }}
         onPaste={onPaste}
         placeholder={placeholder}
         aria-label="记录一条 MEMO"

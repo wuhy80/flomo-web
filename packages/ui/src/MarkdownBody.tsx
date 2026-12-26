@@ -13,7 +13,7 @@ import type * as React from 'react'
 import { useCallback, useEffect, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 
-import { parseBlocks, tokenizeInline } from '@flomo/core'
+import { parseBlocks, readNodeRef, tokenizeInline } from '@flomo/core'
 import type { Block, InlineToken, ListItem } from '@flomo/core'
 
 import { ImageLightbox, ImageZoomContext, useImageZoom } from './ImageLightbox.tsx'
@@ -229,10 +229,10 @@ function renderTokens(
             key={key}
             type="button"
             className="fl-memo-ref"
-            title="查看关联的 MEMO"
+              title={readNodeRef(token.value) ? '查看日记原条目' : '查看关联的 MEMO'}
             onClick={() => onMemoOpen(token.value)}
           >
-            MEMO&gt;
+              {readNodeRef(token.value)?.day ?? 'MEMO'}&gt;
           </button>
         )
       case 'strong':

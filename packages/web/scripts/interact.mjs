@@ -94,7 +94,7 @@ try {
   // Exercise the actual focused field. Refocusing before each key would mask
   // both the toolbar losing the caret and Tab moving to the file picker.
   const press = async (key, modifiers = 0) => {
-    const codes = { Tab: 9, Enter: 13, ArrowUp: 38, ArrowDown: 40, b: 66 }
+    const codes = { Tab: 9, Enter: 13, ArrowUp: 38, ArrowDown: 40, ArrowRight: 39, b: 66 }
     const event = { key, code: key === 'b' ? 'KeyB' : key, windowsVirtualKeyCode: codes[key], modifiers }
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event })
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
@@ -346,6 +346,26 @@ try {
   await app.clickLabel('Markdown')
   check(await app.evaluate('document.querySelector(".fl-composer-tall textarea").value') === '- 计划\n  - [ ] 复盘\n  - 生活',
     'Tab moves a whole branch and switching modes preserves hidden Markdown')
+  await app.clickLabel('大纲')
+  await app.clickLabel('只看一级')
+  await app.clickLabel('查找')
+  await app.replaceText('.fl-find input', '复盘')
+  await app.waitFor('document.querySelector(".fl-outline-snippet mark")?.textContent === "复盘"', 'highlighting a folded search result')
+  await app.clickLabel('定位')
+  await expectEditor('复盘', 'search reveals and focuses a hidden item')
+  await press('ArrowRight', 2)
+  await app.cdp.send('Input.insertText', { text: '整理资料' })
+  await expectEditor('整理资料', 'Ctrl+Right creates a focused child')
+  await app.clickLabel('拖动复盘')
+  await app.clickLabel('AI 提取待办')
+  check(await app.evaluate('document.querySelector(".fl-day-panel textarea").value') === '- [ ] 复盘\n  - 整理资料',
+    'the AI preview contains only the selected branch')
+  check(await app.evaluate('(window.__aiCalls ?? []).length') === 0, 'preview never invokes an AI provider')
+  await app.clickLabel('取消')
+  await app.clickLabel('跨日汇总')
+  await app.clickLabel('任务')
+  check(await app.evaluate('document.querySelector(".fl-day-hit")?.textContent.includes("复盘") === true'),
+    'the review includes tasks from the active day')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

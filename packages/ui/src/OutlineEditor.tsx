@@ -1,9 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, KeyboardEvent } from 'react'
 import {
-  insertSibling, moveBranch, outlineIndex, outlineItem, readOutline, removeEmptyItem, toggleOutlineTask, writeOutline,
+  addChild, addressOf, branchMarkdown, deleteBranches, findAddress, flattenTokens, insertSibling, moveBranches,
+  nodeRef, outlineIndex, outlineItem, readNodeRef, readOutline, removeEmptyItem, selectedBranches, tokenizeInline,
+  toggleOutlineTask, writeOutline,
 } from '@flomo/core'
-import type { Memo, OutlineDocument, OutlineMove, OutlineRow, TagStat } from '@flomo/core'
+import type { Memo, NodeAddress, OutlineDocument, OutlineMove, OutlineRow, TagStat } from '@flomo/core'
+import { OutlineAi } from './OutlineAi.tsx'
+import type { AiAction } from './OutlineAi.tsx'
+import type { DiaryNavigation } from './DiaryTools.tsx'
+import { appendToDay } from './diary-review.ts'
+import type { Bookmark } from './diary-review.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
@@ -11,6 +18,10 @@ import { createFormatTools } from './format-tools.ts'
 import { diaryTagOf } from './views.ts'
 
 interface Props {
+  writing?: boolean
+  navigation?: DiaryNavigation
+  onOpen?: (id: string) => void
+  onLinkClick?: (name: string) => void
   value: string
   slot: string
   drafts?: EditorDrafts
@@ -87,7 +98,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste }: {
         onKeyDown={(e) => {
           softBreak.current = e.shiftKey && e.key === 'Enter'
           if (composing(e) || (!raw && suggestions.handleKey(e))) return
-          if ((e.ctrlKey || e.metaKey) && e.key !== 'Enter' && e.key.toLowerCase() !== 'z' && e.key.toLowerCase() !== 'y') {
+          if ((e.ctrlKey || e.metaKey) && !['Enter', 'ArrowRight', 'z', 'y'].includes(e.key.length === 1 ? e.key.toLowerCase() : e.key)) {
             if (!raw) handleEditorKey(e, edit, tools)
             return
           }
@@ -106,6 +117,8 @@ function initial(value: string, tag?: string): OutlineDocument {
 }
 
 interface Frame { doc: OutlineDocument; selected: number; value: string }
+interface Snapshot extends Frame { zoom: number | null; hide: boolean; folds: Set<number> }
+interface Cursor extends NodeAddress { caret: number; zoom?: NodeAddress }
 
 export function OutlineEditor(props: Props) {
   const { drafts, slot, value, change, submit } = props
@@ -118,12 +131,30 @@ export function OutlineEditor(props: Props) {
   const seq = useRef(rows.length)
   const container = useRef<HTMLDivElement>(null)
   const pendingFocus = useRef<{ id: number; caret?: number } | null>(null)
-  const undo = useRef<Frame[]>([])
-  const redo = useRef<Frame[]>([])
+  const undo = useRef<Snapshot[]>([])
+  const redo = useRef<Snapshot[]>([])
   const lastEdit = useRef({ id: -1, time: 0 })
   const [zoom, setZoom] = useState<number | null>(null)
   const [hide, setHide] = useState(false)
   const [notice, setNotice] = useState('')
+  const [menu, setMenu] = useState<number | null>(null)
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const [picking, setPicking] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [hover, setHover] = useState<number | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [query, setQuery] = useState('')
+  const [match, setMatch] = useState(0)
+  const searchField = useRef<HTMLInputElement>(null)
+  const [ai, setAi] = useState<{ action: AiAction; text: string }>()
+  const [clipboard, setClipboard] = useState('')
+  const day = slot.slice(6)
+  const resetSelection = () => {
+    setMenu(null)
+    setPicked(new Set())
+    setPicking(false)
+    setDeleting(false)
+  }
   const [drop, setDrop] = useState<{ id: number; where: OutlineMove } | null>(null)
   const dragging = useRef<number | null>(null)
   const [folds, setFolds] = useState(() => {
@@ -131,7 +162,14 @@ export function OutlineEditor(props: Props) {
     return new Set(saved.filter(([i, text]) => rows[i]?.text === text).map(([i]) => rows[i]!.id))
   })
   const current = rows.findIndex((r) => r.id === selected)
-  const root = rows.findIndex((r) => r.id === zoom)
+  const needle = query.trim().toLowerCase()
+  const matches = useMemo(() => needle ? rows.flatMap((r, i) => r.text.toLowerCase().includes(needle) ? [i] : []) : [], [rows, needle])
+  const matchIndex = matches.length ? match % matches.length : 0
+  const matched = matches[matchIndex]
+  const highlights = new Set(matches)
+  const lineage = new Set<number>()
+  for (let i = hover ?? current; index[i]; i = index[i]!.parent) lineage.add(i)
+  const root = needle ? -1 : rows.findIndex((r) => r.id === zoom)
   const begin = root + 1
   const end = index[root]?.end ?? rows.length
   const depth = (index[root]?.depth ?? -1) + 1
@@ -141,11 +179,19 @@ export function OutlineEditor(props: Props) {
   const directory: number[] = []
   for (let i = begin; i < end; i++) {
     const row = rows[i]!
-    if (hide && row.task) { i = index[i]!.end - 1; continue }
+    if (!needle && hide && row.task) { i = index[i]!.end - 1; continue }
     if (index[i]!.depth === depth && row.kind !== 'block' && row.text.trim()) directory.push(i)
     visible.push(i)
-    if (folds.has(row.id)) i = index[i]!.end - 1
+    if (!needle && folds.has(row.id)) i = index[i]!.end - 1
   }
+  const batch = useMemo(() => selectedBranches(rows, picking ? picked : new Set([selected])), [rows, picking, picked, selected])
+  const batchIds = new Set(batch.all.map((r) => r.id))
+  const first = batch.roots[0] ?? -1
+  const last = batch.roots.at(-1) ?? -1
+  const here = current >= 0 && diary ? addressOf(day, rows, current) : null
+  const stars = menu !== null ? drafts?.preference<Bookmark[]>('node-stars', []) ?? [] : []
+  const starred = here && stars.find((b) => b.day === day && findAddress(rows, b) === current)
+  const snapshot = (): Snapshot => ({ ...frame, zoom, hide, folds })
 
   // Discard stale editor state when the conflict/restore control loads another version.
   useEffect(() => {
@@ -158,6 +204,10 @@ export function OutlineEditor(props: Props) {
     setFolds(new Set())
     setZoom(null)
     setHide(false)
+    resetSelection()
+    setQuery('')
+    setAi(undefined)
+    setNotice('')
   }, [value, frame.value, tag])
 
   const savedFolds = useRef('')
@@ -188,19 +238,76 @@ export function OutlineEditor(props: Props) {
     focusField(id, caret)
   })
   useLayoutEffect(() => {
+    const cursor = diary && drafts?.preference<Cursor | null>('cursor:' + slot, null)
+    if (cursor && !props.navigation?.target) {
+      const at = findAddress(rows, cursor)
+      if (at >= 0) {
+        const zoomAt = cursor.zoom ? findAddress(rows, cursor.zoom) : -1
+        if (zoomAt >= 0 && at > zoomAt && at < index[zoomAt]!.end) setZoom(rows[zoomAt]!.id)
+        if (visible.includes(at) || zoomAt >= 0) {
+          setFrame({ ...frame, selected: rows[at]!.id })
+          focus(rows[at]!.id, cursor.caret)
+          return
+        }
+      }
+    }
     container.current?.querySelector('textarea')?.focus({ preventScroll: true })
   }, [])
+  const remember = (field: HTMLTextAreaElement) => {
+    if (!drafts || !diary || needle) return
+    const at = rows.findIndex((row) => row.id === Number(field.dataset.node))
+    if (at < 0) return
+    const cursor: Cursor = { ...addressOf(day, rows, at), caret: field.selectionEnd,
+      zoom: root >= 0 ? addressOf(day, rows, root) : undefined }
+    void drafts.savePreference('cursor:' + slot, cursor)
+  }
+  const reveal = (at: number, caret = 0) => {
+    setZoom(null)
+    setHide(false)
+    setQuery('')
+    setSearching(false)
+    resetSelection()
+    const expanded = new Set(folds)
+    for (let i = at; i >= 0; i = index[i]!.parent) expanded.delete(rows[i]!.id)
+    setFolds(expanded)
+    setFrame({ ...frame, selected: rows[at]!.id })
+    focus(rows[at]!.id, caret)
+  }
+  const target = props.navigation?.target
+  useLayoutEffect(() => {
+    if (!target || target.day !== day || frame.value !== value) return
+    const at = findAddress(rows, target)
+    if (at >= 0) { reveal(at); setNotice('') }
+    else setNotice('原条目已修改或移除，已打开当天日记。')
+    props.navigation?.consumed()
+  }, [target, day, frame.value, value])
+  useLayoutEffect(() => {
+    if (matched === undefined) return
+    container.current?.querySelector('[data-match="current"]')?.scrollIntoView({ block: 'nearest' })
+  }, [matched, needle])
+  useLayoutEffect(() => { if (searching) searchField.current?.focus() }, [searching])
+  const closeSearch = () => {
+    setQuery('')
+    setSearching(false)
+    if (current >= 0) focus(selected)
+  }
+  const nextMatch = (step: number) => {
+    if (matches.length) setMatch((matchIndex + step + matches.length) % matches.length)
+  }
   const commit = (next: OutlineRow[], id: number, typing = false, caret?: number) => {
     const updated = { ...doc, rows: next }
     const text = writeOutline(updated)
     const now = Date.now()
     if (!typing || lastEdit.current.id !== id || now - lastEdit.current.time > 750) {
-      undo.current.push(frame)
+      undo.current.push(snapshot())
       if (undo.current.length > 80) undo.current.shift()
     }
     lastEdit.current = { id: typing ? id : -1, time: now }
     redo.current = []
     setFrame({ doc: updated, selected: id, value: text })
+    setMenu(null)
+    setDeleting(false)
+    if (typing && picking) resetSelection()
     setNotice('')
     change(text)
     if (!typing) focus(id, caret)
@@ -209,11 +316,13 @@ export function OutlineEditor(props: Props) {
     const next = (forward ? redo : undo).current.pop()
     if (!next) return
     const other = forward ? undo : redo
-    other.current.push(frame)
+    other.current.push(snapshot())
     lastEdit.current.id = -1
-    setZoom(null)
-    setHide(false)
-    setFolds(new Set())
+    setZoom(next.zoom)
+    setHide(next.hide)
+    setFolds(next.folds)
+    resetSelection()
+    setQuery('')
     setFrame(next)
     change(next.value)
     focus(next.selected)
@@ -229,6 +338,8 @@ export function OutlineEditor(props: Props) {
     return next
   })
   const toggle = (i: number) => {
+    setMenu(null)
+    setDeleting(false)
     const row = rows[i]!
     const next = new Set(folds)
     if (next.has(row.id)) next.delete(row.id)
@@ -237,16 +348,20 @@ export function OutlineEditor(props: Props) {
     setFrame({ ...frame, selected: row.id })
   }
   const go = (i: number) => {
+    resetSelection()
+    setQuery('')
+    setSearching(false)
     setZoom(rows[i]?.id ?? null)
     setNotice('')
-    const child = i < 0 || index[i]!.end > i + 1 ? rows[i + 1] : undefined
-    setFrame({ ...frame, selected: child?.id ?? -1 })
-    if (child) focus(child.id, 0)
+    const firstChild = i < 0 || index[i]!.end > i + 1 ? rows[i + 1] : undefined
+    setFrame({ ...frame, selected: firstChild?.id ?? -1 })
+    if (firstChild) focus(firstChild.id, 0)
     else container.current?.focus({ preventScroll: true })
     if (container.current) container.current.scrollTop = 0
   }
   const move = (i: number, target: number, where: OutlineMove, caret?: number) => {
-    const next = moveBranch(rows, i, target, where)
+    const group = picking && batchIds.has(rows[i]!.id) ? picked : new Set([rows[i]!.id])
+    const next = moveBranches(rows, group, target, where)
     if (!next) {
       setNotice('无法移动到这里，请选择同级位置或列表父项。')
       return
@@ -263,6 +378,7 @@ export function OutlineEditor(props: Props) {
     return -1
   }
   const act = (i: number, action: Action, caret?: number) => {
+    if (picking) i = action === 'down' ? last : first
     if (!visible.includes(i)) return
     const parent = index[i]!.parent
     if (action === 'left') {
@@ -271,6 +387,83 @@ export function OutlineEditor(props: Props) {
     }
     const target = neighbor(i, action === 'down' ? 1 : -1)
     if (target >= 0) move(i, target, action === 'right' ? 'inside' : action === 'up' ? 'before' : 'after', caret)
+  }
+  const choose = (i: number, range = false) => {
+    const chosen = new Set(picked)
+    if (range && current >= 0) {
+      for (const n of visible) {
+        if (n >= Math.min(i, current) && n <= Math.max(i, current)) chosen.add(rows[n]!.id)
+      }
+    } else if (chosen.has(rows[i]!.id)) chosen.delete(rows[i]!.id)
+    else chosen.add(rows[i]!.id)
+    setMenu(null)
+    setDeleting(false)
+    setPicking(true)
+    setPicked(chosen)
+    if (!range) setFrame({ ...frame, selected: rows[i]!.id })
+  }
+  const child = (i: number) => {
+    const id = ++seq.current
+    const next = addChild(rows, i, id)
+    if (!next) return
+    resetSelection()
+    expand(rows[i]!.id)
+    commit(next, id)
+  }
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setNotice('已复制到剪贴板')
+    } catch {
+      setClipboard(text)
+    }
+    setMenu(null)
+  }
+  const remove = () => {
+    if (!batch.roots.length) return
+    if (!deleting) { setDeleting(true); return }
+    const next = deleteBranches(rows, batch.roots)
+    setHover(null)
+    const remaining = visible.filter((i) => !batchIds.has(rows[i]!.id))
+    const dest = remaining.find((i) => i >= first) ?? remaining.at(-1)
+    const id = dest === undefined ? -1 : rows[dest]!.id
+    resetSelection()
+    if (!next.length) {
+      const item = outlineItem(++seq.current)
+      commit([], item.id)
+      setFrame({ doc: { ...doc, rows: [item] }, selected: item.id, value: writeOutline({ ...doc, rows: [] }) })
+    } else commit(next, id)
+  }
+  const star = () => {
+    if (!drafts || !here) return
+    const next = starred ? stars.filter((b) => b !== starred) : [{ ...here, title: label(rows[current]!) }, ...stars]
+    void drafts.savePreference('node-stars', next).then((ok) => {
+      setNotice(ok ? starred ? '已取消收藏' : '已加入跨日汇总的收藏' : '浏览器存储不可用，收藏仅本次有效')
+    })
+    setMenu(null)
+  }
+  const startAi = (action: AiAction) => {
+    setAi({ action, text: branchMarkdown(batch.all) })
+    setMenu(null)
+  }
+  const appendResult = (body: string) => {
+    const combined = appendToDay({ day, text: frame.value }, body)
+    if (combined === null) { setNotice('请先结束正文中的代码块。'); return }
+    const next = readOutline(combined, tag)
+    const keep = rows.length === 1 && !rows[0]!.text && !readOutline(frame.value, tag).rows.length ? 0 : rows.length
+    next.rows.forEach((row, i) => { row.id = i < keep ? rows[i]!.id : ++seq.current })
+    undo.current.push(snapshot())
+    redo.current = []
+    lastEdit.current.id = -1
+    const id = next.rows.at(keep)?.id ?? next.rows.at(-1)?.id ?? -1
+    setFrame({ doc: next, selected: id, value: combined })
+    change(combined)
+    setAi(undefined)
+    resetSelection()
+    setZoom(null)
+    setHide(false)
+    setFolds(new Set())
+    focus(id)
   }
   const add = () => {
     const parent = rows[root]
@@ -320,12 +513,17 @@ export function OutlineEditor(props: Props) {
     const { selectionStart: from, selectionEnd: to } = e.currentTarget
     const key = e.key
     if (e.metaKey || e.ctrlKey) {
+      if (key === 'ArrowRight' && (e.altKey || e.shiftKey || row.kind === 'block')) return
       e.preventDefault()
-      if (key === 'Enter') submit()
+      if (key === 'ArrowRight') child(i)
+      else if (key === 'Enter') submit()
       else history(e.shiftKey || key.toLowerCase() === 'y')
     } else if (key === 'Escape') {
+      if (root < 0 && !picking && !searching && menu === null && props.writing) return
       e.preventDefault()
-      if (root >= 0) go(index[root]!.parent)
+      if (searching) closeSearch()
+      else if (picking || menu !== null) resetSelection()
+      else if (root >= 0) go(index[root]!.parent)
       else e.currentTarget.blur()
     } else if (key === 'Tab') {
       e.preventDefault()
@@ -355,9 +553,44 @@ export function OutlineEditor(props: Props) {
     return fraction < 0.3 ? 'before' : fraction > 0.7 ? 'after' : 'inside'
   }
   const selection = visible.includes(current) ? rows[current] : undefined
+  const canMove = batch.siblings && first >= 0 && visible.includes(first) && visible.includes(last)
+  const links = selection && selection.kind !== 'block' ? flattenTokens(tokenizeInline(selection.text))
+    .filter((t) => t.type === 'link' || t.type === 'memoref') : []
+  const controls = <>
+    <button type="button" disabled={!canMove || index[first]!.parent <= root} onClick={() => act(current, 'left')}>← 提升</button>
+    <button type="button" disabled={!canMove || neighbor(first, -1) < 0} onClick={() => act(current, 'right')}>→ 缩进</button>
+    <button type="button" disabled={!canMove || neighbor(first, -1) < 0} onClick={() => act(current, 'up')}>↑ 上移</button>
+    <button type="button" disabled={!canMove || neighbor(last, 1) < 0} onClick={() => act(current, 'down')}>↓ 下移</button>
+  </>
+  const operations = <>
+    <button type="button" disabled={!batch.all.length} onClick={() => void copy(branchMarkdown(batch.all))}>复制分支</button>
+    <button type="button" disabled={!batch.all.length} onClick={() => startAi('整理大纲')}>AI 整理大纲</button>
+    <button type="button" disabled={!batch.all.length} onClick={() => startAi('提取待办')}>AI 提取待办</button>
+    <button type="button" className="fl-outline-delete" disabled={!batch.all.length} onClick={remove}>
+      {deleting ? `确认删除 ${batch.all.length} 项` : '删除分支'}
+    </button>
+    {deleting && <button type="button" onClick={() => setDeleting(false)}>取消删除</button>}
+  </>
   return (
-    <section className="fl-outline" aria-label="大纲编辑器" onKeyDown={(e) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && root >= 0) go(index[root]!.parent)
+    <section className="fl-outline" aria-label="大纲编辑器"
+      onSelectCapture={(e) => {
+        const el = e.target
+        if (el instanceof HTMLTextAreaElement && el.dataset.node) remember(el)
+      }}
+      onKeyDown={(e) => {
+      if (e.defaultPrevented || e.nativeEvent.isComposing) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setSearching(true)
+        searchField.current?.select()
+      }
+      if (e.key === 'Escape' && (searching || picking || menu !== null || root >= 0 || ai)) {
+        e.preventDefault()
+        if (ai) setAi(undefined)
+        else if (searching) closeSearch()
+        else if (picking || menu !== null) resetSelection()
+        else go(index[root]!.parent)
+      }
     }}>
       <div className="fl-outline-head">
         <nav aria-label="大纲路径">
@@ -365,6 +598,12 @@ export function OutlineEditor(props: Props) {
           {path.map((i) => <span key={rows[i]!.id}>›<button type="button" onClick={() => go(i)}>{label(rows[i]!)}</button></span>)}
         </nav>
         <div>
+          <button type="button" aria-pressed={searching} title="Ctrl / ⌘ + F"
+            onClick={() => searching ? closeSearch() : setSearching(true)}>查找</button>
+          <button type="button" aria-pressed={picking} onClick={() => {
+            if (picking) resetSelection()
+            else { setPicking(true); setMenu(null); setDeleting(false) }
+          }}>{picking ? '退出多选' : '多选'}</button>
           <button type="button" onClick={() => setFolds(new Set())}>全部展开</button>
           <button type="button" onClick={() => setFolds(new Set(rows.flatMap((row, i) =>
             i >= begin && i < end && index[i]!.depth === depth && index[i]!.end > i + 1 ? [row.id] : []
@@ -372,6 +611,26 @@ export function OutlineEditor(props: Props) {
           <button type="button" aria-pressed={hide} onClick={() => setHide(!hide)}>隐藏已完成</button>
         </div>
       </div>
+      {searching && <div className="fl-day-actions fl-find">
+        <input type="search" aria-label="查找大纲" placeholder="查找整篇大纲" value={query} ref={searchField}
+          onChange={(e) => { setQuery(e.target.value); setMatch(0) }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); nextMatch(e.shiftKey ? -1 : 1) }
+          }} />
+        <small aria-live="polite">{matches.length ? matchIndex + 1 : 0} / {matches.length}</small>
+        <button type="button" disabled={!matches.length} aria-label="上一个匹配" onClick={() => nextMatch(-1)}>↑</button>
+        <button type="button" disabled={!matches.length} aria-label="下一个匹配" onClick={() => nextMatch(1)}>↓</button>
+        <button type="button" disabled={matched === undefined} onClick={() => {
+          if (matched !== undefined) reveal(matched, rows[matched]!.text.toLowerCase().indexOf(needle))
+        }}>定位</button>
+        <button type="button" aria-label="关闭查找" onClick={closeSearch}>×</button>
+      </div>}
+      {ai && <OutlineAi action={ai.action} text={ai.text} close={() => setAi(undefined)} append={appendResult} />}
+      {clipboard && <div className="fl-day-panel">
+        请手动复制下方内容
+        <textarea readOnly autoFocus value={clipboard} onFocus={(e) => e.target.select()} />
+        <button type="button" onClick={() => setClipboard('')}>关闭</button>
+      </div>}
       <div className="fl-outline-layout">
         {directory.length > 1 && (
           <nav className="fl-outline-toc" aria-label="大纲目录">
@@ -385,15 +644,40 @@ export function OutlineEditor(props: Props) {
             })}
           </nav>
         )}
-        <div className="fl-outline-body" ref={container} tabIndex={-1}>
+        <div className="fl-outline-body" ref={container} tabIndex={-1} onMouseLeave={() => setHover(null)}>
           {visible.map((i) => {
             const row = rows[i]!
             const info = index[i]!
             const count = info.end - i - 1
-            const folded = count > 0 && folds.has(row.id)
+            const folded = !needle && count > 0 && folds.has(row.id)
             const title = label(row)
+            const matchAt = needle ? row.text.toLowerCase().indexOf(needle) : -1
+            const showMenu = menu === row.id && current === i && !picking
+            const origin = row.tail.startsWith(' @[') ? row.tail.slice(3, -1) : ''
+            const toggleMenu = () => {
+              setMenu(showMenu ? null : row.id)
+              setDeleting(false)
+              setFrame({ ...frame, selected: row.id })
+            }
             return (
               <div key={row.id} className="fl-outline-row" data-active={current === i} data-kind={row.kind}
+                data-match={matched === i ? 'current' : highlights.has(i) ? 'hit' : undefined}
+                data-lineage={lineage.has(i)} data-picked={picking && batchIds.has(row.id)}
+                onMouseEnter={() => setHover(i)}
+                onMouseDownCapture={(e) => {
+                  if (e.shiftKey && e.button === 0 && !(e.target instanceof HTMLInputElement)) {
+                    e.preventDefault()
+                    choose(i, true)
+                  }
+                }}
+                onClickCapture={(e) => {
+                  if (e.shiftKey && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); e.stopPropagation() }
+                }}
+                onContextMenu={(e) => {
+                  if (e.target instanceof HTMLTextAreaElement || picking) return
+                  e.preventDefault()
+                  toggleMenu()
+                }}
                 data-root={info.depth === depth} data-done={row.task === true}
                 style={{ marginLeft: `min(${(info.depth - depth) * 22}px, 38%)` }}
                 data-drop={drop?.id === row.id ? drop.where : undefined}
@@ -411,13 +695,15 @@ export function OutlineEditor(props: Props) {
                   dragging.current = null
                   setDrop(null)
                 }}>
-                <button type="button" className="fl-outline-grip" draggable title="拖动整支，上下排序，放在中部成为子项"
-                  aria-label={`拖动${title}`} onDragStart={(e) => {
+                {picking ? <input type="checkbox" aria-label={`选择${title}`} checked={batchIds.has(row.id)}
+                  disabled={batchIds.has(row.id) && !picked.has(row.id)} onChange={() => choose(i)} />
+                : <button type="button" className="fl-outline-grip" draggable title="点击操作，拖动调整分支位置，Shift 点击多选"
+                  aria-label={`拖动${title}`} aria-expanded={showMenu} onClick={toggleMenu} onDragStart={(e) => {
                     dragging.current = row.id
                     e.dataTransfer.effectAllowed = 'move'
                     e.dataTransfer.setData('application/x-flomo-outline', String(row.id))
                     e.dataTransfer.setDragImage(e.currentTarget.parentElement!, 12, 12)
-                  }} onDragEnd={() => { dragging.current = null; setDrop(null) }}>⠿</button>
+                  }} onDragEnd={() => { dragging.current = null; setDrop(null) }}>⠿</button>}
                 {count ? <button type="button" className="fl-outline-fold" aria-expanded={!folded}
                   aria-label={`${folded ? '展开' : '折叠'}${title}`} onClick={() => toggle(i)}>
                   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
@@ -426,9 +712,33 @@ export function OutlineEditor(props: Props) {
                   aria-label={`聚焦${title}`} onClick={() => go(i)}>{/^\d/.test(row.lead) ? row.lead.match(/^\d+[.)]/)?.[0] : '●'}</button>}
                 {row.task !== null && <input type="checkbox" checked={row.task} aria-label={title}
                   onChange={() => replace(i, toggleOutlineTask(row, true))} />}
-                <ItemField row={row} props={props} select={() => setFrame((f) => ({ ...f, selected: row.id }))}
-                  split={(from, to) => split(i, from, to)} paste={(text, from, to) => paste(i, text, from, to)}
-                  edit={(text) => replace(i, { ...row, text }, true)} keyDown={(event) => keyDown(event, i)} />
+                <div className="fl-outline-content">
+                  <ItemField row={row} props={props} select={() => {
+                    setFrame((f) => ({ ...f, selected: row.id }))
+                    setMenu(null)
+                    setDeleting(false)
+                  }}
+                    split={(from, to) => split(i, from, to)} paste={(text, from, to) => paste(i, text, from, to)}
+                    edit={(text) => replace(i, { ...row, text }, true)} keyDown={(event) => keyDown(event, i)} />
+                  {origin && <div className="fl-outline-links fl-day-actions">
+                    <button type="button" title="跳转到来源日记" onClick={() => props.onOpen?.(origin)}>↗ {readNodeRef(origin)?.day}</button>
+                  </div>}
+                  {matchAt >= 0 && <div className="fl-outline-snippet">
+                    {row.text.slice(Math.max(0, matchAt - 18), matchAt)}
+                    <mark>{row.text.slice(matchAt, matchAt + needle.length)}</mark>
+                    {row.text.slice(matchAt + needle.length, matchAt + needle.length + 30)}
+                  </div>}
+                  {showMenu && <div className="fl-day-actions fl-node-menu" role="group" aria-label="节点操作">
+                    <button type="button" disabled={row.kind === 'block'} onClick={() => child(i)}>添加子项</button>
+                    <button type="button" onClick={() => choose(i)}>多选此项</button>
+                    {here && <button type="button" onClick={() => void copy(nodeRef(here))}>复制节点引用</button>}
+                    {here && drafts && <button type="button" onClick={star}>{starred ? '取消收藏' : '收藏节点'}</button>}
+                    {origin && <button type="button" onClick={() => replace(i, { ...row, tail: '' })}>移除来源</button>}
+                    {controls}
+                    {operations}
+                    <button type="button" onClick={() => { setMenu(null); setDeleting(false) }}>关闭</button>
+                  </div>}
+                </div>
                 {folded ? <button type="button" className="fl-outline-count" onClick={() => toggle(i)}>{count} 项</button>
                   : count > 0 && info.tasks > 0 && <small>{info.done} / {info.tasks} 已完成</small>}
               </div>
@@ -439,16 +749,20 @@ export function OutlineEditor(props: Props) {
         </div>
       </div>
       <div className="fl-outline-tools">
-        <button type="button" disabled={!selection || index[current]!.parent <= root} onClick={() => act(current, 'left')}>← 提升</button>
-        <button type="button" disabled={!selection || neighbor(current, -1) < 0} onClick={() => act(current, 'right')}>→ 缩进</button>
-        <button type="button" disabled={!selection || neighbor(current, -1) < 0} onClick={() => act(current, 'up')}>↑ 上移</button>
-        <button type="button" disabled={!selection || neighbor(current, 1) < 0} onClick={() => act(current, 'down')}>↓ 下移</button>
-        <button type="button" disabled={!selection || !['list', 'text'].includes(selection.kind)} onClick={() => {
+        {picking && <span>已选 {batch.all.length} 项{!batch.siblings && ' · 移动时请选择同级分支'}</span>}
+        {menu === null && controls}
+        {picking && operations}
+        {!picking && <button type="button" disabled={!selection || !['list', 'text'].includes(selection.kind)} onClick={() => {
           if (selection) replace(current, toggleOutlineTask(selection))
-        }}>切换待办</button>
+        }}>切换待办</button>}
         <button type="button" disabled={!undo.current.length} onClick={() => history(false)}>撤销</button>
         <button type="button" disabled={!redo.current.length} onClick={() => history(true)}>重做</button>
       </div>
+      {links.length > 0 && <div className="fl-day-actions fl-outline-links">
+        {links.map((t, n) => t.type === 'link'
+          ? <button key={n} type="button" onClick={() => props.onLinkClick?.(t.value)}>↗ {t.value}</button>
+          : <button key={n} type="button" onClick={() => props.onOpen?.(t.value)}>↗ {readNodeRef(t.value)?.day ?? '查看引用'}</button>)}
+      </div>}
       {notice && <span role="status">{notice}</span>}
     </section>
   )

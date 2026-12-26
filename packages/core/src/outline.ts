@@ -1,4 +1,6 @@
 import { isInsideFence, listContinuation, outlineBlockAt, parseListLine } from './blocks.ts'
+import { tokenizeInline } from './inline.ts'
+import { readNodeRef } from './node-reference.ts'
 
 /** Rows keep the original Markdown spelling. IDs only live for an editing session. */
 export interface OutlineRow {
@@ -65,6 +67,14 @@ export function readOutline(value: string, diaryTag?: string): OutlineDocument {
       row.task = item.task
       const body = listContinuation(lines, i, item.indent, item.text)
       row.text = body.text
+      // A carried task's origin is a clickable date, separate from the editable label.
+      if (item.task !== null && row.text.endsWith(']')) {
+        const last = tokenizeInline(row.text).at(-1)
+        if (last?.type === 'memoref' && readNodeRef(last.value) && row.text.endsWith(' @[' + last.value + ']')) {
+          row.tail = ' @[' + last.value + ']'
+          row.text = row.text.slice(0, -row.tail.length)
+        }
+      }
       i = body.last
     } else row.kind = 'text'
     rows.push(row)
@@ -161,6 +171,16 @@ export function removeEmptyItem(rows: readonly OutlineRow[], at: number): Outlin
   if (rows[at]?.text !== '' || index[at]!.end !== at + 1) return next
   shiftFollowing(next, index, at, -1)
   next.splice(at, 1)
+  return next
+}
+
+export function deleteBranches(rows: readonly OutlineRow[], roots: readonly number[]) {
+  const next = rows.slice()
+  for (const i of [...roots].reverse()) {
+    const index = outlineIndex(next)
+    shiftFollowing(next, index, i, -1)
+    next.splice(i, index[i]!.end - i)
+  }
   return next
 }
 

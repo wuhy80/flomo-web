@@ -86,6 +86,10 @@ export class EditorDrafts {
     return this.entries.get(slot)
   }
 
+  diaryDays(): string[] {
+    return [...this.entries.keys()].filter((key) => key.startsWith('diary:')).map((key) => key.slice(6))
+  }
+
   /** Templates and folded paths share the encrypted local store, never the submit queue. */
   preference<T>(name: string, fallback: T): T {
     const stored = this.get('pref:' + name)
