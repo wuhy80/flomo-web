@@ -23,6 +23,12 @@ export function downloadText(
   if (!doc) return false
 
   const blob = new Blob([text], { type: `${mimeType};charset=utf-8` })
+  return downloadBlob(filename, blob)
+}
+
+export function downloadBlob(filename: string, blob: Blob) {
+  const doc = globalThis.document
+  if (!doc) return false
   const url = URL.createObjectURL(blob)
   const anchor = doc.createElement('a')
   anchor.href = url

@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from 'react'
+import { findAddress, nodeRef, type Memo } from '@flomo/core'
+import { diaryLine, referencesTo } from './journal.ts'
+import type { Bookmark } from './diary-review.ts'
 import { EditorMode } from './EditorMode.tsx'
 import { MarkdownBody } from './MarkdownBody.tsx'
 import { MarkdownLive, markdownScroller } from './MarkdownLive.tsx'
@@ -23,6 +26,7 @@ interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'on
   tools: FormatTools
   commit: (text: string, caret: number, end?: number) => void
   navigation?: DiaryNavigation
+  memos?: readonly Memo[]
   drafts?: EditorDrafts
   suggestions: ReactNode
   editTable: (offset: number, row: number, column: number) => void
@@ -58,7 +62,7 @@ function linePosition(el: HTMLTextAreaElement, at: number) {
   return top
 }
 
-export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, dropImage, children, ...actions }: Props) {
+export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, dropImage, children, memos, ...actions }: Props) {
   const [preview, setPreview] = useState(false)
   const [center, setCenter] = useState(() => drafts?.preference<boolean>('typewriter', false) === true)
   const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
@@ -92,6 +96,36 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     }
   }, [field, commit])
   const target = navigation?.target
+  const day = header.diary?.slot.slice(6)
+  const star = (line: number) => {
+    if (!drafts || !day) return
+    const hit = diaryLine(day, value, line)
+    if (!hit) { setNotice('请先选择一段日记正文。'); return }
+    const stars = drafts.preference<Bookmark[]>('node-stars', [])
+    const prior = stars.find(b => b.day === day && findAddress(hit.rows, b) === hit.at)
+    const next = prior ? stars.filter(b => b !== prior) : [{ ...hit.address, title: hit.title }, ...stars]
+    void drafts.savePreference('node-stars', next).then(ok => setNotice(
+      ok ? prior ? '已移除书签' : '已添加到日记回顾的书签' : '本机存储不可用，书签仅本次有效。'))
+  }
+  const diaryActions = day && navigation ? (line: number) => {
+    const hit = diaryLine(day, value, line)
+    if (!hit) return null
+    const starred = drafts?.preference<Bookmark[]>('node-stars', []).some(b =>
+      b.day === day && findAddress(hit.rows, b) === hit.at)
+    const links = referencesTo(hit.address, hit.rows, memos ?? [], drafts)
+    return <>
+      {drafts && <button type="button" onClick={() => star(line)}>{starred ? '移除书签' : '添加书签'}</button>}
+      <button type="button" onClick={async () => {
+        try { await navigator.clipboard.writeText(nodeRef(hit.address)); setNotice('已复制段落引用') }
+        catch { setNotice('浏览器不允许复制，请检查剪贴板权限。') }
+      }}>复制段落引用</button>
+      {!!links.length && <details className="fl-references">
+        <summary>引用此段的日记段落 · {links.length}</summary>
+        {links.map(b => <button type="button" key={nodeRef(b)} disabled={header.busy}
+          onClick={() => navigation.open(b.day, b)}>{b.day} · {b.title}</button>)}
+      </details>}
+    </>
+  } : undefined
   const previous = useRef<{ value: string; rows: LiveRow[] }>()
   const rows = useMemo(() => updateRows(value, previous.current, field.current?.selectionEnd), [value, field])
   useLayoutEffect(() => { previous.current = { value, rows } }, [rows, value])
@@ -156,7 +190,13 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   useEffect(() => {
     if (!target) return
     if (location === undefined) setNotice('原条目已修改或移除，已打开当天日记。')
-    else jump(location)
+    else {
+      const row = rows.find(r => r.start === location)
+      const word = target.match
+      const at = word && row ? row.source.toLocaleLowerCase().indexOf(word.toLocaleLowerCase(), row.prefix) : -1
+      if (word && at >= 0) jump(location + at, location + at + word.length)
+      else jump(location)
+    }
     navigation?.consumed()
   }, [target, location])
 
@@ -300,6 +340,13 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   }
   return <>
     <EditorMode {...header}>
+      {day && drafts && !header.writing && <button type="button" title="添加或移除光标所在段落的书签" aria-label="切换段落书签"
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          const el = field.current
+          if (el) star(value.slice(0, el.selectionStart).split('\n').length - 1)
+        }}><svg viewBox="0 0 16 18" width="14" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <path d="M3 2h10v14l-5-3.5L3 16z" />
+        </svg></button>}
       {header.writing && live && <button type="button" aria-pressed={center} title="让当前行保持在屏幕中间"
         onMouseDown={e => e.preventDefault()} onClick={() => {
           setCenter(!center)
@@ -367,7 +414,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(undefined) }}
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll(); track() } }}>
-        <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable}
+        <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions}
           resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}>
           {children}
         </MarkdownLive>

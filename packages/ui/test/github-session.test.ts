@@ -260,6 +260,7 @@ class FakeGitHub {
  */
 async function unlockedSession(
   autoSaveMs = 60_000,
+  cache?: MemoryCacheArea,
 ): Promise<{ api: FakeGitHub; session: GitHubVaultSession }> {
   const api = new FakeGitHub()
   globalThis.fetch = api.fetch as unknown as typeof fetch
@@ -269,6 +270,7 @@ async function unlockedSession(
     repo: 'flomo-data',
     token: 'ghp_x',
     autoSaveMs,
+    cache,
   })
   liveSessions.push(session)
   await session.create('pw')
@@ -280,6 +282,27 @@ async function unlockedSession(
 const settle = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('editing through the session', () => {
+  it('restores encrypted local bookmarks once and rejects a different vault', async () => {
+    const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
+    const star = { day: '2026-12-25', at: 2, token: 'abc', title: '书签正文' }
+    assert.ok(await session.drafts.savePreference('node-stars', [star]))
+    const before = api.writes.length
+    let data = ''
+    await session.backup({
+      signal: new AbortController().signal, progress: () => {},
+      write(path, bytes) { if (path === 'diary-bookmarks.json') data = new TextDecoder().decode(bytes) },
+    })
+    assert.equal(api.writes.length, before)
+    assert.ok(data && !data.includes(star.title))
+    await session.drafts.savePreference('node-stars', [])
+    assert.equal(await session.importBookmarks(data), 1)
+    assert.equal(await session.importBookmarks(data), 0)
+    assert.deepEqual(session.drafts.preference('node-stars', []), [star])
+    const other = await unlockedSession(60_000, new MemoryCacheArea())
+    await assert.rejects(other.session.importBookmarks(data))
+    assert.deepEqual(other.session.drafts.preference('node-stars', []), [])
+  })
+
   it('retains failed diary drafts until retry succeeds and keeps unrelated drafts', async () => {
     const { session, api } = await unlockedSession()
     const memo = session.add('第一版')

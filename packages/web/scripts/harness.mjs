@@ -37,9 +37,10 @@ const DEBUG_PORT = 9333
  * clock and a screenshot of ten notes all written in the same second would show
  * nothing about day grouping.
  * @param historyDays - extra daily notes for exercising pagination.
+ * @param extraMemos - dated examples for exercising specific calendar cases.
  * @returns the vault header and every shard, base64-encoded as GitHub would send them.
  */
-export async function fixture(historyDays = 0) {
+export async function fixture(historyDays = 0, extraMemos = []) {
   const store = new MemoryStore()
   const { vault } = await FlomoVault.create(store, 'demo')
 
@@ -75,6 +76,7 @@ export async function fixture(historyDays = 0) {
       tags: parseTags(String(content)),
     })),
   )
+  vault.merge(extraMemos)
   await vault.flush()
 
   const encode = (text) => Buffer.from(text, 'utf8').toString('base64')

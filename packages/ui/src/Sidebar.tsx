@@ -327,6 +327,9 @@ export function Sidebar({
         </button>
       ) : null}
 
+      <button {...rowProps({ kind: 'journal' })}>
+        <NavLabel icon="◷" text="日记回顾" />
+      </button>
       <button {...rowProps({ kind: 'review' })}>
         <NavLabel icon="✦" text="每日回顾" />
       </button>

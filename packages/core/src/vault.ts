@@ -45,6 +45,7 @@ import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, stripCompleted, TODO_FILE, updateTodoAt } from './todos.ts'
 import type { TodoDocument } from './todos.ts'
 import { dayOf, monthOf } from './time.ts'
+import { archivedMediaName, mapMemoImages, storedImage, type ArchiveWriter } from './archive.ts'
 import { TAGS_FILE, deleteTag, normaliseTagName, parseTags, tagKey, tagNameProblem } from './tags.ts'
 import type { Memo, Shard, ShardIndex, Todo, TodoPatch, VaultHeader } from './types.ts'
 
@@ -751,6 +752,10 @@ export class FlomoVault {
       if (file === null) throw new VaultHeaderError('图片不存在，可能已被删除。')
       payload = file.bytes
     }
+    return this.openImagePayload(payload)
+  }
+
+  private async openImagePayload(payload: Uint8Array) {
     let parsed: { v?: number; mime?: string; iv?: string; ct?: string }
     try {
       parsed = JSON.parse(new TextDecoder().decode(payload)) as typeof parsed
@@ -773,6 +778,48 @@ export class FlomoVault {
     }
     const bytes = await openBytes(this.key, { iv: parsed.iv, ct: parsed.ct })
     return { bytes, mime: typeof parsed.mime === 'string' ? parsed.mime : 'image/jpeg' }
+  }
+
+  /** Build an independent repository snapshot without saving to the live store.
+   * Reuse the normal shard writer and validate each attachment before including it. */
+  async backup({ write, progress, signal }: ArchiveWriter) {
+    const encode = (text: string) => new TextEncoder().encode(text)
+    const copy = new FlomoVault({
+      readText: async () => null, listDir: async () => [],
+      async writeText(path, text) { signal.throwIfAborted(); write(path, encode(text)); return '' },
+    }, this.header, this.key, this.rawKey)
+    const notes = [...this.all(), ...this.trashed()]
+    const paths = new Map<string, string>()
+    for (const memo of notes) mapMemoImages(memo, ref => {
+      if (storedImage(ref)) paths.set(ref, ref)
+      return ref
+    })
+    // A bucket object and a repository file can share the same basename.
+    const used = new Set(paths.keys())
+    for (const ref of paths.keys()) {
+      if (!isExternalMediaRef(ref)) continue
+      const to = archivedMediaName(ref, used)
+      paths.set(ref, to)
+      used.add(to)
+    }
+    copy.merge(notes.map(m => mapMemoImages(m, ref => paths.get(ref) ?? ref)))
+    copy.todoItems = this.todoItems.slice()
+    copy.todosDirty = true
+    copy.manualTags = this.manualTags.slice()
+    copy.tagsDirty = true
+    signal.throwIfAborted()
+    write(HEADER_FILE, encode(JSON.stringify(this.header) + '\n'))
+    await copy.flush()
+    let done = 0
+    progress(0, paths.size)
+    for (const [ref, to] of paths) {
+      signal.throwIfAborted()
+      const { bytes } = await this.readStoredPayload(ref)
+      await this.openImagePayload(bytes)
+      signal.throwIfAborted()
+      write(MEDIA_DIR + '/' + to, bytes)
+      progress(++done, paths.size)
+    }
   }
 
   /**

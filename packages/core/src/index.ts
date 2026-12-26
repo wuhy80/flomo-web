@@ -42,6 +42,8 @@ export { findInOutline, replaceInOutline } from './outline-search.ts'
 export type { OutlineMatch } from './outline-search.ts'
 
 export { stringifyTable, tableRangeAt } from './tables.ts'
+export { mapMemoImages, storedImage } from './archive.ts'
+export type { ArchiveWriter } from './archive.ts'
 export type { TableRange } from './tables.ts'
 
 export { CachingTextStore, MemoryCacheArea } from './cache.ts'

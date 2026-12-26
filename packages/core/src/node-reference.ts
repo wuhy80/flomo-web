@@ -1,11 +1,12 @@
 import type { OutlineRow } from './outline.ts'
+import { originalImageRefs } from './archive.ts'
 
 /** A portable locator, without putting diary text or diary tags in the referring memo. */
 export interface NodeAddress { day: string; at: number; token: string }
 
 function textKey(text: string): string {
   let value = 0
-  for (const c of text.trim()) value = (Math.imul(value, 31) + c.codePointAt(0)!) >>> 0
+  for (const c of originalImageRefs(text).trim()) value = (Math.imul(value, 31) + c.codePointAt(0)!) >>> 0
   return value.toString(36)
 }
 

@@ -21,15 +21,18 @@ import {
   describeImportResult,
   findTodo,
   isExternalMediaRef,
+  nodeRef,
   parseMemosJson,
+  readNodeRef,
   tagKey,
   tagStats,
   WrongPasswordError,
 } from '@flomo/core'
-import type { CacheArea, ExternalMediaStore, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
+import type { ArchiveWriter, CacheArea, ExternalMediaStore, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
 
 import { clearTrust, loadTrust, saveTrust } from './device-trust.ts'
 import { EditorDrafts } from './editor-drafts.ts'
+import type { Bookmark } from './diary-review.ts'
 import { MAX_EDGE, prepareImage, trialEncode } from './image-attach.ts'
 import { describeError } from './session.ts'
 import type {
@@ -520,6 +523,38 @@ export class GitHubVaultSession implements FlomoSession {
     // its own day directory, and a paste should be in the repository before the
     // memo that references it can be saved.
     return this.vault.addImage(bytes, mime)
+  }
+
+  async backup(writer: ArchiveWriter) {
+    const vault = this.vault
+    if (!vault) throw new Error('保险库尚未解锁。')
+    const stars = this.drafts.preference<Bookmark[]>('node-stars', [])
+    await vault.backup(writer)
+    if (stars.length) {
+      const data = await vault.sealDraft('diary-bookmarks/v1', JSON.stringify(stars))
+      writer.write('diary-bookmarks.json', new TextEncoder().encode(data))
+    }
+  }
+
+  async importBookmarks(data: string) {
+    const vault = this.vault
+    if (!vault) throw new Error('保险库尚未解锁。')
+    const entries = JSON.parse(await vault.openDraft('diary-bookmarks/v1', data))
+    if (!Array.isArray(entries) || vault !== this.vault) throw new Error('书签文件无效。')
+    const stars = this.drafts.preference<Bookmark[]>('node-stars', [])
+    const known = new Set(stars.map(nodeRef))
+    const before = stars.length
+    for (const entry of entries) {
+      if (!entry || typeof entry.title !== 'string' || typeof entry.day !== 'string' ||
+          !Number.isSafeInteger(entry.at) || typeof entry.token !== 'string' ||
+          !readNodeRef(nodeRef(entry).slice(2, -1))) throw new Error('书签文件无效。')
+      const key = nodeRef(entry)
+      if (known.has(key)) continue
+      known.add(key)
+      stars.push(entry)
+    }
+    if (stars.length > before && !await this.drafts.savePreference('node-stars', stars)) throw new Error('书签未能写入本机。')
+    return stars.length - before
   }
 
   /** {@inheritDoc FlomoSession.readImage} */

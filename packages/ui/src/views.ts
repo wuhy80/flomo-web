@@ -91,6 +91,7 @@ export type FlomoView =
   | { kind: 'focus'; id: string }
   /** A handful of older notes, stable for the whole day. */
   | { kind: 'review' }
+  | { kind: 'journal' }
   /** AI 洞察: send a scope of notes to the configured AI provider. */
   | { kind: 'insight' }
   /** The full-page heatmap for a whole year. */
@@ -136,6 +137,8 @@ export function viewTitle(view: FlomoView): string {
       return '单条笔记'
     case 'review':
       return '每日回顾'
+    case 'journal':
+      return '日记回顾'
     case 'insight':
       return 'AI 洞察'
     case 'heatmap':
@@ -175,6 +178,7 @@ export function showsComposer(view: FlomoView): boolean {
  */
 export function encodeViewParam(view: FlomoView): string | null {
   switch (view.kind) {
+    case 'journal':
     case 'todo':
     case 'all':
     case 'review':
@@ -220,6 +224,7 @@ export function decodeViewParam(value: string | null): FlomoView | null {
     }
   }
   switch (kind) {
+    case 'journal':
     case 'todo':
     case 'all':
     case 'review':

@@ -243,7 +243,7 @@ export function Composer({
       </> :
         <MarkdownEditor header={header} field={textarea} value={value} tools={tools} commit={commitValue} dropImage={images.drop}
           drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
-          navigation={navigation} readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick}>
+          navigation={navigation} memos={recentMemos} readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick}>
           <textarea
             ref={textarea}
             value={value}

@@ -9,6 +9,7 @@ import type { Memo, NodeAddress, OutlineDocument, OutlineMatch, OutlineMove, Out
 import { OutlineAi } from './OutlineAi.tsx'
 import type { AiAction } from './OutlineAi.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
+import { referencesTo } from './journal.ts'
 import { appendToDay } from './diary-review.ts'
 import type { Bookmark } from './diary-review.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
@@ -285,6 +286,8 @@ export function OutlineEditor(props: Props) {
   const here = current >= 0 && diary ? addressOf(day, rows, current) : null
   const stars = menu !== null ? drafts?.preference<Bookmark[]>('node-stars', []) ?? [] : []
   const starred = here && stars.find((b) => b.day === day && findAddress(rows, b) === current)
+  const backlinks = useMemo(() => menu !== null && here
+    ? referencesTo(here, rows, props.memos, drafts) : [], [menu, day, current, rows, props.memos, drafts])
   const snapshot = (): Snapshot => ({ ...frame, zoom, hide, folds })
 
   // Imports and templates are single undoable edits. An explicit conflict reset
@@ -414,7 +417,13 @@ export function OutlineEditor(props: Props) {
   useLayoutEffect(() => {
     if (!target || target.day !== day || frame.value !== value) return
     const at = findAddress(rows, target)
-    if (at >= 0) { reveal(at); setNotice('') }
+    if (at >= 0) {
+      const word = target.match
+      const offset = word ? rows[at]!.text.toLocaleLowerCase().indexOf(word.toLocaleLowerCase()) : -1
+      if (word && offset >= 0) reveal(at, offset, offset + word.length)
+      else reveal(at)
+      setNotice(word && offset < 0 ? '匹配内容在节点备注中。' : '')
+    }
     else setNotice('原条目已修改或移除，已打开当天日记。')
     props.navigation?.consumed()
   }, [target, day, frame.value, value])
@@ -996,6 +1005,11 @@ export function OutlineEditor(props: Props) {
                     {row.task !== null && <button type="button" onClick={() => go(i)}>聚焦这一支</button>}
                     <button type="button" onClick={() => choose(i)}>多选此项</button>
                     {here && <button type="button" onClick={() => void copy(nodeRef(here))}>复制节点引用</button>}
+                    {backlinks.length > 0 && <details className="fl-references">
+                      <summary>引用此节点的日记段落 · {backlinks.length}</summary>
+                      {backlinks.map(b => <button type="button" key={nodeRef(b)} disabled={props.images.busy}
+                        onClick={() => props.navigation?.open(b.day, b)}>{b.day} · {b.title}</button>)}
+                    </details>}
                     {here && drafts && <button type="button" onClick={star}>{starred ? '取消收藏' : '收藏节点'}</button>}
                     {origin && <button type="button" onClick={() => replace(i, { ...row, tail: '' })}>移除来源</button>}
                     {controls}

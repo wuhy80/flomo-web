@@ -10,6 +10,7 @@ import { moveImage } from './image-size.ts'
 import type { Resize } from './ImageSize.tsx'
 
 interface Props {
+  diaryActions?: (line: number) => ReactNode
   center: boolean
   dropImage: (data: DataTransfer, at?: number) => void
   rows: LiveRow[]
@@ -93,7 +94,7 @@ export function markdownScroller(field: HTMLTextAreaElement) {
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, dropImage }: Props) {
+export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, dropImage, diaryActions }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(12)
   const long = enabled && rows.length > 240
@@ -340,7 +341,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         const line = Number(target.closest<HTMLElement>('.fl-md-row')?.dataset.line)
         const index = rows.findIndex(r => r.line === line)
         if (target.closest('.fl-grip')) setMenu(menu === index ? undefined : index)
-        else setMenu(undefined)
+        else if (!target.closest('summary')) setMenu(undefined)
         if (index < 0 || !target.closest('.fl-fold')) return
         const r = rows[index]!
         const key = r.line + r.source
@@ -407,7 +408,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
       }}
       onDragEnd={() => { moving.current = undefined; picture.current = undefined; clearDrop() }}
       onMouseDown={enabled ? (e) => {
-        if ((e.target as Element).closest('.fl-grip, .fl-inline-cell, .fl-image-size img')) return
+        if ((e.target as Element).closest('.fl-grip, .fl-inline-cell, .fl-image-size img, .fl-block-menu summary')) return
         if (cell) panel.current?.querySelector<HTMLInputElement>('.fl-inline-cell')?.blur()
         if (!(e.target as Element).closest('.fl-block-menu')) setMenu(undefined)
         if ((e.target as Element).closest('button, th, td, .fl-code-head')) e.preventDefault()
@@ -428,6 +429,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
       {enabled && menu !== undefined && rows[menu] && <div className="fl-block-menu"
         style={{ top: panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`)?.offsetTop ?? 0 }}>
         <button type="button" onClick={() => perform(menu, menu, 'copy')}>创建副本</button>
+        {diaryActions?.(rows[menu]!.line)}
         {/^ {0,3}#{1,6}\s/.test(rows[menu]!.source) && <>
           <button type="button" disabled={!level(-1)} onClick={() => shift(-1)}>提升整节</button>
           <button type="button" disabled={!level(1)} onClick={() => shift(1)}>降低整节</button>

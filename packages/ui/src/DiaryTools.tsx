@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { dayOf, nodeRef } from '@flomo/core'
-import type { Memo, NodeAddress } from '@flomo/core'
+import { dayOf, nodeRef, outlineText } from '@flomo/core'
+import type { Memo } from '@flomo/core'
+import type { Destination } from './journal.ts'
+import type { JournalTab } from './JournalView.tsx'
 import { carryTasks, diarySources, indexDay, pendingTasks, reportPeriod, reportText, reviewMarkdown, reviewRows, shiftDay, withoutDate } from './diary-review.ts'
 import { downloadText } from './download.ts'
 import type { Bookmark, DiaryHit, Report } from './diary-review.ts'
@@ -8,8 +10,10 @@ import { OutlineAi } from './OutlineAi.tsx'
 import type { EditorDrafts } from './editor-drafts.ts'
 
 export interface DiaryNavigation {
-  open: (day: string, address?: NodeAddress) => void
-  target?: NodeAddress
+  open: (day: string, address?: Destination) => void
+  target?: Destination
+  review?: (tab?: JournalTab) => void
+  fromJournal?: boolean
   consumed: () => void
 }
 
@@ -45,7 +49,7 @@ export function DiaryTools({ day, text, drafts, memos, navigation, append, apply
   const [revision, update] = useState(0)
   const [error, setError] = useState('')
   const yesterday = shiftDay(day, -1)
-  const open = (next: string, address?: NodeAddress) => {
+  const open = (next: string, address?: Destination) => {
     if (busy || !next) return
     setPanel(null)
     navigation.open(next, address)
@@ -113,6 +117,9 @@ export function DiaryTools({ day, text, drafts, memos, navigation, append, apply
       <span className="fl-day-divider" />
       <button type="button" aria-expanded={panel === 'pending'} onClick={() => toggle('pending')}>昨日待办</button>
       <button type="button" aria-expanded={panel === 'review'} onClick={() => toggle('review')}>跨日汇总</button>
+      {navigation.review && <button type="button" disabled={busy} onClick={() => navigation.review?.()}>
+        {navigation.fromJournal ? '返回日记回顾' : '日记回顾'}
+      </button>}
     </nav>
     {panel === 'pending' && <section className="fl-day-panel" aria-label="昨日待办">
       <div className="fl-day-actions">
@@ -211,7 +218,7 @@ export function DiaryTools({ day, text, drafts, memos, navigation, append, apply
               return <div key={nodeRef(entry)} className="fl-day-hit">
                 <button type="button" onClick={() => open(entry.day, entry)}>
                   <small>{entry.day} {hit.project}</small>
-                  <span>{hit.task === true ? '☑ ' : hit.task === false ? '☐ ' : ''}{hit.body ?? entry.title}</span>
+                  <span>{hit.task === true ? '☑ ' : hit.task === false ? '☐ ' : ''}{outlineText(hit.body ?? entry.title)}</span>
                 </button>
                 {tab === '收藏' && <button type="button" onClick={() => {
                   void drafts?.savePreference('node-stars', bookmarks.filter((b) => nodeRef(b) !== nodeRef(entry)))

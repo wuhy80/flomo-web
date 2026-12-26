@@ -17,6 +17,7 @@
 import { GitHubError } from '@flomo/core'
 import type { EditorDrafts } from './editor-drafts.ts'
 import type {
+  ArchiveWriter,
   Memo,
   TagAddResult,
   TagRemoveResult,
@@ -255,6 +256,8 @@ export interface FlomoSession {
    * @returns the image bytes and MIME type.
    */
   readImage(ref: string): Promise<{ bytes: Uint8Array; mime: string }>
+  backup?(writer: ArchiveWriter): Promise<void>
+  importBookmarks?(data: string): Promise<number>
 
   /**
    * Merge an exported document into the vault.

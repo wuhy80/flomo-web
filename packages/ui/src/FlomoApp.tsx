@@ -21,12 +21,14 @@ import {
   memosToJson,
   memosToMarkdown,
   outgoingLinks,
-  randomWalk,
   resolveLinkTarget,
   searchMemos,
 } from '@flomo/core'
 import { readNodeRef } from '@flomo/core'
-import type { Memo, NodeAddress } from '@flomo/core'
+import type { Memo } from '@flomo/core'
+import type { Destination } from './journal.ts'
+import { JournalView, journalState, RandomView } from './JournalView.tsx'
+import { VaultBackup } from './ArchiveTools.tsx'
 
 import { Composer } from './Composer.tsx'
 import { warmPreviews } from './BlockPreview.tsx'
@@ -133,9 +135,10 @@ function savedLabel(iso: string | null): string {
 }
 
 /** The views the column title's dropdown offers, in flomo's order. */
-const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'review' | 'random' | 'settings'; label: string }> = [
+const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'review' | 'journal' | 'random' | 'settings'; label: string }> = [
   { kind: 'todo', label: 'TODO' },
   { kind: 'all', label: '全部笔记' },
+  { kind: 'journal', label: '日记回顾' },
   { kind: 'review', label: '每日回顾' },
   { kind: 'random', label: '随机漫步' },
   { kind: 'settings', label: '设置' },
@@ -179,7 +182,12 @@ export function FlomoApp({
     return { kind: 'all' }
   })
   const [query, setQuery] = useState('')
-  const [locator, setLocator] = useState<NodeAddress>()
+  const [locator, setLocator] = useState<Destination>()
+  const [journal, setJournal] = useState(() => journalState())
+  const [fromJournal, setFromJournal] = useState(false)
+  useEffect(() => {
+    if (snapshot.status !== 'unlocked') { setJournal(journalState()); setFromJournal(false); setLocator(undefined) }
+  }, [snapshot.status])
   const [pageSize, setPageSize] = useState(loadPageSize)
   const [page, setPage] = useState(() => routing === 'hash' && typeof location !== 'undefined'
     ? readPage(new URLSearchParams(location.hash.slice(1)).get('page')) : 1)
@@ -258,7 +266,6 @@ export function FlomoApp({
     history.replaceState(null, '', `#${params.toString()}`)
   }, [routing])
 
-  const [randomTick, setRandomTick] = useState(0)
   const [composeToken, setComposeToken] = useState(0)
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -364,12 +371,6 @@ export function FlomoApp({
     [snapshot.memos, view.kind, reviewScope],
   )
 
-  const randomMemo = useMemo(
-    () => (view.kind === 'random' ? randomWalk(snapshot.memos) : null),
-    // `randomTick` participates on purpose: it is the "再抽一条" trigger.
-    [snapshot.memos, view.kind, randomTick],
-  )
-
   const stats = useMemo(
     () => corpusStats(snapshot.memos, snapshot.tags.length),
     [snapshot.memos, snapshot.tags.length],
@@ -427,6 +428,7 @@ export function FlomoApp({
   // the composer; it is in the editor and in 全部 like any other memo.
   const diaryTag = diaryTagOf(dayOf(new Date()))
   const isDiaryView = view.kind === 'tag' && diaryDayOf(view.tag) !== null
+  useEffect(() => { if (!isDiaryView) setFromJournal(false) }, [isDiaryView])
   const diaryViewMemo = useMemo(() => {
     if (view.kind !== 'tag' || diaryDayOf(view.tag) === null) return null
     return diaryFor(snapshot.memos, view.tag) ?? null
@@ -434,6 +436,7 @@ export function FlomoApp({
 
   const [pendingTemplate, setPendingTemplate] = useState<{ slot: string; text: string }>()
   const handleDiary = useCallback(() => {
+    setFromJournal(false)
     const tag = diaryTagOf(dayOf(new Date()))
     const slot = `diary:${diaryDayOf(tag)}`
     if (!session.drafts?.get(slot) && !diaryFor(snapshot.memos, tag)) {
@@ -521,9 +524,10 @@ export function FlomoApp({
     setQuery('')
   }, [])
 
-  const openDiary = useCallback((day: string, address?: NodeAddress) => {
+  const openDiary = useCallback((day: string, address?: Destination) => {
     if (!diaryDayOf(diaryTagOf(day))) return
     setLocator(address)
+    setFromJournal(viewRef.current.kind === 'journal')
     setView({ kind: 'tag', tag: diaryTagOf(day) })
     setQuery('')
   }, [routing])
@@ -860,6 +864,11 @@ export function FlomoApp({
               // The first autosave creates an id. Keep the editor and caret in place.
               key={view.tag}
               navigation={{ open: openDiary, target: locator?.day === diarySlot.slice(6) ? locator : undefined,
+                fromJournal, review: (tab) => {
+                  if (!fromJournal || tab) setJournal(journalState(diarySlot.slice(6), tab))
+                  setView({ kind: 'journal' })
+                  setQuery('')
+                },
                 consumed: () => setLocator(undefined) }}
               onOpen={handleOpen}
               onLinkClick={handleLinkClick}
@@ -1123,27 +1132,9 @@ export function FlomoApp({
             />
           ) : null}
 
-      {view.kind === 'random' ? (
-            <>
-              <p className="fl-review-note">随机漫步：每次一条，翻到哪里算哪里。</p>
-              {randomMemo ? (
-                <div className="fl-card-lg">
-                  <Feed memos={[randomMemo]} {...memoHandlers} />
-                </div>
-              ) : (
-                <div className="fl-empty">还没有记录。</div>
-              )}
-              <div style={{ marginTop: 16 }}>
-                <button
-                  type="button"
-                  className="fl-button"
-                  onClick={() => setRandomTick((n) => n + 1)}
-                >
-                  再抽一条
-                </button>
-              </div>
-            </>
-          ) : null}
+          {view.kind === 'journal' && <JournalView memos={snapshot.memos} session={session}
+            state={journal} change={setJournal} open={openDiary} />}
+          {view.kind === 'random' && <RandomView memos={snapshot.memos} tags={snapshot.tags} handlers={memoHandlers} />}
 
           {view.kind === 'settings' ? (
             <>
@@ -1247,6 +1238,7 @@ export function FlomoApp({
                   <pre className="fl-import-report">{importMessage}</pre>
                 ) : null}
               </div>
+              <VaultBackup session={session} />
               {renderSettingsExtra?.()}
               <div className="fl-card-lg" style={{ marginTop: 16 }}>
                 <h3 className="fl-settings-title">AI 洞察服务</h3>

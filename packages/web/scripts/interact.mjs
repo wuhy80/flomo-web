@@ -70,7 +70,11 @@ function check(ok, label, detail = '') {
   }
 }
 
-const app = await openApp(url, { width, height, data: await fixture(355) })
+const leapDay = '2004-02-29T12:00:00.000Z'
+const app = await openApp(url, { width, height, data: await fixture(354, [{
+  id: 'leap-day', content: '第355篇\n下午去了闰日图书馆\n#日记/2004/02/29',
+  createdAt: leapDay, updatedAt: leapDay, editorMode: 'markdown',
+}]) })
 
 try {
   await app.unlock()
@@ -600,6 +604,27 @@ try {
   await app.clickLabel('关闭回收站')
   await app.waitFor('document.querySelector(".fl-outline-reader .fl-node-note")?.textContent === "周末提醒"', 'restored outline')
   check(true, 'the recycle bin restores the original outline and note')
+  await app.clickLabel('日记回顾')
+  await app.clickLabel('跨日搜索')
+  await app.replaceText('.fl-journal input[type=search]', '闰日图书馆')
+  await app.waitFor('document.querySelector(".fl-journal mark")?.textContent === "闰日图书馆"', 'a diary search result')
+  await app.evaluate('document.querySelector(".fl-journal .fl-day-hit button").click()')
+  await app.waitFor('document.activeElement?.value?.includes("闰日图书馆")', 'the matching Markdown diary')
+  check(await app.evaluate('((el) => el.value.slice(el.selectionStart, el.selectionEnd))(document.activeElement)') === '闰日图书馆',
+    'cross-day search selects the matching phrase')
+  await app.clickLabel('切换段落书签')
+  await app.clickLabel('返回日记回顾')
+  check(await app.evaluate('document.querySelector(".fl-journal input[type=search]").value === "闰日图书馆"'),
+    'returning from a diary preserves the search')
+  await app.clickLabel('日记书签')
+  check(await app.evaluate('document.querySelector(".fl-journal .fl-day-hit")?.textContent.includes("2004-02-29")'),
+    'a Markdown bookmark points back to its leap day')
+  await app.clickLabel('跨日搜索')
+  await app.replaceText('.fl-journal input[type=search]', '整理资料')
+  await app.waitFor('!!document.querySelector(".fl-journal mark")', 'the nested outline result')
+  await app.evaluate('document.querySelector(".fl-journal .fl-day-hit button").click()')
+  await app.waitFor('document.activeElement?.value?.includes("整理资料")', 'outline search to reveal a nested node')
+  check(true, 'cross-day search opens the matching outline node')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)
