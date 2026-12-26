@@ -22,6 +22,7 @@ import {
   memosToMarkdown,
   outgoingLinks,
   resolveLinkTarget,
+  wikiDestination,
   searchMemos,
 } from '@flomo/core'
 import { readNodeRef } from '@flomo/core'
@@ -31,7 +32,6 @@ import { JournalView, journalState, RandomView } from './JournalView.tsx'
 import { VaultBackup } from './ArchiveTools.tsx'
 
 import { Composer } from './Composer.tsx'
-import { warmPreviews } from './BlockPreview.tsx'
 import { EditorViewport } from './EditorViewport.tsx'
 import { ExtractBranch } from './OutlineEditor.tsx'
 import { RecycleBin, TabNotice } from './RecycleBin.tsx'
@@ -51,6 +51,7 @@ import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
 import { DeferredTodoView } from './DeferredTodoView.tsx'
 import { useTodoReminders } from './useTodoReminders.ts'
+import { MarkdownKeySettings } from './MarkdownKeySettings.tsx'
 import { TagManager } from './TagManager.tsx'
 import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
@@ -170,9 +171,6 @@ export function FlomoApp({
 }: FlomoAppProps): React.ReactElement {
   const snapshot = useFlomoSession(session)
   useTodoReminders(snapshot.todos, snapshot.status === 'unlocked')
-  useEffect(() => {
-    if (snapshot.status === 'unlocked') return warmPreviews(snapshot.memos)
-  }, [session, snapshot.status])
   const [view, setViewState] = useState<FlomoView>(() => {
     const memoId = typeof location === 'undefined' ? null : readMemoDeepLink(location.hash)
     if (memoId) return { kind: 'focus', id: memoId }
@@ -978,9 +976,11 @@ export function FlomoApp({
 
           {view.kind === 'link' ? (
             <Feed
+              key={view.target}
+              heading={wikiDestination(view.target).heading}
               memos={linkVisible}
               paging={paging}
-              emptyText={`还没有人用散文或标签提到过「${linkTarget}」。`}
+              emptyText={'没有找到与「' + view.target + '」匹配的笔记。'}
               {...memoHandlers}
             />
           ) : null}
@@ -1256,6 +1256,7 @@ export function FlomoApp({
                   <pre className="fl-import-report">{importMessage}</pre>
                 ) : null}
               </div>
+              {session.drafts && <MarkdownKeySettings drafts={session.drafts} />}
               <VaultBackup session={session} />
               {renderSettingsExtra?.()}
               <div className="fl-card-lg" style={{ marginTop: 16 }}>

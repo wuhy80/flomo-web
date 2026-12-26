@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { imageSpans, markupOf, tokenizeInline } from '@flomo/core'
+import { imageSpans, markupOf, parseBlocks, parseLinks, parseTags, tokenizeInline } from '@flomo/core'
 import { liveCaret, liveRows } from '../src/markdown-live.ts'
 import { outlineField } from '../src/outline-display.ts'
 import { resizeImage } from '../src/image-size.ts'
 import { slashEdit, slashFragment, slashOptions } from '../src/slash-commands.ts'
+import { footnotes, insertFootnote } from '../src/footnotes.ts'
+import { documentHits } from '../src/markdown-document.ts'
+import { defaultKeys, formatKey, markdownKeys } from '../src/markdown-keys.ts'
 import { highlight } from '../src/highlight.ts'
 
 describe('slash commands', () => {
@@ -15,7 +18,9 @@ describe('slash commands', () => {
     assert.equal(slashOptions('h', true)[0]?.text, 'h1')
     assert.equal(slashOptions('图片', false).length, 0)
     assert.equal(slashOptions('img', true)[0]?.text, 'image')
-    assert.equal(slashOptions('', true).length, 11)
+    assert.equal(slashOptions('', true).length, 21)
+    assert.equal(slashOptions('callout', true).length, 7)
+    assert.deepEqual(slashEdit('/tip', 4, 'tip'), { value: '> [!TIP]\n> ', caret: 11 })
   })
   it('ignores paths, dates, prose, tags, code samples and partial lines', () => {
     for (const text of ['https://a/', '2026/12', '段落 /', '#日记/今天', '/tmp/file', '```py\n/quote']) {
@@ -29,6 +34,75 @@ describe('slash commands', () => {
     assert.deepEqual(slashEdit('  /code\n尾', 7, 'code'), { value: '```\n\n```\n尾', caret: 4 })
     assert.deepEqual(slashEdit('/hr', 3, 'hr'), { value: '---\n', caret: 4 })
     assert.deepEqual(slashEdit('/h2', 3, 'h2'), { value: '## ', caret: 3 })
+  })
+})
+
+describe('inline formulas and footnotes', () => {
+  it('keeps escaped dollars, monetary amounts, code and Markdown link labels literal', () => {
+    for (const source of ['预算 $5 到 $10', '`$x$`', '\\$x$', '$$x$$', '$ x $', '$x\ny$']) {
+      assert.equal(tokenizeInline(source).some(t => t.type === 'math'), false, source)
+    }
+    const line = '公式 $a+\\$b$ 与说明[^注]'
+    const tokens = tokenizeInline(line)
+    assert.deepEqual(tokens[1], { type: 'math', value: 'a+\\$b' })
+    assert.deepEqual(tokens.at(-1), { type: 'footnote', value: '注' })
+    assert.equal(tokens.map(t => markupOf(t) ?? t.value).join(''), line)
+    assert.equal(tokenizeInline('[^注](https://example.com)')[0]?.type, 'mdlink')
+  })
+  it('keeps citations distinct from tags and absolute-value bars inside the same cell', () => {
+    assert.deepEqual(parseTags('#读书[^来源]'), ['读书'])
+    assert.deepEqual(tokenizeInline('#读书[^来源]')[1], { type: 'footnote', value: '来源' })
+    const table = parseBlocks('|公式|例子|\n|---|---|\n|$|x|$|$|a-b|$|')[0]
+    assert.ok(table?.type === 'table')
+    assert.deepEqual(table.rows, [['$|x|$', '$|a-b|$']])
+  })
+
+  it('treats math and identifiers as searchable but protected source', () => {
+    const note = '$#tag [[文档]] ![a](a.png)$ [^文档]\n[^文档]: 文档 #正文'
+    assert.deepEqual(parseTags(note), ['正文'])
+    assert.deepEqual(parseLinks(note), [])
+    assert.deepEqual(imageSpans(note), [])
+    assert.deepEqual(documentHits(note, '文档').map(h => h.editable), [false, false, false, true])
+    const source = '甲 $x^2$ 乙[^注]'
+    const row = liveRows(source)[0]!
+    assert.equal(liveCaret(row, 3), source.indexOf(' 乙'))
+    assert.equal(liveCaret(row, 5), source.indexOf('[^注]'))
+    assert.equal(liveCaret(row, 9), source.length)
+  })
+  it('uses first-reference order across blocks and avoids code and escaped definitions', () => {
+    const text = '`[^a]` \\[^a] [^missing]\n- **词[^b]**\n|表|\n|---|\n|[^a]|\n~~~\n[^x]: 样例\n~~~\n[^a]: 甲\n[^b]: 乙\n[^a]: 另一条'
+    const { definitions, parts, references } = footnotes(parseBlocks(text))
+    assert.deepEqual([...references], ['missing', 'b', 'a'])
+    assert.deepEqual([...definitions.values()].map(n => [n.number, n.text]), [[2, '甲'], [1, '乙']])
+    assert.deepEqual(parts.at(-1), { type: 'paragraph', text: '[^a]: 另一条' })
+  })
+  it('inserts a unique reference with space for a definition and preserves unfinished samples', () => {
+    const body = '结论[^1]\n下一行\n~~~\n原样'
+    const next = insertFootnote(body, body.indexOf('\n原样') - 4)!
+    assert.equal(next.value, '结论[^1]\n下一行[^2]\n\n[^2]: \n~~~\n原样')
+    assert.equal(next.value.slice(next.caret), '\n~~~\n原样')
+    assert.equal(insertFootnote(body, body.length), null)
+    assert.equal(insertFootnote('当天\n#日记/2026/12/25', 2)?.value, '当天[^1]\n\n[^1]: \n#日记/2026/12/25')
+    assert.deepEqual(slashEdit('/mathblock\n下一行', 10, 'mathblock'), { value: '$$\n\n$$\n下一行', caret: 3 })
+    assert.deepEqual(slashEdit('/math', 5, 'math'), { value: '$$', caret: 1 })
+    assert.deepEqual(slashEdit('/fn', 3, 'footnote'), { value: '[^1]\n\n[^1]: ', caret: 12 })
+  })
+})
+
+describe('Markdown shortcut preferences', () => {
+  it('handles Ctrl or Cmd and preserves browser, app and clipboard shortcuts', () => {
+    const event = { ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'b' }
+    assert.equal(formatKey(event), 'B')
+    assert.equal(formatKey({ ...event, ctrlKey: false, metaKey: true, shiftKey: true }), 'Shift+B')
+    assert.equal(formatKey({ ...event, ctrlKey: false }), '')
+    for (const key of ['v', 'z', 'a', 'k', 'f', 'h', 'Tab', 'Enter']) assert.equal(formatKey({ ...event, key }), '')
+  })
+  it('ignores corrupt or conflicting assignments and supports clearing a key', () => {
+    const load = (saved: unknown) => markdownKeys({ preference: <T>() => saved as T })
+    assert.deepEqual(load({ mark: 'B' }), defaultKeys)
+    assert.deepEqual(load({ code: 'C' }), defaultKeys)
+    assert.deepEqual(load({ bold: 23 }), defaultKeys)
+    assert.deepEqual(load({ bold: '', wiki: 'B' }), { ...defaultKeys, bold: '', wiki: 'B' })
   })
 })
 
@@ -58,7 +132,7 @@ describe('image display width', () => {
     assert.equal(resizeImage(text, 1, ref, '散步', NaN), null)
   })
   it('handles remote images within nested markup and repeated changes', () => {
-    const url = 'https://example.com/a?id=1'
+    const url = 'https://example.com/a_(b)?id=1'
     const source = '**![图](' + url + '){width=100}**'
     const edit = resizeImage(source, 0, url, '图', 240)!
     assert.equal(edit.value, source.replace('100', '240'))

@@ -1,4 +1,5 @@
 import { isInsideFence, stringifyTable } from '@flomo/core'
+import { codeDelimiters } from './format-tools.ts'
 import type { KeyEdit } from './format-tools.ts'
 
 const pairs: Record<string, string> = {
@@ -77,7 +78,11 @@ export function richPaste(data: DataTransfer, imageCount = 0): string[] | null {
     if (tag === 'img') return images++ < imageCount ? '\n' + token + '\n' : ''
     if (tag === 'pre') {
       const raw = node.textContent ?? ''
-      return raw.includes('```') ? '\n' + raw + '\n' : '\n```\n' + raw.trimEnd() + '\n```\n'
+      // A copied Markdown example can itself contain a triple-backtick block.
+      let size = 3
+      for (const m of raw.matchAll(/^ {0,3}(`{3,})/gm)) size = Math.max(size, m[1]!.length + 1)
+      const fence = '`'.repeat(size)
+      return '\n' + fence + '\n' + raw.replace(/\n$/, '') + '\n' + fence + '\n'
     }
     if (tag === 'table') {
       const grid = Array.from(node.querySelectorAll('tr'), r =>
@@ -100,11 +105,15 @@ export function richPaste(data: DataTransfer, imageCount = 0): string[] | null {
     if (/^h[1-6]$/.test(tag)) return '\n' + '#'.repeat(Number(tag[1])) + ' ' + label + '\n'
     if (tag === 'blockquote') return '\n' + label.replace(/^/gm, '> ') + '\n'
     if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') return '\n' + label + '\n'
-    const mark = ({ strong: '**', b: '**', i: '*', em: '*', del: '~~', s: '~~', code: '`' } as Record<string,string>)[tag]
+    if (tag === 'code' && !label.includes('\n')) {
+      const { before, after } = codeDelimiters(label)
+      return body.replace(label, () => before + label + after)
+    }
+    const mark = ({ strong: '**', b: '**', i: '*', em: '*', del: '~~', s: '~~' } as Record<string,string>)[tag]
     if (mark && !label.includes('\n') && !label.includes(mark)) return body.replace(label, () => mark + label + mark)
     if (tag === 'a' && !/[\[\]\n]/.test(label)) {
       const url = node.getAttribute('href')?.trim() ?? ''
-      if (/^https?:\/\/[^\s<>]+$/i.test(url)) return '[' + label + '](' + url.replaceAll('(', '%28').replaceAll(')', '%29') + ')'
+      if (/^(?:https?:\/\/|#)[^\s<>]+$/i.test(url)) return '[' + label + '](' + url.replaceAll('(', '%28').replaceAll(')', '%29') + ')'
     }
     return body
   }

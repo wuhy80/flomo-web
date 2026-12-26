@@ -1,4 +1,4 @@
-import { findAddress, isInsideFence, readOutline } from '@flomo/core'
+import { codeFence, findAddress, isInsideFence, readOutline } from '@flomo/core'
 import type { NodeAddress } from '@flomo/core'
 import { flipTaskLine } from './format-tools.ts'
 import type { KeyEdit } from './format-tools.ts'
@@ -22,7 +22,7 @@ export function markdownBlock(value: string, caret: number, level: number): KeyE
   const start = caret ? value.lastIndexOf('\n', caret - 1) + 1 : 0
   const stop = value.indexOf('\n', start)
   const line = value.slice(start, stop < 0 ? value.length : stop)
-  if (/^```/.test(line)) return null
+  if (codeFence(line)) return null
   const old = /^(?: {0,3}#{1,6}[ \t]+|> ?)/.exec(line)?.[0] ?? ''
   const prefix = level === 0 ? '> ' : '#'.repeat(level) + ' '
   const next = old.trim() === prefix.trim() ? '' : prefix

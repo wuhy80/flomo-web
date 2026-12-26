@@ -10,17 +10,23 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 
-import { parseBlocks, readNodeRef, tokenizeInline } from '@flomo/core'
-import type { Block, InlineToken, ListItem } from '@flomo/core'
+import { calloutHeader, headingLabel, parseBlocks, quoteParts, readNodeRef, tokenizeInline } from '@flomo/core'
+import type { InlineToken, ListItem } from '@flomo/core'
 
-import { ImageLightbox, ImageZoomContext, useImageZoom } from './ImageLightbox.tsx'
+import { ImageZoom, useImageZoom } from './ImageLightbox.tsx'
+import { ExportImage } from './export-context.ts'
 import { ImageSize } from './ImageSize.tsx'
+import { definition, footnotes } from './footnotes.ts'
+import { InlineMath } from './BlockPreview.tsx'
+import { headingTargets } from './markdown-anchors.ts'
 import { CodeBlock } from './CodeBlock.tsx'
 
 export interface MarkdownBodyProps {
+  /** Keep long code samples short in the feed while leaving editor previews complete. */
+  compactCode?: boolean
   /** In-place editing uses the field for navigation and the row for hit testing. */
   editing?: boolean
   activeCell?: { row: number; column: number; input: React.ReactNode }
@@ -52,6 +58,7 @@ export interface MarkdownBodyProps {
 export function MarkdownBody({
   content,
   editing = false,
+  compactCode,
   activeCell,
   onTagClick = editing ? undefined : () => {},
   onLinkClick = editing ? undefined : () => {},
@@ -59,30 +66,66 @@ export function MarkdownBody({
   onTaskToggle,
   readImage,
 }: MarkdownBodyProps): React.ReactElement {
-  const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null)
-  const openZoom = useCallback((src: string, alt: string) => setZoomed({ src, alt }), [])
-
-  const nodes = parseBlocks(content).map((block: Block, index) => {
+  const scope = useId()
+  const origins = useMemo(() => new Map<string, HTMLButtonElement>(), [content])
+  const { parts, definitions, references } = useMemo(() => {
+    const blocks = parseBlocks(content)
+    return !editing && content.includes('[^') && content.includes(']:')
+      ? footnotes(blocks) : { parts: blocks, definitions: undefined, references: undefined }
+  }, [content, editing])
+  const targets = !editing && content.includes('](#') ? headingTargets<() => void>() : null
+  const nodes = parts.map((block, index) => {
     const inline = (text: string): React.ReactNode[] =>
       renderTokens(tokenizeInline(text), onTagClick, onLinkClick, onMemoOpen, readImage)
     const key = `${index}-${block.type}`
     switch (block.type) {
+      case 'footnote': {
+        const id = scope + '-' + block.number
+        return <div key={key} className="fl-footnote" id={id} tabIndex={-1} role="note" aria-label={'脚注 ' + block.number}>
+          <span className="fl-fn-number">{block.number}.</span>
+          <span>{inline(block.text)}{references?.has(block.label) &&
+            <button className="fl-fn-link" type="button" aria-label={'返回脚注 ' + block.number + ' 的引用'}
+              onClick={event => {
+                event.stopPropagation()
+                const origin = origins.get(block.label)
+                const target = origin?.isConnected ? origin :
+                  event.currentTarget.ownerDocument.querySelector<HTMLElement>('[data-fn="' + id + '"]')
+                target?.focus({ preventScroll: true })
+                target?.scrollIntoView({ block: 'center' })
+              }}>↩</button>}</span>
+        </div>
+      }
       case 'code':
-        return <CodeBlock key={key} language={block.language} code={block.code} />
+        return <CodeBlock key={key} compact={compactCode} language={block.language} code={block.code} />
       case 'quote': {
-        const kind = /^\[!(NOTE|TIP|CAUTION|IMPORTANT|WARNING)\](?:\n|$)/i.exec(block.text)?.[1]?.toUpperCase()
-        const names: Record<string, string> = { NOTE: '备注', TIP: '提示', IMPORTANT: '重要', WARNING: '注意', CAUTION: '警告' }
-        return (
-          <blockquote key={key} className="fl-quote" data-alert={kind}>
-            {kind ? <><span className="fl-alert-name" data-title={names[kind]}>{block.text.split('\n')[0]}</span>
-              {inline(block.text.slice(kind.length + 3))}</> : inline(block.text)}
-          </blockquote>
-        )
+        const [line = '', ...body] = block.text.split('\n')
+        const alert = calloutHeader(line)
+        const source = alert ? body.join('\n') : block.text
+        const parts = quoteParts(source)
+        const content = parts.length === 1 && parts[0]!.type === 'text' ? inline(source)
+          : parts.map(part => {
+            const start = part.line + Number(!!alert)
+            return part.type === 'code' ?
+              <div key={start} data-quote-line={start} data-quote-depth={1 + part.depth}>
+                <CodeBlock compact={compactCode} language={part.language} code={part.code} />
+              </div> : <span key={start} data-quote-line={start}>{inline(part.text)}</span>
+          })
+        if (!alert) return <blockquote key={key} className="fl-quote">{content}</blockquote>
+        return <Callout key={key + line} kind={alert.kind} collapsed={alert.collapsed}
+          title={alert.title && inline(alert.title)}>{body.length ? content : null}</Callout>
       }
       case 'heading': {
+        const title = headingLabel(block.text)
+        let heading: HTMLElement | null = null
+        targets?.add(title, () => {
+          if (!heading) return
+          heading.tabIndex = -1
+          heading.focus({ preventScroll: true })
+          heading.scrollIntoView({ block: 'center' })
+        })
         const Tag = `h${block.level}` as 'h1'
         return (
-          <Tag key={key} className="fl-md-h" data-level={block.level}>
+          <Tag key={key} ref={targets ? el => { heading = el } : undefined} className="fl-md-h" data-heading={title} data-level={block.level}>
             {inline(block.text)}
           </Tag>
         )
@@ -96,6 +139,11 @@ export function MarkdownBody({
           onTaskToggle,
           key,
         )
+      case 'gallery':
+        return <div key={key} className="fl-gallery" role="group" aria-label={'画廊，共 ' + block.images.length + ' 张图片'}
+          style={{ gridTemplateColumns: 'repeat(' + block.columns + ', minmax(0, 1fr))', gap: block.gap }}>
+          {block.images.map((image, i) => <InlineImage key={i} url={image.url} alt={image.value} width={image.width} readImage={readImage} />)}
+        </div>
       case 'table': {
         const renderCell = (row: number, column: number, text: string) =>
           activeCell?.row === row && activeCell.column === column ? activeCell.input : inline(text)
@@ -128,22 +176,93 @@ export function MarkdownBody({
           </table>
         )
       }
-      default:
+      default: {
+        // Active or duplicate definitions keep their source label. Only the
+        // label itself is literal, other citations in the body still work.
+        const marker = (editing || definitions) && block.text.includes(']:')
+          ? definition.exec(block.text.split('\n', 1)[0]!) : null
+        const prefix = marker ? marker[0].slice(0, marker[0].indexOf(']:') + 2) : ''
         return (
           <p key={key} className="fl-para">
-            {inline(block.text)}
+            {prefix}{inline(block.text.slice(prefix.length))}
           </p>
         )
+      }
     }
   })
+  const body = targets ? <HeadingContext.Provider value={targets}>{nodes}</HeadingContext.Provider> : nodes
+  // In-place table cells own their click, including image cells.
   return (
-    <ImageZoomContext.Provider value={editing ? null : openZoom}>
-      {nodes}
-      {zoomed === null ? null : (
-        <ImageLightbox src={zoomed.src} alt={zoomed.alt} onClose={() => setZoomed(null)} />
-      )}
-    </ImageZoomContext.Provider>
+    <ImageZoom disabled={editing && parts.some(part => part.type === 'table')}>
+      {definitions?.size ? <FootnoteContext.Provider value={{ scope, definitions, origins }}>
+        {body}
+      </FootnoteContext.Provider> : body}
+    </ImageZoom>
   )
+}
+
+export const HeadingContext = createContext<ReturnType<typeof headingTargets<() => void>> | null>(null)
+
+function HeadingLink({ fragment, children }: { fragment: string; children: React.ReactNode }) {
+  const target = useContext(HeadingContext)?.find(fragment)
+  if (!target) return <span title={fragment}>{children}</span>
+  return <button type="button" className="fl-md-a" title={fragment}
+    onClick={event => { event.stopPropagation(); target() }}>{children}</button>
+}
+
+const FootnoteContext = createContext<{
+  scope: string
+  definitions: ReturnType<typeof footnotes>['definitions']
+  origins: Map<string, HTMLButtonElement>
+} | null>(null)
+
+export const LiveNotes = createContext<{
+  notes: Map<string, { start: number; text: string }>
+  jump: (position: number) => void
+} | null>(null)
+
+function FootnoteReference({ label }: { label: string }) {
+  const context = useContext(FootnoteContext)
+  const live = useContext(LiveNotes)
+  const target = live?.notes.get(label)
+  if (live && target) return <sup><button type="button" className="fl-fn-link"
+    title={target.text} aria-label={'编辑脚注 ' + label} data-fn-source={'[^' + label + ']'}
+    onClick={event => { event.stopPropagation(); live.jump(target.start) }}>{label}</button></sup>
+  const note = context?.definitions.get(label)
+  if (!note || !context) return <>{'[^' + label + ']'}</>
+  const id = context.scope + '-' + note.number
+  return <sup><button type="button" className="fl-fn-link" data-fn={id} aria-controls={id}
+    aria-label={'查看脚注 ' + note.number} title={note.text} onClick={event => {
+      event.stopPropagation()
+      context.origins.set(label, event.currentTarget)
+      const target = event.currentTarget.ownerDocument.getElementById(id)
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'center' })
+    }}>{note.number}</button></sup>
+}
+
+const alertNames: Record<string, string> = {
+  NOTE: '备注', TIP: '提示', IMPORTANT: '重要', WARNING: '注意', CAUTION: '警告', SUCCESS: '完成', QUESTION: '问题',
+}
+
+function Callout({ kind, collapsed, title, children }: {
+  kind: string; collapsed: boolean; title: React.ReactNode; children: React.ReactNode
+}) {
+  const exporting = useContext(ExportImage)
+  const [open, setOpen] = useState(!collapsed || !!exporting)
+  const name = alertNames[kind]
+  return <blockquote className="fl-quote" data-alert={kind}>
+    <div className="fl-alert-head">
+      <span className="fl-alert-name">{title || <span data-default-title>{name}</span>}</span>
+      {children && <button type="button" aria-expanded={open} aria-label={(open ? '折叠' : '展开') + name + '块'}
+        onClick={e => { e.stopPropagation(); setOpen(!open) }}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+          <path d="M3 6l5 5 5-5"/>
+        </svg>
+      </button>}
+    </div>
+    {open && children && <>{'\n'}{children}</>}
+  </blockquote>
 }
 
 /**
@@ -158,10 +277,12 @@ export function MarkdownBody({
  */
 function InlineMark({
   kind,
+  alias,
   value,
   onActivate,
 }: {
   kind: 'tag' | 'link'
+  alias?: string
   value: string
   onActivate?: () => void
 }): React.ReactElement {
@@ -180,13 +301,14 @@ function InlineMark({
   return (
     <span
       className={kind === 'tag' ? 'fl-memo-tag' : 'fl-memo-link'}
+      title={alias ? value : undefined}
       data-wiki={kind === 'link' ? value : undefined}
       role={onActivate ? 'button' : undefined}
       tabIndex={onActivate ? 0 : undefined}
       onClick={onActivate ? activate : undefined}
       onKeyDown={onActivate ? activate : undefined}
     >
-      {kind === 'tag' ? `#${value}` : `[[${value}]]`}
+      {kind === 'tag' ? `#${value}` : alias ?? `[[${value}]]`}
     </span>
   )
 }
@@ -223,10 +345,14 @@ export function renderTokens(
   return tokens.map((token, index) => {
     const key = `${index}-${token.type}`
     switch (token.type) {
+      case 'math':
+        return <InlineMath key={key + token.value} code={token.value} />
+      case 'footnote':
+        return <FootnoteReference key={key} label={token.value} />
       case 'tag':
         return <InlineMark key={key} kind="tag" value={token.value} onActivate={onTagClick && (() => onTagClick(token.value))} />
       case 'link':
-        return <InlineMark key={key} kind="link" value={token.value} onActivate={onLinkClick && (() => onLinkClick(token.value))} />
+        return <InlineMark key={key} kind="link" value={token.value} alias={token.alias} onActivate={onLinkClick && (() => onLinkClick(token.value))} />
       case 'memoref':
         if (!onMemoOpen) return <span key={key} className="fl-memo-ref">{readNodeRef(token.value)?.day ?? 'MEMO'}&gt;</span>
         return (
@@ -260,11 +386,14 @@ export function renderTokens(
           </a>
         )
       case 'mdlink': {
+        if (token.url?.startsWith('#')) return <HeadingLink key={key} fragment={token.url}>
+          {containerContent(token)}
+        </HeadingLink>
         const href = safeUrl(token.url)
-        if (!onLinkClick) return <span key={key} className="fl-md-a">{containerContent(token)}</span>
         if (href === null) {
           return <span key={key}>{containerContent(token, onTagClick, onLinkClick, onMemoOpen, readImage)}</span>
         }
+        if (!onLinkClick) return <span key={key} className="fl-md-a">{containerContent(token)}</span>
         return (
           <a key={key} className="fl-md-a" href={href} target="_blank" rel="noopener noreferrer">
             {containerContent(token, onTagClick, onLinkClick, onMemoOpen, readImage)}
@@ -354,6 +483,10 @@ function MediaImage({
 export function InlineImage({ url, alt, width, readImage }: {
   url?: string; alt: string; width?: number; readImage?: MarkdownBodyProps['readImage']
 }) {
+  const Picture = useContext(ExportImage)
+  if (Picture && url) return <ImageSize width={width} alt={alt} url={url}>
+    <Picture key={url} url={url} alt={alt} readImage={readImage} />
+  </ImageSize>
   const href = safeUrl(url)
   if (!url || (!href && !readImage)) return null
   return <ImageSize width={width} alt={alt} url={url}>
@@ -364,28 +497,36 @@ export function InlineImage({ url, alt, width, readImage }: {
 /**
  * One image in the body, clickable for a full-screen look.
  *
- * Zoom is delivered through context, which is null where the body is rendered
- * without a lightbox (the AI-insight view), so the picture simply stays inert
- * there rather than opening something that cannot close.
+ * The gallery setup dialog and in-place table editor retain their own clicks.
  * @param props - the resolved source and its alt text.
  * @returns the image element.
  */
-function ZoomableImage({ src, alt }: { src: string; alt: string }): React.ReactElement {
+export function ZoomableImage({ src, alt, className = 'fl-md-img' }: { src: string; alt: string; className?: string }): React.ReactElement {
   const zoom = useImageZoom()
   return (
     <img
-      className={zoom === null ? 'fl-md-img' : 'fl-md-img fl-zoomable'}
+      className={zoom === null ? className : className + ' fl-zoomable'}
       src={src}
       alt={alt}
       loading="lazy"
       {...(zoom === null
         ? {}
         : {
-            onClick: (event: React.MouseEvent) => {
+            role: 'button',
+            tabIndex: 0,
+            'aria-label': alt ? '查看图片 ' + alt : '查看图片',
+            'aria-haspopup': 'dialog' as const,
+            onKeyDown: (event: React.KeyboardEvent<HTMLImageElement>) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              event.stopPropagation()
+              zoom(event.currentTarget)
+            },
+            onClick: (event: React.MouseEvent<HTMLImageElement>) => {
               // A triple click on the body opens the editor; an image click is
               // not that gesture, and must not count toward it.
               event.stopPropagation()
-              zoom(src, alt)
+              zoom(event.currentTarget)
             },
           })}
     />

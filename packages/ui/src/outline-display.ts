@@ -22,7 +22,7 @@ export function outlinePreview(row: OutlineRow) {
     if (token.children) return token.children.map(plain).join('')
     if (token.type === 'tag') return '#' + token.value
     if (token.type === 'memoref') return readNodeRef(token.value)?.day ?? 'MEMO'
-    return token.value
+    return token.alias ?? token.value
   }
   const block = row.kind === 'block'
   const tokens = block ? [] : caption(tokenizeInline(row.text))

@@ -212,7 +212,7 @@ export function Composer({
       void submit()
       return
     }
-    handleEditorKey(event, setValue, tools)
+    handleEditorKey(event, setValue, tools, { drafts })
   }
   const canSend = value.trim().length > 0 && !disabled && !busyImage
   const count = useMemo(() => outline ? outlineText(value).length : value.length, [outline, value])
@@ -290,7 +290,7 @@ export function Composer({
         // Keep a completion menu from closing on blur and moving the button before mouseup.
         if ((e.target as Element).closest('button')) e.preventDefault()
       }}>
-        {!outline && <FormatToolsBar
+        {!outline && <FormatToolsBar drafts={drafts}
           tools={tools}
           table={{ onClick: tableTool.openTable }}
           imageSlot={

@@ -21,6 +21,9 @@ import {
   ImportError,
   WrongPasswordError,
   backlinks,
+  codeFenceRanges,
+  isInsideFence,
+  mapMemoImages,
   createPrivateRepo,
   dailyReview,
   dayOf,
@@ -674,6 +677,23 @@ describe('tokenizeInline', () => {
     }
   })
 
+  it('retains balanced parentheses in destinations while leaving surrounding punctuation outside', () => {
+    const url = 'https://example.org/a_(b(c))'
+    assert.equal(tokenizeInline('[Wiki](' + url + ')')[0]?.url, url)
+    assert.equal(tokenizeInline('![图](' + url + '){width=150}')[0]?.url, url)
+    assert.equal(tokenizeInline('(' + url + ')。')[1]?.value, url)
+  })
+
+  it('keeps escaped punctuation literal during rendering, indexing and completion', () => {
+    const source = '\\#不收录 **\\#也不收录** \\[[链接]] \\*文字\\* \\\\#收录'
+    const tokens = tokenizeInline(source)
+    assert.equal(tokens.map(t => markupOf(t) ?? t.value).join(''), source)
+    assert.deepEqual(parseTags(source), ['收录'])
+    assert.deepEqual(parseLinks(source), [])
+    assert.equal(tagFragmentAtCaret('\\#转义', 4), null)
+    assert.deepEqual(tagFragmentAtCaret('\\\\#词', 4), { start: 2, query: '词' })
+  })
+
   it('recognises bold and inline code as their own marks', () => {
     assert.deepEqual(tokenizeInline('**粗**'), [{ type: 'strong', value: '粗' }])
     assert.deepEqual(tokenizeInline('`码`'), [{ type: 'code', value: '码' }])
@@ -810,6 +830,33 @@ describe('blocks', () => {
 })
 
 describe('code fences are not prose', () => {
+  it('requires matching fence characters, length and a blank closing suffix', () => {
+    const first = '  ~~~md\n```\n~~~ example\n#忽略 [[样例]]\n  ~~~~'
+    const second = '````md\n```js\n#忽略\n```\n[[例子]]\n````'
+    const source = '开头\n' + first + '\n#正文 [[目标]]\n' + second
+    assert.deepEqual([...codeFenceRanges(source)].map(([a, b]) => source.slice(a, b)), [first, second])
+    assert.deepEqual(parseBlocks(first), [{ type: 'code', language: 'md', code: '```\n~~~ example\n#忽略 [[样例]]' }])
+    assert.deepEqual(parseTags(source), ['正文'])
+    assert.deepEqual(parseLinks(source), ['目标'])
+    assert.ok(isInsideFence(source, source.indexOf(' example')))
+    assert.ok(isInsideFence(source, source.indexOf('[[例子]]')))
+    assert.equal(isInsideFence(source, source.length), false)
+    const unfinished = '~~~md\n#忽略\n'
+    assert.ok(isInsideFence(unfinished, unfinished.length))
+    assert.deepEqual([...codeFenceRanges(unfinished)], [[0, unfinished.length]])
+  })
+
+  it('rewrites image targets without touching code samples or truncating parentheses', () => {
+    const url = 'https://example.org/a(b).png'
+    const pic = '![图](' + url + '){width=120}'
+    const before = '~~~\n' + pic + '\n~~~\n`' + pic + '`\n'
+    const updated = mapMemoImages(memo({ content: before + pic }), ref => {
+      assert.equal(ref, url)
+      return 'saved.png'
+    })
+    assert.equal(updated.content, before + '![图](saved.png){width=120}')
+  })
+
   const snippet = [
     '看这段 #真标签',
     '```c',
@@ -924,6 +971,22 @@ describe('links', () => {
    */
   const t = (id: string, content: string, createdAt: string): Memo =>
     memo({ id, content, createdAt, tags: parseTags(content) })
+
+  it('resolves aliased wiki sections by topic and rendered heading, excluding code and other aliases', () => {
+    const date = '2026-02-01T10:00:00Z'
+    const name = '项目#第一阶段'
+    const source = t('source', '[[项目#第一阶段|计划]] **[[项目#第一阶段|下一步]]**', date)
+    const dest = t('dest', '# 项目\n## **第一阶段** ##\n详情', date)
+    const wrong = t('wrong', '项目\n```\n## 第一阶段\n```', date)
+    const indirect = t('other', '**[[项目|别名]]**\n## 第一阶段', date)
+    assert.deepEqual(parseLinks(source.content), [name])
+    assert.deepEqual(resolveLinkTarget(name, [source, wrong, dest, indirect]), [dest])
+    assert.deepEqual(backlinks(dest, [source, dest]), [{ source, target: name }])
+    const raw = '[[ 项目#第一阶段 | 我的计划 ]]'
+    const token = tokenizeInline(raw)[0]!
+    assert.equal(token.alias, '我的计划')
+    assert.equal(markupOf(token), raw)
+  })
 
   it('parses distinct targets in first-appearance order', () => {
     assert.deepEqual(parseLinks('见 [[深度工作]] 和 [[心流]]，还有 [[深度工作]]'), [
@@ -1105,7 +1168,7 @@ describe('markdown blocks', () => {
     ])
   })
 
-  it('parses a table with alignment and pads short rows', () => {
+  it('preserves wider body rows and pads missing headers and cells', () => {
     const blocks = parseBlocks(
       ['| 左 | 中 | 右 |', '| :-- | :-: | --: |', '| 一 | 二 |', '| 三 | 四 | 五 | 六 |'].join('\n'),
     )
@@ -1113,11 +1176,11 @@ describe('markdown blocks', () => {
     const table = blocks[0]
     assert.ok(table !== undefined && table.type === 'table', 'a single table block')
     if (table === undefined || table.type !== 'table') return
-    assert.deepEqual(table.head, ['左', '中', '右'])
-    assert.deepEqual(table.align, ['left', 'center', 'right'])
+    assert.deepEqual(table.head, ['左', '中', '右', ''])
+    assert.deepEqual(table.align, ['left', 'center', 'right', null])
     assert.deepEqual(table.rows, [
-      ['一', '二', ''],
-      ['三', '四', '五'],
+      ['一', '二', '', ''],
+      ['三', '四', '五', '六'],
     ])
   })
 

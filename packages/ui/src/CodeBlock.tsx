@@ -1,7 +1,10 @@
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { ExportImage } from './export-context.ts'
 import { BlockPreview } from './BlockPreview.tsx'
 import type { ReactNode } from 'react'
 import type { highlight } from './highlight.ts'
+
+const PREVIEW_LINES = 12
 
 type Tree = NonNullable<ReturnType<typeof highlight>>
 
@@ -17,8 +20,13 @@ function colored(nodes: Tree['children']): ReactNode {
 
 /** Always show the original text immediately. Highlighting is a separate
  * on-demand bundle, so an offline first view can still read and copy code. */
-export const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language: string }) {
-  const [result, setResult] = useState<{ code: string; language: string; tree: Tree }>()
+export const CodeBlock = memo(function CodeBlock({ code, language, compact }: {
+  code: string; language: string; compact?: boolean
+}) {
+  const exporting = useContext(ExportImage)
+  const [wrap, setWrap] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [result, setResult] = useState<{ code: string; language: string; tree?: Tree }>()
   const [notice, setNotice] = useState('')
   const [source, setSource] = useState(false)
   const [failure, setFailure] = useState<{ code: string; language: string }>()
@@ -26,25 +34,37 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
   const fallback = useCallback(() => setFailure({ code, language }), [code, language])
   const kind = language.trim().split(/\s+/)[0]!.toLowerCase()
   const visual = ['mermaid', 'math', 'tex', 'latex'].includes(kind)
-  useEffect(() => { setSource(false) }, [language, code])
-  const tree = result?.code === code && result.language === language ? result.tree : undefined
+  useEffect(() => { setSource(false); setExpanded(false); setNotice('') }, [language, code])
+  const preview = useMemo(() => {
+    if (!compact || visual) return null
+    let lines = 1
+    let end = -1
+    for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) {
+      if (lines++ === PREVIEW_LINES) end = i
+    }
+    return end < 0 ? null : { text: code.slice(0, end), remaining: lines - PREVIEW_LINES }
+  }, [compact, visual, code])
+  const shown = preview && !expanded ? preview.text : code
+  const processed = result?.code === shown && result.language === language
+  const tree = processed ? result.tree : undefined
+  const highlightable = !visual && !!shown && shown.length <= 50000
   useEffect(() => {
-    if (visual || !code || code.length > 50000) return
+    if (!highlightable) return
     let obsolete = false
     void import('./highlight.ts').then(({ highlight }) => {
       if (obsolete) return
-      const next = highlight(code, language)
-      if (next) setResult({ code, language, tree: next })
-    }).catch(() => { /* Keep the raw code for unavailable or invalid grammars. */ })
+      const next = highlight(shown, language)
+      if (next || exporting) setResult({ code: shown, language, tree: next ?? undefined })
+    }).catch(() => { if (!obsolete && exporting) setResult({ code: shown, language }) })
     return () => { obsolete = true }
-  }, [code, language, visual])
+  }, [shown, language, highlightable, exporting])
   useEffect(() => {
     if (!notice) return
     const id = setTimeout(() => setNotice(''), 2300)
     return () => clearTimeout(id)
   }, [notice])
   const label = language.split(/\s+/)[0] || tree?.data?.language || 'text'
-  return <div className="fl-code-wrap">
+  return <div className="fl-code-wrap" aria-busy={!!exporting && highlightable && !processed || undefined}>
     <div className="fl-code-head" onMouseDown={(e) => e.preventDefault()}>
       <span>{label}</span>
       {visual && (failed ? <small>无法预览，已保留源码</small> :
@@ -61,10 +81,21 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
         </svg>
         <span aria-live="polite">{notice || '复制'}</span>
       </button>
+      {(!visual || source || failed) && <button type="button" aria-label="自动换行" aria-pressed={wrap}
+        title={wrap ? '取消自动换行' : '自动换行'} onClick={() => setWrap(!wrap)}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2 3h12M2 7h9a2.5 2.5 0 0 1 0 5H7m2-2-2 2 2 2M2 12h2"/>
+        </svg>
+      </button>}
     </div>
     {visual && !source && !failed ? <BlockPreview code={code} language={kind} onError={fallback} /> :
-    <pre className="fl-code" data-language={language || undefined}>
-      <code>{tree ? colored(tree.children) : code}</code>
+    <pre className="fl-code" data-wrap={wrap} data-language={language || undefined}>
+      <code>{tree ? colored(tree.children) : shown}</code>
     </pre>}
+    {preview && <button type="button" className="fl-code-expand" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>
+      {expanded ? '收起代码' : '展开剩余 ' + preview.remaining + ' 行'}
+    </button>}
   </div>
 })

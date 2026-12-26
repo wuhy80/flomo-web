@@ -8,11 +8,14 @@
 import type * as React from 'react'
 import { useEffect, useRef, useState } from 'react'
 
+import type { EditorDrafts } from './editor-drafts.ts'
+import { keyTitle, markdownKeys } from './markdown-keys.ts'
 import type { FormatTools } from './format-tools.ts'
 
 /** Props of {@link FormatToolsBar}: the bound transforms and an optional image slot. */
 export interface FormatToolsBarProps {
   tools: FormatTools
+  drafts?: EditorDrafts
   /** Rendered between the tag and divider — the composer parks its image picker there. */
   imageSlot?: React.ReactNode
   /**
@@ -28,8 +31,9 @@ export interface FormatToolsBarProps {
  * @param props - the bound transforms, an optional image slot and table action.
  * @returns the toolbar element.
  */
-export function FormatToolsBar({ tools, imageSlot, table }: FormatToolsBarProps): React.ReactElement {
+export function FormatToolsBar({ tools, imageSlot, table, drafts }: FormatToolsBarProps): React.ReactElement {
   const [aaOpen, setAaOpen] = useState(false)
+  const keys = markdownKeys(drafts)
   const aaWrap = useRef<HTMLSpanElement>(null)
 
   // The Aa menu closes on any click outside its anchor.
@@ -70,15 +74,19 @@ export function FormatToolsBar({ tools, imageSlot, table }: FormatToolsBarProps)
         </button>
         {aaOpen ? (
           <span className="fl-aa-menu">
-            <button type="button" className="fl-aa-option" title="加粗 (Ctrl/Cmd+B)" onClick={() => applyFormat('bold')}>
+            <button type="button" className="fl-aa-option" title={keyTitle('加粗', keys.bold)} onClick={() => applyFormat('bold')}>
               <strong>B</strong>
             </button>
-            <button type="button" className="fl-aa-option" title="下划线 (Ctrl/Cmd+U)" onClick={() => applyFormat('underline')}>
+            <button type="button" className="fl-aa-option" title={keyTitle('下划线', keys.underline)} onClick={() => applyFormat('underline')}>
               <span className="fl-aa-u">U</span>
             </button>
-            <button type="button" className="fl-aa-option" title="高亮 (Ctrl/Cmd+Shift+H)" onClick={() => applyFormat('mark')}>
+            <button type="button" className="fl-aa-option" title={keyTitle('高亮', keys.mark)} onClick={() => applyFormat('mark')}>
               <span className="fl-aa-hl">H</span>
             </button>
+            <button type="button" className="fl-aa-option" aria-label="行内公式" title={keyTitle('行内公式', keys.math)}
+              onClick={() => { tools.wrapSelection('$', '$'); setAaOpen(false) }}>∑</button>
+            <button type="button" className="fl-aa-option" aria-label="插入脚注" title="插入脚注"
+              onClick={() => { tools.insertFootnote(); setAaOpen(false) }}>[¹]</button>
           </span>
         ) : null}
       </span>

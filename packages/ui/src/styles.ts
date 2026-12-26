@@ -753,6 +753,8 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
 
 .fl-md-a { color: var(--flomo-blue); text-decoration: none; overflow-wrap: anywhere; }
 .fl-md-a:hover { text-decoration: underline; }
+button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-align: inherit; cursor: pointer; }
+.fl-md-h:focus-visible { outline: 2px solid var(--flomo-blue); outline-offset: 2px; }
 
 .fl-md-img {
   display: block;
@@ -761,6 +763,28 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
   border-radius: 8px;
   margin: 0.4em 0;
 }
+.fl-gallery {
+  display: grid; align-items: start; justify-items: center; margin: .65em 0; min-width: 0;
+}
+.fl-gallery .fl-image-size, .fl-gallery .fl-md-img { min-width: 0; margin: 0; }
+.fl-gallery > .fl-md-img, .fl-gallery > .fl-image-size[data-sized=false] {
+  width: 100%; height: auto; object-fit: contain;
+}
+.fl-gallery .fl-image-size > .fl-md-img { width: 100%; height: auto; object-fit: contain; }
+.fl-gallery-dialog .fl-gallery { max-height: 33dvh; overflow-y: auto; margin: 12px 0; }
+.fl-root .fl-gallery-dialog .fl-gallery img.fl-md-img { max-height: 20dvh; }
+.fl-gallery-dialog .fl-gallery-options {
+  display: grid; grid-template-columns: 42px repeat(3, 1fr); gap: 6px; align-items: center; margin: 8px 0;
+}
+.fl-root .fl-image-dialog.fl-gallery-dialog button:not([aria-pressed=true]) {
+  background: var(--flomo-bg-sunken); color: var(--flomo-text);
+}
+.fl-root .fl-gallery-dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--flomo-green); }
+.fl-root .fl-image-dialog.fl-gallery-dialog footer { margin: 14px 0 0; }
+.fl-root .fl-image-dialog.fl-gallery-dialog footer button:last-child {
+  background: var(--flomo-green); color: white; margin-left: auto; padding-inline: 14px;
+}
+.fl-gallery-dialog small { color: var(--flomo-text-soft); }
 .fl-image-size {
   position: relative; display: block; width: fit-content; max-width: 100%; margin: 0.4em 0; line-height: 1;
 }
@@ -919,56 +943,45 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
 .fl-version-diff [data-changed=true], .fl-match mark { background: var(--flomo-green-soft); color: var(--flomo-green); }
 .fl-version-diff > :first-child [data-changed=true] { background: #de96381f; color: inherit; }
 
-/* Clicking a picture opens it full screen; the cursor is the only affordance it
-   needs, and it must not imply the image itself is editable. */
+/* Only the image stage scrolls. Controls remain reachable on tall screenshots. */
 .fl-zoomable { cursor: zoom-in; }
+.fl-zoomable:focus-visible { outline: 2px solid var(--flomo-green); outline-offset: 2px; }
 
-.fl-lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  overflow: auto;
-  background: rgba(18, 18, 20, 0.86);
-  cursor: zoom-out;
+.fl-lightbox[open] {
+  position: fixed; inset: 0; display: flex; flex-direction: column;
+  width: 100%; height: 100%; height: 100dvh; max-width: none; max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  margin: 0; border: 0; overflow: hidden; overscroll-behavior: contain;
+  color: #fff; background: transparent; font: 14px/1.4 var(--flomo-font); white-space: normal;
 }
+.fl-lightbox::backdrop { background: rgba(17, 20, 23, .94); }
+.fl-lightbox-head, .fl-lightbox-nav {
+  display: flex; align-items: center; justify-content: center; flex: none; gap: 8px;
+  padding: 8px 14px; user-select: none;
+}
+.fl-lightbox-head span { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.fl-lightbox-nav span { min-width: 76px; text-align: center; font-variant-numeric: tabular-nums; }
+.fl-root .fl-lightbox button {
+  display: flex; align-items: center; justify-content: center; flex: none;
+  min-width: 44px; height: 44px; padding-inline: 10px; margin: 0; color: inherit; border: none;
+  font: inherit; border-radius: 10px; background: transparent; cursor: pointer;
+}
+.fl-root .fl-lightbox button:disabled { opacity: .45; cursor: default; }
+.fl-root .fl-lightbox button:enabled:hover { color: #fff; background: #ffffff21; }
+.fl-lightbox button:focus-visible { outline: 2px solid #fff; }
+.fl-lightbox svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; }
 
-.fl-lightbox img {
-  max-width: min(92vw, 100%);
-  max-height: 88vh;
-  margin: auto;
-  border-radius: 6px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
-  cursor: zoom-in;
+.fl-lightbox-stage {
+  display: flex; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  margin: 0 12px 12px; cursor: zoom-out;
 }
-
-/* Second click: natural pixels, scrollable when the picture is larger than the
-   viewport. The auto margins keep it reachable on both axes. */
-.fl-lightbox[data-natural='true'] {
-  align-items: flex-start;
-  justify-content: flex-start;
+.fl-lightbox-stage[data-swipe=true] { touch-action: pan-y pinch-zoom; }
+.fl-lightbox-stage img {
+  flex: none; margin: auto; max-height: 100%; max-width: 100%; width: auto; height: auto;
+  border-radius: 5px; cursor: zoom-in;
 }
-
-.fl-lightbox[data-natural='true'] img {
-  max-width: none;
-  max-height: none;
-  cursor: zoom-out;
-}
-
-.fl-lightbox-hint {
-  position: fixed;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 12px;
-  letter-spacing: 0.2px;
-  pointer-events: none;
-  user-select: none;
-}
+.fl-lightbox-stage span { margin: auto; cursor: default; }
+.fl-lightbox[data-natural=true] img { max-width: none; max-height: none; cursor: zoom-out; }
 
 .fl-md-table {
   display: block;
@@ -1037,12 +1050,37 @@ del { color: var(--flomo-text-faint); }
   padding: 2px 8px 2px 14px; font: 12px/1.4 var(--flomo-mono); color: var(--flomo-text-soft);
   border-bottom: 1px solid var(--flomo-border); user-select: none;
 }
-.fl-code-head > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fl-code-head > span { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fl-code-head button {
   display: flex; align-items: center; gap: 5px; font: 12px/1.5 var(--flomo-font); border: 0; border-radius: 5px;
   padding: 4px 6px; color: inherit; background: transparent; cursor: pointer; flex: none;
 }
-.fl-code-head button:hover { color: var(--flomo-green); background: var(--flomo-green-soft); }
+.fl-inline-math { display: inline-block; max-width: 100%; vertical-align: middle; overflow-x: auto; overflow-y: hidden; }
+.fl-inline-math math { font-size: 1.06em; }
+.fl-footnote {
+  display: flex; align-items: baseline; gap: .55em; font-size: .91em;
+  color: color-mix(in srgb, var(--flomo-text-soft) 65%, var(--flomo-text));
+  border-top: 1px solid var(--flomo-border); margin: 1em 0 0; padding: .55em 0 0; scroll-margin: 4em;
+}
+.fl-footnote + .fl-footnote { border-top: none; margin-top: 0; padding-top: .15em; }
+.fl-footnote > span:last-child { min-width: 0; }
+.fl-fn-number { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fl-fn-link {
+  border: none; cursor: pointer; font: inherit; line-height: 1.4; font-weight: 600;
+  min-width: 1.45em; padding: 0 .32em; border-radius: 4px; background: var(--flomo-green-soft);
+  color: color-mix(in srgb, var(--flomo-green) 69%, var(--flomo-text));
+}
+.fl-fn-link:hover { text-decoration: underline; }
+.fl-footnote .fl-fn-link { margin-left: .4em; }
+.fl-footnote:focus, .fl-fn-link:focus-visible { outline: 2px solid var(--flomo-green); outline-offset: 2px; }
+.fl-code[data-wrap=true] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fl-code-expand {
+  display: block; width: 100%; padding: 7px 12px; font: 13px/1.5 var(--flomo-font);
+  color: var(--flomo-text-soft); background: none; border: 0; border-top: 1px solid var(--flomo-border); cursor: pointer;
+}
+.fl-code-head button:is(:hover, :focus-visible, [aria-pressed=true]), .fl-code-expand:is(:hover, :focus-visible) {
+  color: var(--flomo-green); background: var(--flomo-green-soft);
+}
 .fl-code :is([data-syntax=comment],[data-syntax=quote]) { color: var(--flomo-text-soft); font-style: italic; }
 .fl-code :is([data-syntax=keyword],[data-syntax=selector-tag],[data-syntax=meta],[data-syntax=operator]) {
   color: color-mix(in srgb, #af59c9 75%, var(--flomo-text));
@@ -1170,6 +1208,8 @@ del { color: var(--flomo-text-faint); }
   right: 10px;
   z-index: 30;
   width: 200px;
+  max-height: min(78dvh, 560px);
+  overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--flomo-border-strong);
   border-radius: 10px;
@@ -1319,14 +1359,28 @@ del { color: var(--flomo-text-faint); }
   border-color: var(--note-color); color: var(--flomo-text); border-radius: 5px;
   padding: 10px 14px; background: color-mix(in srgb, var(--note-color) 7%, var(--flomo-bg));
 }
-.fl-quote[data-alert]::first-line { color: var(--note-color); font-weight: 600; }
-.fl-alert-name { font-size: 0; }
-.fl-alert-name::before { content: attr(data-title); font-size: 14px; color: var(--note-color); }
+.fl-alert-head {
+  display: inline-flex; vertical-align: top; align-items: center; gap: 6px; width: 100%;
+  color: color-mix(in srgb, var(--note-color) 68%, var(--flomo-text)); font-weight: 600;
+}
+.fl-alert-name { flex: 1; min-width: 0; }
+.fl-alert-head button {
+  display: grid; place-items: center; width: 28px; height: 26px; cursor: pointer;
+  background: transparent; color: inherit; border: 0; padding: 0; border-radius: 5px;
+}
+.fl-alert-head button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--note-color) 13%, transparent); }
+.fl-alert-head button[aria-expanded=false] svg { transform: rotate(-90deg); }
+.fl-heading-target {
+  scroll-margin-block: 3em; color: var(--flomo-text);
+  background: var(--flomo-green-soft); box-shadow: -3px 0 var(--flomo-green); padding-left: 8px;
+}
 .fl-block-preview { display: block; text-align: center; overflow: auto; padding: 14px; line-height: 1.6; font-size: 18px; }
 .fl-block-preview > img { display: block; max-width: 100%; max-height: 500px; margin: auto; border-radius: 5px; }
 .fl-block-preview math { font-family: math; margin: auto; }
 .fl-quote[data-alert=TIP] { --note-color: var(--flomo-green); }
 .fl-quote[data-alert=IMPORTANT] { --note-color: #8862cc; }
+.fl-quote[data-alert=SUCCESS] { --note-color: #128882; }
+.fl-quote[data-alert=QUESTION] { --note-color: #ae8915; }
 .fl-quote[data-alert=WARNING] { --note-color: #c37e19; }
 .fl-quote[data-alert=CAUTION] { --note-color: var(--flomo-danger); }
 .fl-wiki-preview {
@@ -1414,6 +1468,20 @@ del { color: var(--flomo-text-faint); }
   font: inherit; letter-spacing: inherit; tab-size: 2;
 }
 .fl-md-measure { visibility: hidden; pointer-events: none; user-select: none; }
+.fl-md-clip[data-inline=true] .fl-md-measure[data-start] { position: absolute; inset: 0; }
+.fl-root .fl-md-clip[data-inline=true] textarea { opacity: 0; pointer-events: none; }
+.fl-md-inline { position: relative; white-space: pre-wrap; cursor: text; min-height: 27px; }
+.fl-md-inline:not(.fl-md-h) { font: inherit; }
+.fl-md-row > .fl-quote[data-alert] { margin-block: 3px; }
+.fl-md-inline.fl-md-h { margin: 0; padding: 4px 0; }
+.fl-md-inline :is(.fl-memo-tag, .fl-memo-link, .fl-md-a) { cursor: text; }
+.fl-md-live ::highlight(flomoMarkdownDrag) { background-color: Highlight; color: HighlightText; }
+.fl-md-caret {
+  pointer-events: none; border-left: 1px solid var(--flomo-text); margin-right: -1px;
+  animation: fl-caret 1s steps(1) infinite;
+}
+@keyframes fl-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .fl-md-caret { animation: none; } }
 .fl-md-measure.fl-md-hit {
   visibility: visible; pointer-events: auto; user-select: text; position: relative; z-index: 1; opacity: 0;
 }
@@ -1441,16 +1509,17 @@ del { color: var(--flomo-text-faint); }
 .fl-md-preview > :last-child { margin-bottom: 0; }
 .fl-md-selection {
   display: flex; align-items: center; gap: 1px; padding: 3px; position: absolute;
-  z-index: 4; left: 50%; transform: translateX(-50%); max-width: 100%;
+  z-index: 4; transform: translateX(-50%); max-width: 100%;
   background: var(--flomo-bg); border: 1px solid var(--flomo-border);
   border-radius: 9px; box-shadow: 0 3px 15px #122c2520;
 }
 .fl-md-selection button {
   background: none; border: 0; color: var(--flomo-text); border-radius: 6px; cursor: pointer;
-  padding: 0; height: 31px; width: 33px; font: 15px/1 var(--flomo-font);
+  padding: 0; height: 31px; width: 33px; min-width: 0; font: 15px/1 var(--flomo-font);
 }
-.fl-md-selection button:hover { background: var(--flomo-green-soft); color: var(--flomo-green); }
-.fl-md-selection code { font: 12px var(--flomo-mono); }
+.fl-md-selection button:is(:hover, :focus-visible, [aria-pressed=true]) { background: var(--flomo-green-soft); color: var(--flomo-green); }
+.fl-md-selection code { white-space: nowrap; font: 12px var(--flomo-mono); }
+@media (pointer: coarse) { .fl-md-selection button { height: 36px; } }
 @container (min-width: 620px) {
   .fl-composer:not(.fl-composer-tall) .fl-md-workspace[data-preview=true] .fl-md-plain textarea { max-height: 48vh; min-height: 240px; }
   .fl-md-workspace[data-preview=true] .fl-md-source { grid-column: 1; grid-row: 1; width: 50%; padding-right: 16px; }
@@ -4473,6 +4542,23 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 .fl-insight-history-time { font-size: 11.5px; color: var(--flomo-text-faint); }
 
 .fl-settings-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+
+.fl-key-settings { margin-top: 16px; }
+.fl-key-settings header, .fl-key-grid > div {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.fl-key-settings .fl-settings-title { margin: 0; }
+.fl-key-settings .fl-review-note { margin: 9px 0 13px; }
+.fl-key-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); column-gap: 28px; }
+.fl-key-grid > div { border-top: 1px solid var(--flomo-border); font-size: 13px; padding: 8px 0; }
+.fl-key-grid button {
+  min-width: 118px; padding: 5px 8px; border: 1px solid var(--flomo-border); border-radius: 6px;
+  color: inherit; font: 12px/1.5 var(--flomo-mono); background: var(--flomo-bg-sunken); cursor: pointer;
+}
+.fl-key-grid button:focus-visible { outline: 2px solid var(--flomo-green); outline-offset: 2px; }
+.fl-key-grid button:is(:hover, [aria-pressed=true]) { color: var(--flomo-green); border-color: currentColor; }
+.fl-key-settings [role=status] { font-size: 13px; color: var(--flomo-text-soft); }
+.fl-key-settings [role=status]:not(:empty) { margin-top: 10px; }
 
 /* The settings category switch: quiet pill tabs, the active one lifted. */
 .fl-settings-tabs {

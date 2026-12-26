@@ -1,21 +1,21 @@
-import { imageSpans } from './inline.ts'
+import { proseImageSpans } from './blocks.ts'
+import { tokenizeInline } from './inline.ts'
 import type { Memo } from './types.ts'
 
 /** Only rewrite actual image targets. Literal paths and samples in code stay intact. */
 function mapImages(content: string, map: (ref: string) => string): string {
-  let fenced = false
-  return content.includes('![') ? content.split('\n').map(line => {
-    if (line.startsWith('```')) { fenced = !fenced; return line }
-    if (fenced || !line.includes('![')) return line
-    let start = 0
-    let result = ''
-    for (const [a, b] of imageSpans(line)) {
-      const image = line.slice(a, b)
-      result += line.slice(start, a) + image.replace(/\]\(([^)\s]+)\)/, (_, ref: string) => '](' + map(ref) + ')')
-      start = b
-    }
-    return result + line.slice(start)
-  }).join('\n') : content
+  if (!content.includes('![')) return content
+  let result = ''
+  let cursor = 0
+  for (const [start, end] of proseImageSpans(content)) {
+    const raw = content.slice(start, end)
+    const ref = tokenizeInline(raw)[0]?.url
+    if (!ref) continue
+    const at = start + raw.indexOf('](') + 2
+    result += content.slice(cursor, at) + map(ref)
+    cursor = at + ref.length
+  }
+  return result + content.slice(cursor)
 }
 
 export function mapMemoImages(memo: Memo, map: (ref: string) => string): Memo {

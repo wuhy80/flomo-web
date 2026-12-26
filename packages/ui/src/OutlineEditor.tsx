@@ -17,7 +17,7 @@ import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { applyTextareaEdit, composing, handleEditorKey, handlePair } from './textarea-edit.ts'
 import { createFormatTools } from './format-tools.ts'
 import { diaryTagOf } from './views.ts'
-import { ImageLightbox, ImageZoomContext } from './ImageLightbox.tsx'
+import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineImages } from './OutlineImages.tsx'
 import { OutlineCaption, OutlineMarker, OutlineOrigin, rowLabel as label, rowStyle } from './OutlineView.tsx'
 import { outlineField, readFolds } from './outline-display.ts'
@@ -213,7 +213,6 @@ export function OutlineEditor(props: Props) {
   const redo = useRef<Snapshot[]>([])
   const lastEdit = useRef({ id: -1, time: 0 })
   const [zoom, setZoom] = useState<number | null>(null)
-  const [preview, setPreview] = useState<{ src: string; alt: string }>()
   const [hide, setHide] = useState(false)
   const [notice, setNotice] = useState('')
   const [menu, setMenu] = useState<number | null>(null)
@@ -810,7 +809,7 @@ export function OutlineEditor(props: Props) {
     </button>
     {deleting && <button type="button" onClick={() => setDeleting(false)}>取消删除</button>}
   </>
-  return <ImageZoomContext.Provider value={(src, alt) => setPreview({ src, alt })}>
+  return <ImageZoom>
     <section className="fl-outline" aria-label="大纲编辑器"
       onSelectCapture={(e) => {
         const el = e.target
@@ -1053,11 +1052,10 @@ export function OutlineEditor(props: Props) {
       </div>
       {links.length > 0 && <div className="fl-day-actions fl-outline-links">
         {links.map((t, n) => t.type === 'link'
-          ? <button key={n} type="button" onClick={() => props.onLinkClick?.(t.value)}>↗ {t.value}</button>
+          ? <button key={n} type="button" onClick={() => props.onLinkClick?.(t.value)}>↗ {t.alias ?? t.value}</button>
           : <button key={n} type="button" onClick={() => props.onOpen?.(t.value)}>↗ {readNodeRef(t.value)?.day ?? '查看引用'}</button>)}
       </div>}
       {notice && !(replacing && searching && notice.startsWith('已替换')) && <span role="status">{notice}</span>}
     </section>
-    {preview && <ImageLightbox {...preview} onClose={() => setPreview(undefined)} />}
-  </ImageZoomContext.Provider>
+  </ImageZoom>
 }

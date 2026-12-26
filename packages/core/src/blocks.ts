@@ -25,6 +25,9 @@
  * @module @flomo/core/blocks
  */
 
+import { galleryAt, type Gallery } from './gallery.ts'
+import { FOOTNOTE_REFERENCE, INLINE_MATH, inlineCodeSpans, protectedInlineSpans } from './inline.ts'
+
 /** Cell alignment of a table column; null when the separator did not ask for one. */
 export type TableAlign = 'left' | 'center' | 'right' | null
 
@@ -58,14 +61,149 @@ export type Block =
   | { type: 'hr' }
   /** A run of list lines, with nested items under their parent. */
   | { type: 'list'; ordered: boolean; items: ListItem[] }
-  /** A pipe table. Rows are padded to the header's width. */
+  /** Adjacent image lines explicitly grouped by the author. */
+  | ({ type: 'gallery' } & Gallery)
+  /** A pipe table. All rows, including the header, have the same width. */
   | { type: 'table'; head: string[]; rows: string[][]; align: TableAlign[] }
 
-/** A line that opens or closes a fence, capturing the info string. */
-const FENCE = /^```(.*)$/
+/** Match the first line even when passed a whole live editor row. */
+export function codeFence(line: string) {
+  const math = /^ {0,3}\$\$(?:([^\n]+?)\$\$)?[ \t\r]*(?=\n|$)/.exec(line)
+  if (math) return { marker: '$$', language: 'math', single: math[1] }
+  const match = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(line)
+  if (!match || (match[1]![0] === '`' && match[2]!.includes('`'))) return null
+  return { marker: match[1]!, language: match[2]!.trim() }
+}
 
-/** A quoted line, capturing everything after the optional space. */
-const QUOTE = /^>\s?(.*)$/
+function closesFence(line: string, marker: string) {
+  if (marker === '$$') return /^ {0,3}\$\$[ \t\r]*$/.test(line)
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/.exec(line)
+  return !!close && close[1]!.startsWith(marker)
+}
+
+const QUOTE = /^>[ \t]?([^\n]*)$/
+
+// Strip only the quote levels that introduced this fence. A further ">" is
+// literal sample text. Leaving the quote also ends an unfinished sample.
+function unquote(line: string, depth: number) {
+  let at = 0
+  while (depth-- > 0) {
+    if (line[at++] !== '>') return null
+    if (line[at] === ' ' || line[at] === '\t') at++
+  }
+  return line.slice(at)
+}
+
+function readFence(lines: readonly string[], start: number) {
+  const line = lines[start]!
+  let depth = 0
+  let at = 0
+  while (line[at] === '>') {
+    depth++
+    at += line[at + 1] === ' ' || line[at + 1] === '\t' ? 2 : 1
+  }
+  const fence = codeFence(line.slice(at))
+  if (!fence) return null
+  let end = start + 1
+  let closed = fence.single !== undefined
+  while (!closed && end < lines.length) {
+    const next = unquote(lines[end]!, depth)
+    if (next === null) break
+    closed = closesFence(next, fence.marker)
+    end++
+  }
+  return { ...fence, start, end, closed, depth }
+}
+
+function codeBlock(lines: readonly string[], fence: NonNullable<ReturnType<typeof readFence>>) {
+  const { start, end, depth, closed, single, language } = fence
+  const code = single ?? lines.slice(start + 1, end - Number(closed)).map(line => unquote(line, depth)).join('\n')
+  return { type: 'code' as const, code, language }
+}
+
+/** Source offsets always refer to the original text, including quote prefixes. */
+function* fences(content: string) {
+  const lines = content.split('\n')
+  let offset = 0
+  for (let i = 0; i < lines.length;) {
+    const fence = readFence(lines, i)
+    const start = offset
+    const end = fence?.end ?? i + 1
+    while (i < end) offset += lines[i++]!.length + 1
+    if (fence) {
+      const opening = lines[fence.start]!
+      const closing = lines[end - 1]!
+      const inside = start + opening.indexOf(fence.marker) + Math.min(3, fence.marker.length)
+      const outside = fence.closed ? offset - 1 - closing.length + closing.trimEnd().length : offset
+      yield { start, end: offset - 1, inside, outside, depth: fence.depth }
+    }
+  }
+}
+
+/** Include both delimiters and exclude the following newline. */
+export function* codeFenceRanges(content: string): Generator<[number, number]> {
+  for (const { start, end } of fences(content)) yield [start, end]
+}
+
+/** Suppress completions inside a complete inline token. Its own opener
+ * remains available, so typing inside a paired [[...]] still offers titles. */
+export function insideInlineSpan(text: string, at: number) {
+  const from = text.lastIndexOf('\n', at) + 1
+  const to = text.indexOf('\n', at)
+  return protectedInlineSpans(text.slice(from, to < 0 ? undefined : to), from)
+    .some(([start, end]) => start < at && at < end)
+}
+
+/** Preserve source positions across quoted samples and display formulas. */
+export function proseImageSpans(content: string): Array<[number, number]> {
+  if (!content.includes('![')) return []
+  const result: Array<[number, number]> = []
+  let from = 0
+  for (const [start, end] of codeFenceRanges(content)) {
+    for (const span of protectedInlineSpans(content.slice(from, start), from, true)) result.push(span)
+    from = end
+  }
+  return result.concat(protectedInlineSpans(content.slice(from), from, true))
+}
+
+function quoteEnd(lines: readonly string[], start: number) {
+  let end = start
+  while (end < lines.length) {
+    const quoted = QUOTE.exec(lines[end]!)
+    if (!quoted || (end !== start && calloutHeader(quoted[1]!))) break
+    end = readFence(lines, end)?.end ?? end + 1
+  }
+  return end
+}
+
+/** Split only the literal blocks. Ordinary quotes keep inline formatting,
+ * soft breaks and their source line numbers, even inside a callout. */
+export function quoteParts(text: string) {
+  const lines = text.split('\n')
+  const parts: Array<{ line: number; type: 'text'; text: string } |
+    { line: number; depth: number; type: 'code'; language: string; code: string }> = []
+  let from = 0
+  const flush = (end: number) => {
+    if (end > from) parts.push({ line: from, type: 'text', text: lines.slice(from, end).join('\n') })
+  }
+  for (let i = 0; i < lines.length;) {
+    const fence = readFence(lines, i)
+    if (!fence) { i++; continue }
+    flush(i)
+    parts.push({ line: i, depth: fence.depth, ...codeBlock(lines, fence) })
+    from = i = fence.end
+  }
+  flush(lines.length)
+  return parts
+}
+
+/** Keep the raw header in quote.text so source offsets stay lossless. */
+export function calloutHeader(line: string) {
+  const m = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|SUCCESS|QUESTION)\]([+-]?)[ \t]*(.*)\r?$/i.exec(line)
+  if (!m) return null
+  const title = m[3]!
+  return { kind: m[1]!.toUpperCase(), collapsed: m[2] === '-', title, prefix: line.length - title.length }
+}
 
 /** An ATX heading, allowing optional closing hashes. */
 const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/
@@ -93,19 +231,66 @@ export function parseListLine(line: string) {
   }
 }
 
-/** A pipe-delimited row. */
-const TABLE_ROW = /^\s*\|.*\|\s*$/
+const TABLE_MARKS = new RegExp([
+  /\\[\\|`\[$]|`+|\[\[[^\[\]\n]+\]\]/.source, INLINE_MATH.source, FOOTNOTE_REFERENCE.source, /\|/.source,
+].join('|'), 'g')
 
-/**
- * Parse one table row into trimmed cells.
- * @param line - the raw line.
- * @returns the cells, without the outer pipes.
- */
-function splitTableRow(line: string): string[] {
-  let body = line.trim()
-  if (body.startsWith('|')) body = body.slice(1)
-  if (body.endsWith('|')) body = body.slice(0, -1)
-  return body.split('|').map((cell) => cell.trim())
+/** Preserve spacing and escaped pipes for single-cell edits. */
+export function splitTableCells(line: string): string[] {
+  const cells: string[] = []
+  const code = line.includes('`') ? new Map(inlineCodeSpans(line)) : null
+  let from = 0
+  // Ignore pipes inside complete code spans, formulas and links. An incomplete
+  // marker must not hide the rest of the row while someone is typing.
+  let match: RegExpExecArray | null
+  while ((match = TABLE_MARKS.exec(line))) {
+    if (match[0][0] === '`') {
+      TABLE_MARKS.lastIndex = code?.get(match.index) ?? TABLE_MARKS.lastIndex
+      continue
+    }
+    if (match[0] !== '|') continue
+    cells.push(line.slice(from, match.index))
+    from = match.index + 1
+  }
+  cells.push(line.slice(from))
+  return cells
+}
+
+export function decodeTableCell(raw: string): string {
+  return raw.trim().replace(/(\\+)\|/g, (_, slashes: string) => '\\'.repeat(Math.floor(slashes.length / 2)) + '|')
+}
+
+/** The next block may also contain a pipe. A short dash separator such
+ * as "- | -" is the exception that overlaps with list syntax. */
+function startsOtherBlock(line: string) {
+  return HEADING.test(line) || QUOTE.test(line) || !!codeFence(line) ||
+    (LIST_ITEM.test(line) && !/^[\s|:-]+$/.test(line))
+}
+
+/** A row can omit either outer pipe. Only a real delimiter counts: a line
+ * containing a wiki alias, escaped pipe or formula alone is still prose. */
+export function tableRowParts(line: string) {
+  if (!line.includes('|') || startsOtherBlock(line)) return null
+  const cells = splitTableCells(line)
+  if (cells.length < 2) return null
+  const prefix = cells[0]!.trim() ? '' : cells.shift() + '|'
+  const suffix = cells.at(-1)!.trim() ? '' : '|' + cells.pop()
+  if (!cells.length) return null
+  const join = (values: readonly string[]) => {
+    // An empty edge cell needs its own outer pipe, or the next edit would
+    // turn the separator into a border and silently lose a column.
+    const right = suffix || (values.at(-1)!.trim() ? '' : '|')
+    // Preserve an edited literal backslash next to an unpadded delimiter.
+    const body = values.map((value, i) => {
+      if (i === values.length - 1 && !right) return value
+      let end = value.length
+      while (value[end - 1] === '\\') end--
+      return (value.length - end) % 2 ? value + ' ' : value
+    }).join('|')
+    const left = prefix || (!values[0]!.trim() || startsOtherBlock(body) ? '|' : '')
+    return left + body + right
+  }
+  return { cells, join }
 }
 
 /**
@@ -113,10 +298,9 @@ function splitTableRow(line: string): string[] {
  * @param line - the raw line.
  * @returns true when the row can sit under a header row.
  */
-function isTableSeparator(line: string): boolean {
-  if (!line.includes('|')) return false
-  const cells = splitTableRow(line)
-  return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell))
+export function isTableSeparator(line: string): boolean {
+  if (!line.includes('|') || !/^[\s|:-]+$/.test(line)) return false
+  return tableRowParts(line)?.cells.every(cell => /^:?-+:?$/.test(cell.trim())) ?? false
 }
 
 /**
@@ -133,6 +317,27 @@ function alignOf(cell: string): TableAlign {
   return null
 }
 
+/** Classify raw source lines before editing. A selection may start in the
+ * middle of a table or fence, where inspecting just the selection loses context. */
+export function* markdownLines(content: string) {
+  const lines = content.split('\n')
+  const ranges = codeFenceRanges(content)
+  let range = ranges.next()
+  let offset = 0
+  let galleryEnd = 0
+  let inTable: boolean = false
+  for (const [index, line] of lines.entries()) {
+    while (!range.done && range.value[1] < offset) range = ranges.next()
+    const fenced = !range.done && range.value[0] <= offset
+    if (!fenced && index >= galleryEnd) galleryEnd = galleryAt(lines, index)?.end ?? 0
+    const literal = fenced || index < galleryEnd
+    const table: ReturnType<typeof tableRowParts> = !literal && (inTable || isTableSeparator(lines[index + 1] ?? '')) ? tableRowParts(line) : null
+    inTable = !!table
+    yield { line, offset, literal, table }
+    offset += line.length + 1
+  }
+}
+
 /** Source ranges used by the outline. Never treat lines in a code sample or table as nodes. */
 export function outlineBlockAt(lines: readonly string[], start: number) {
   const line = lines[start] ?? ''
@@ -143,14 +348,15 @@ export function outlineBlockAt(lines: readonly string[], start: number) {
     const offset = line.indexOf(title, line.indexOf(hashes) + hashes.length)
     return { type: 'heading' as const, level: hashes.length, title, offset }
   }
+  const gallery = galleryAt(lines, start)
+  if (gallery) return { type: 'block' as const, end: gallery.end }
   let end = start + 1
-  if (FENCE.test(line)) {
-    while (end < lines.length && !FENCE.test(lines[end] ?? '')) end++
-    if (end < lines.length) end++
-  } else if (TABLE_ROW.test(line) && isTableSeparator(lines[end] ?? '')) {
-    while (end < lines.length && TABLE_ROW.test(lines[end] ?? '')) end++
-  } else if (QUOTE.test(line)) {
-    while (end < lines.length && QUOTE.test(lines[end] ?? '')) end++
+  if (QUOTE.test(line)) {
+    end = quoteEnd(lines, start)
+  } else if (codeFence(line)) {
+    end = readFence(lines, start)!.end
+  } else if (isTableSeparator(lines[end] ?? '') && tableRowParts(line)) {
+    while (end < lines.length && tableRowParts(lines[end]!)) end++
   } else if (!HR.test(line)) return null
   return { type: 'block' as const, end }
 }
@@ -179,82 +385,81 @@ export function parseBlocks(content: string): Block[] {
   const lines = content.split('\n')
   const blocks: Block[] = []
   let paragraph: string[] = []
-  let quote: string[] = []
 
   const flushParagraph = (): void => {
     if (paragraph.length === 0) return
     blocks.push({ type: 'paragraph', text: paragraph.join('\n') })
     paragraph = []
   }
-  const flushQuote = (): void => {
-    if (quote.length === 0) return
-    blocks.push({ type: 'quote', text: quote.join('\n') })
-    quote = []
-  }
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? ''
 
-    const fence = FENCE.exec(line)
-    if (fence !== null) {
+    if (QUOTE.test(line)) {
       flushParagraph()
-      flushQuote()
-      const language = (fence[1] ?? '').trim()
-      const code: string[] = []
-      index += 1
-      for (; index < lines.length; index += 1) {
-        const inner = lines[index] ?? ''
-        if (FENCE.test(inner)) break
-        code.push(inner)
-      }
-      blocks.push({ type: 'code', language, code: code.join('\n') })
+      const end = quoteEnd(lines, index)
+      const text = lines.slice(index, end).map(line => unquote(line, 1)).join('\n')
+      blocks.push({ type: 'quote', text })
+      index = end - 1
+      continue
+    }
+    const fence = readFence(lines, index)
+    if (fence) {
+      flushParagraph()
+      blocks.push(codeBlock(lines, fence))
+      index = fence.end - 1
+      continue
+    }
+
+    const group = galleryAt(lines, index)
+    if (group) {
+      flushParagraph()
+      blocks.push({ type: 'gallery', ...group.gallery })
+      index = group.end - 1
       continue
     }
 
     const heading = HEADING.exec(line)
     if (heading !== null) {
       flushParagraph()
-      flushQuote()
       blocks.push({ type: 'heading', level: (heading[1] ?? '#').length, text: heading[2] ?? '' })
       continue
     }
 
     if (HR.test(line)) {
       flushParagraph()
-      flushQuote()
       blocks.push({ type: 'hr' })
       continue
     }
 
-    if (TABLE_ROW.test(line) && isTableSeparator(lines[index + 1] ?? '')) {
+    const header = isTableSeparator(lines[index + 1] ?? '') && tableRowParts(line)
+    if (header) {
       flushParagraph()
-      flushQuote()
-      const head = splitTableRow(line)
-      const separators = splitTableRow(lines[index + 1] ?? '')
-      const align = head.map((_, column) => alignOf(separators[column] ?? '---'))
+      const head = header.cells.map(decodeTableCell)
+      const separators = tableRowParts(lines[index + 1]!)!.cells.map(decodeTableCell)
+      let width = Math.max(head.length, separators.length)
       const rows: string[][] = []
       index += 2
       for (; index < lines.length; index += 1) {
-        if (!TABLE_ROW.test(lines[index] ?? '')) break
-        const cells = splitTableRow(lines[index] ?? '')
-        rows.push(head.map((_, column) => cells[column] ?? ''))
+        const row = tableRowParts(lines[index]!)
+        if (!row) break
+        const cells = row.cells.map(decodeTableCell)
+        rows.push(cells)
+        width = Math.max(width, cells.length)
       }
+      // A hand-edited row may be wider than the header. A trip through
+      // the table dialog must not silently discard its trailing values.
+      while (head.length < width) head.push('')
+      for (const row of rows) while (row.length < width) row.push('')
+      const align = head.map((_, column) => alignOf(separators[column] ?? '---'))
       blocks.push({ type: 'table', head, rows, align })
       index -= 1
-      continue
-    }
-
-    const quoted = QUOTE.exec(line)
-    if (quoted !== null) {
-      flushParagraph()
-      quote.push(quoted[1] ?? '')
       continue
     }
 
     const listed = parseListLine(line)
     if (listed !== null) {
       flushParagraph()
-      flushQuote()
       const baseIndent = listed.indent.length
       const ordered = /\d/.test(listed.marker)
       // One stack level per nesting depth: the root list, then one per indented
@@ -301,16 +506,13 @@ export function parseBlocks(content: string): Block[] {
 
     if (line.trim() === '') {
       flushParagraph()
-      flushQuote()
       continue
     }
 
-    flushQuote()
     paragraph.push(line)
   }
 
   flushParagraph()
-  flushQuote()
   return blocks
 }
 
@@ -328,11 +530,13 @@ export function proseText(content: string): string {
     .flatMap((block) => {
       switch (block.type) {
         case 'code':
-          return []
+        case 'gallery':
         case 'hr':
           return []
         case 'table':
           return [block.head.join(' | '), ...block.rows.map((row) => row.join(' | '))]
+        case 'quote':
+          return quoteParts(block.text).flatMap(part => part.type === 'text' ? [part.text] : [])
         case 'list':
           return walkItems(block.items)
         default:
@@ -360,10 +564,16 @@ function walkItems(items: readonly ListItem[]): string[] {
  * @returns true when the caret sits inside code.
  */
 export function isInsideFence(content: string, offset: number): boolean {
+  return fenceDepthAt(content, offset) !== null
+}
+
+/** Number of enclosing quote markers, or null outside literal content. */
+export function fenceDepthAt(content: string, offset: number) {
   const clamped = Math.max(0, Math.min(offset, content.length))
-  let open = false
-  for (const line of content.slice(0, clamped).split('\n')) {
-    if (FENCE.test(line)) open = !open
+  // Include the entire caret line: a suffix may invalidate a closing marker.
+  const after = content.indexOf('\n', clamped)
+  for (const { inside, outside, depth } of fences(after < 0 ? content : content.slice(0, after))) {
+    if (clamped >= inside && clamped < outside) return depth
   }
-  return open
+  return null
 }

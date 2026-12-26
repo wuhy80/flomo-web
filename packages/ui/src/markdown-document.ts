@@ -1,3 +1,4 @@
+import { codeFenceRanges, decodeTableCell, encodeTableCell, protectedInlineSpans, tableRowParts } from '@flomo/core'
 import { liveRows } from './markdown-live.ts'
 import type { LiveRow } from './markdown-live.ts'
 
@@ -71,18 +72,17 @@ export function tableCell(source: string, row: number, column: number) {
   const lines = source.split('\n')
   const at = row === 0 ? 0 : row + 1
   const line = lines[at]
-  if (!line || !/^\s*\|.*\|\s*$/.test(line) || column < 0) return null
-  const parts = line.split('|')
-  const tail = parts.pop()!
-  const cell = column + 1
-  while (parts.length <= cell) parts.push('  ')
-  const raw = parts[cell]!
-  const text = raw.trim()
+  const parts = line && tableRowParts(line)
+  if (!parts || column < 0) return null
+  const cells = parts.cells
+  while (cells.length <= column) cells.push('  ')
+  const raw = cells[column]!
+  const text = decodeTableCell(raw)
   const replace = (input: string) => {
-    const next = input.trim().replaceAll('|', '｜').replace(/[\r\n]+/g, ' ')
-    if (text === next) return source
-    parts[cell] = text ? raw.replace(text, () => next) : ' ' + next + ' '
-    lines[at] = [...parts, tail].join('|')
+    if (text === input.trim()) return source
+    const next = encodeTableCell(input)
+    cells[column] = text ? raw.replace(raw.trim(), () => next) : ' ' + next + ' '
+    lines[at] = parts.join(cells)
     return lines.join('\n')
   }
   return { text, replace }
@@ -91,8 +91,28 @@ export function tableCell(source: string, row: number, column: number) {
 /** Search the entire source, but don't rewrite references or example code. */
 export function documentHits(value: string, query: string) {
   if (!query) return []
-  const skip = /^```[^\n]*(?:\n(?!```)[^\n]*)*(?:\n```[^\n]*)?|`[^`\n]*`|!?\[[^\]\n]*\]\([^\n)]*\)(?:\{width=\d+\})?|\[\[.*?\]\]|@\[[^\]\n]*\]|https?:\/\/\S+|#日记\/\d{4}\/\d+\/\d+/gm
-  const protectedSpans = Array.from(value.matchAll(skip), m => [m.index!, m.index! + m[0].length] as const)
+  const protectedSpans: Array<[number, number]> = []
+  // Use the same destination boundaries as rendering, including nested parentheses.
+  // Also keep unrecognised link schemes and relative destinations read-only.
+  const prose = (from: number, to: number) => {
+    const text = value.slice(from, to)
+    const spans = protectedInlineSpans(text, from)
+    for (const m of text.matchAll(/!?\[[^\]\n]*\]\((?!https?:\/\/)[^\n)]*\)/g)) {
+      spans.push([from + m.index!, from + m.index! + m[0].length])
+    }
+    for (const m of text.matchAll(/<!--\/?flomo-gallery(?::[234]:(?:4|8|12))?-->/g)) {
+      spans.push([from + m.index!, from + m.index! + m[0].length])
+    }
+    spans.sort((a, b) => a[0] - b[0])
+    for (const span of spans) protectedSpans.push(span)
+  }
+  let from = 0
+  for (const [start, end] of codeFenceRanges(value)) {
+    prose(from, start)
+    protectedSpans.push([start, end])
+    from = end
+  }
+  prose(from, value.length)
   let n = 0
   const hits = []
   for (let at = value.indexOf(query); at !== -1; at = value.indexOf(query, at + query.length)) {

@@ -12,7 +12,7 @@
  * @module @flomo/core/tables
  */
 
-import { isInsideFence } from './blocks.ts'
+import { markdownLines } from './blocks.ts'
 import type { TableAlign } from './blocks.ts'
 
 export type { TableAlign }
@@ -24,9 +24,6 @@ export interface TableRange {
   /** The last body row's line. */
   endLine: number
 }
-
-/** A pipe-delimited row; the same shape the block parser matches. */
-const TABLE_ROW = /^\s*\|.*\|\s*$/
 
 /**
  * The table the caret sits in, or null when it sits elsewhere.
@@ -41,55 +38,29 @@ const TABLE_ROW = /^\s*\|.*\|\s*$/
  */
 export function tableRangeAt(content: string, offset: number): TableRange | null {
   const clamped = Math.max(0, Math.min(offset, content.length))
-  if (isInsideFence(content, clamped)) return null
-  const lines = content.split('\n')
-
-  // The line the offset belongs to: an offset on a trailing newline belongs to
-  // the line it terminates, and an offset at the very end of the body sits on
-  // the final line even when that line is empty.
-  let caretLine = 0
-  let rest = clamped
-  while (caretLine < lines.length - 1) {
-    const lineLength = (lines[caretLine] ?? '').length + 1
-    if (rest < lineLength) break
-    rest -= lineLength
-    caretLine += 1
+  let range: TableRange | null = null
+  let index = 0
+  for (const { offset: start, table } of markdownLines(content)) {
+    // A newline belongs to the line it terminates. Past the caret, read
+    // only as far as the end of its table, if any.
+    if (start > clamped && (!range || !table)) break
+    if (table) {
+      range ??= { startLine: index, endLine: index }
+      range.endLine = index
+    } else range = null
+    index++
   }
-
-  const isRow = (line: string | undefined): boolean => line !== undefined && TABLE_ROW.test(line)
-  if (!isRow(lines[caretLine])) return null
-  let startLine = caretLine
-  while (startLine > 0 && isRow(lines[startLine - 1])) startLine -= 1
-  let endLine = caretLine
-  while (endLine + 1 < lines.length && isRow(lines[endLine + 1])) endLine += 1
-
-  if (endLine - startLine < 1 || !isTableSeparator(lines[startLine + 1] ?? '')) return null
-  return { startLine, endLine }
+  return range
 }
 
-/**
- * Whether a pipe row is the dash separator under a header; shared grammar with
- * the block parser's own check.
- * @param line - one raw line.
- * @returns true when the line is a separator row.
- */
-function isTableSeparator(line: string): boolean {
-  if (!line.includes('|')) return false
-  let body = line.trim()
-  if (body.startsWith('|')) body = body.slice(1)
-  if (body.endsWith('|')) body = body.slice(0, -1)
-  const cells = body.split('|').map((cell) => cell.trim())
-  return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell))
-}
-
-/** A cell made safe for the pipe grammar: no newlines, no bare pipes. */
-function sanitizeCell(cell: string): string {
-  return cell.replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '｜')
+/** An odd number of backslashes around a literal pipe preserves its column. */
+export function encodeTableCell(cell: string): string {
+  return cell.trim().replace(/\s*[\r\n]+\s*/g, ' ').replace(/(\\*)\|/g, '$1$1\\|')
 }
 
 /** A row trimmed and padded to the header's width, cells sanitized. */
 function sanitizeRow(row: readonly string[], columns: number): string[] {
-  return Array.from({ length: columns }, (_, column) => sanitizeCell(row[column] ?? '').trim())
+  return Array.from({ length: columns }, (_, column) => encodeTableCell(row[column] ?? ''))
 }
 
 /**
@@ -133,10 +104,8 @@ function separatorCell(align: TableAlign, width: number): string {
  * Serialize a table grid back to pipe text.
  *
  * Cells are padded so every pipe lines up vertically in the source — a table
- * that reads as a grid even as plain text. A pipe typed into a cell becomes
- * the fullwidth `｜`, because the parser has no escaped-pipe grammar and a
- * bare pipe would tear the row apart. Short rows are padded to the header's
- * width, matching what the renderer shows.
+ * that reads as a grid even as plain text. Escape pipes within cells and pad
+ * short rows to match the widest row, including any extra body columns.
  * @param head - the header cells.
  * @param rows - the body rows.
  * @param align - per-column alignment; missing entries render plain dashes.
@@ -147,7 +116,7 @@ export function stringifyTable(
   rows: readonly (readonly string[])[],
   align: readonly TableAlign[] = [],
 ): string {
-  const columns = Math.max(1, head.length)
+  const columns = rows.reduce((width, row) => Math.max(width, row.length), Math.max(1, head.length, align.length))
   const safeHead = sanitizeRow(head, columns)
   const safeRows = rows.map((row) => sanitizeRow(row, columns))
   const widths = Array.from({ length: columns }, (_, column) => {

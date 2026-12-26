@@ -30,7 +30,12 @@ export {
 export type { KdfParams, NewVault, Sealed } from './crypto.ts'
 
 export { nextTodoDate, occurrenceDate, todoLinks, sourceRow, validRepeat } from './todo-schedule.ts'
-export { isInsideFence, parseBlocks, parseListLine, proseText } from './blocks.ts'
+export {
+  calloutHeader, codeFence, codeFenceRanges, decodeTableCell, fenceDepthAt, insideInlineSpan, isInsideFence,
+  markdownLines, parseBlocks, parseListLine, proseImageSpans, proseText, quoteParts, splitTableCells, tableRowParts,
+} from './blocks.ts'
+export { GALLERY_END, galleryAt, standaloneImage } from './gallery.ts'
+export type { Gallery } from './gallery.ts'
 export type { Block, ListItem, TableAlign } from './blocks.ts'
 export {
   readOutline, writeOutline, outlineText, outlineIndex, outlineItem, moveBranch, insertSibling, removeEmptyItem, deleteBranches, toggleOutlineTask,
@@ -42,7 +47,7 @@ export type { NodeAddress } from './node-reference.ts'
 export { findInOutline, replaceInOutline } from './outline-search.ts'
 export type { OutlineMatch } from './outline-search.ts'
 
-export { stringifyTable, tableRangeAt } from './tables.ts'
+export { encodeTableCell, stringifyTable, tableRangeAt } from './tables.ts'
 export { mapMemoImages, storedImage } from './archive.ts'
 export type { ArchiveWriter } from './archive.ts'
 export type { TableRange } from './tables.ts'
@@ -76,12 +81,15 @@ export type { ExportPayload } from './export.ts'
 export { ImportError, describeImportResult, parseMemosJson } from './import.ts'
 export type { ImportResult } from './import.ts'
 
-export { flattenTokens, imageSpans, markupOf, tokenizeInline } from './inline.ts'
+export { flattenTokens, imageSpans, markupOf, protectedInlineSpans, tokenizeInline } from './inline.ts'
 export type { InlineToken } from './inline.ts'
 export { annotationsOf, memoFragmentAtCaret, parseMemoRefs } from './mentions.ts'
 
 export {
   backlinks,
+  headingLabel,
+  wikiDestination,
+  wikiHeadings,
   matchesLinkTarget,
   outgoingLinks,
   parseLinks,

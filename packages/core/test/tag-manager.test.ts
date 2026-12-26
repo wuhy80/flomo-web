@@ -19,6 +19,24 @@ const FAST = 1_000
 const PASSWORD = 'correct horse battery staple'
 
 describe('deleteTag', () => {
+  it('recognizes tight table cells and formatted tags without touching fenced examples', () => {
+    const code = '~~~js\n#书\n~~~\n'
+    const grid = '\n|项目|备注|\n|---|---|\n'
+    const source = code + '读了 **摘录 #书**' + grid + '|#书|保留|'
+    assert.equal(deleteTag(source, '书'), code + '读了 **摘录**' + grid + '||保留|')
+  })
+
+  it('compares escaped pipes as rendered only inside tables', () => {
+    const prefix = '#学\\|习\n|标签|参考|\n|---|---|\n'
+    assert.equal(deleteTag(prefix + '|#学\\|习|[[学习\\|参考]]|', '学|习'), prefix + '||[[学习\\|参考]]|')
+  })
+
+  it('cleans only the removed tag, preserving code spacing, links and hard breaks', () => {
+    const source = '  `a   b`  _原样_ **#书**。  \n[#书](https://x.org/#书) 和 _笔记 #书_'
+    assert.equal(deleteTag(source, '书'), '  `a   b`  _原样_。  \n[书](https://x.org/#书) 和 _笔记_')
+    assert.equal(deleteTag('**==#书==**', '书'), '')
+  })
+
   it('removes the token and the punctuation it leaves dangling', () => {
     assert.equal(deleteTag('今天读了 #书。', '书'), '今天读了。')
     assert.equal(deleteTag('今天读了 #书', '书'), '今天读了')

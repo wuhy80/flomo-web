@@ -70,9 +70,12 @@ function check(ok, label, detail = '') {
   }
 }
 
+const longCode = Array.from({ length: 15 }, (_, i) => 'console.log(' + i + ')').join('\n')
+const wideMath = '123456789+'.repeat(15) + '42'
 const leapDay = '2004-02-29T12:00:00.000Z'
 const app = await openApp(url, { width, height, data: await fixture(354, [{
-  id: 'leap-day', content: '第355篇\n下午去了闰日图书馆\n#日记/2004/02/29',
+  id: 'leap-day', content: '第355篇\n下午去了闰日图书馆\n~~~js\n' + longCode +
+    '\n~~~\n$$' + wideMath + '$$\n$' + '123456789+'.repeat(8) + '42$\n![图示](2004-02-29/missing.jpg)\n#日记/2004/02/29',
   createdAt: leapDay, updatedAt: leapDay, editorMode: 'markdown',
 }]) })
 
@@ -91,6 +94,78 @@ try {
   await app.typeInto('.fl-search input', '第355篇')
   await app.waitFor('document.querySelectorAll(".fl-memo").length === 1', 'cross-page search')
   check((await app.memos())[0]?.includes('第355篇'), 'search includes the oldest page')
+  const shownCode = () => app.evaluate('document.querySelector(".fl-memo .fl-code code")?.textContent')
+  const preview = longCode.split('\n').slice(0, 12).join('\n')
+  check(await shownCode() === preview, 'the feed previews the first 12 code lines')
+  await app.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async text => { window.__copiedCode = text },
+  } })`)
+  await app.evaluate('document.querySelector(".fl-memo [aria-label=复制代码]").click()')
+  check(await app.evaluate('window.__copiedCode') === longCode, 'copy includes hidden code lines')
+  await app.evaluate('delete navigator.clipboard')
+  await app.evaluate('document.querySelector(".fl-memo .fl-code-expand").click()')
+  check(await shownCode() === longCode, 'expanding the preview shows all code')
+  await app.evaluate('document.querySelector(".fl-memo .fl-code-expand").click()')
+  check(await shownCode() === preview, 'the code preview collapses again')
+  await app.clickInMemo('第355篇', '分享长图')
+  await app.waitFor('!!document.querySelector(".fl-export[open] .fl-button-primary:enabled")', 'PNG generation')
+  check(await app.evaluate('document.querySelector(".fl-export .fl-code code").textContent') === longCode,
+    'single-note export uses full code even when the feed preview is collapsed')
+  check(await app.evaluate(`(() => {
+    const formula = document.querySelector('.fl-export-sheet .fl-block-preview')
+    return formula?.dataset.exportFallback === ${JSON.stringify(wideMath)} && formula.scrollWidth <= formula.clientWidth + 1
+  })()`), 'an oversized formula wraps as complete TeX on narrow exports')
+  check(await app.evaluate(`document.querySelector('.fl-export-info').textContent.includes('1 张图片无法读取') &&
+    document.querySelector('.fl-export-sheet .fl-media-failed')?.textContent === '图示'`),
+    'the export warns about missing attachments and retains their alternative text')
+  check(await app.evaluate('document.querySelector(".fl-export").scrollWidth <= innerWidth'),
+    'the export controls fit the viewport')
+  await app.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    write: async ([item]) => {
+      const png = await item.getType('image/png')
+      const bitmap = await createImageBitmap(png)
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(bitmap, 0, 0)
+      window.__longImage = [png.type, bitmap.width, bitmap.height,
+        ctx.getImageData(0, 0, bitmap.width, bitmap.height).data.some(value => value < 90)]
+      bitmap.close()
+    },
+  } })`)
+  await app.clickLabel('复制长图')
+  await app.waitFor('!!window.__longImage', 'a decoded export')
+  check(await app.evaluate('__longImage[0] === "image/png" && __longImage[1] === 840 && __longImage[2] > 400 && __longImage[3]'),
+    'the phone-size PNG is 840 pixels wide with visible text')
+  await app.evaluate(`(() => {
+    const width = document.querySelector('.fl-export select')
+    width.value = '720'
+    width.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelectorAll('.fl-export-options input').forEach(el => el.click())
+    delete window.__longImage
+  })()`)
+  await app.waitFor('!!document.querySelector(".fl-export .fl-button-primary:enabled")', 'a wide PNG')
+  await app.clickLabel('复制长图')
+  await app.waitFor('!!window.__longImage', 'a wide copy')
+  check(await app.evaluate('__longImage[1] === 1440 && !document.querySelector(".fl-export-stamp")'),
+    'wide exports honor the brand and date settings')
+  check(await app.evaluate(`(() => {
+    const formula = document.querySelector('.fl-export-sheet .fl-inline-math')
+    return !!formula?.querySelector('math') && !formula.dataset.exportFallback && formula.scrollWidth <= formula.clientWidth + 1
+  })()`), 'switching to a wider PNG remeasures and renders inline math')
+  await app.evaluate('delete navigator.clipboard')
+  await app.clickLabel('PDF')
+  await app.waitFor('!!document.querySelector(".fl-export-print") && !!document.querySelector(".fl-export .fl-button-primary:enabled")', 'the print frame')
+  const printText = await app.evaluate('document.querySelector(".fl-export-print").contentDocument.body.innerText')
+  check(printText.includes(longCode) && printText.includes(wideMath) && !/复制|展开剩余|正在加载|全部笔记/.test(printText),
+    'the print document excludes controls but keeps every code line')
+  await app.evaluate('document.querySelector(".fl-export-print").contentWindow.print = () => { window.__printRequested = true }')
+  await app.clickLabel('打印 / 另存为 PDF')
+  check(await app.evaluate('window.__printRequested === true'), 'the print action targets the note frame only')
+  await app.clickLabel('关闭导出')
+  check(await app.evaluate('!document.querySelector(".fl-export")') && await shownCode() === preview,
+    'closing the export removes its temporary document and preserves the original card')
   await app.clearText('.fl-search input')
   await app.waitFor('document.querySelector(".fl-pagination") !== null', 'pagination to return')
   check(!await app.evaluate('location.hash.includes("page=")'), 'clearing search returns to page one')
@@ -98,8 +173,8 @@ try {
   // Exercise the actual focused field. Refocusing before each key would mask
   // both the toolbar losing the caret and Tab moving to the file picker.
   const press = async (key, modifiers = 0) => {
-    const codes = { Tab: 9, Enter: 13, ArrowUp: 38, ArrowDown: 40, ArrowRight: 39, b: 66 }
-    const event = { key, code: key === 'b' ? 'KeyB' : key, windowsVirtualKeyCode: codes[key], modifiers }
+    const codes = { Tab: 9, Enter: 13, F2: 113, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowDown: 40, ArrowRight: 39, i: 73, b: 66 }
+    const event = { key, code: key.length === 1 && /[a-z]/.test(key) ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode: codes[key], modifiers }
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event })
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
   }
@@ -164,6 +239,122 @@ try {
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
   })()`)
   await expectEditor('## 阅读\n\n**书目**与[资料](https://example.org/)', 'pasted web content becomes Markdown')
+  await app.evaluate(`(() => {
+    const el = document.activeElement
+    el.select()
+    const data = new DataTransfer()
+    const fence = String.fromCharCode(96).repeat(3)
+    data.setData('text/html', '<pre>' + fence + 'js\\nabc  \\n' + fence + '</pre>')
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })()`)
+  await expectEditor('````\n```js\nabc  \n```\n````', 'pasted code keeps inner fences and trailing spaces')
+  await app.evaluate(`(() => {
+    const el = document.activeElement
+    el.select()
+    const data = new DataTransfer()
+    data.setData('text/html', '<p><code>a&#96;b</code> <a href="#说明">查看</a></p><h2>说明</h2>')
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })()`)
+  await expectEditor('``a`b`` [查看](#说明)\n\n## 说明', 'pasted inline code and local anchors preserve literal ticks and destinations')
+  const rich = '> [!QUESTION]- 问题\n> 记得复盘\n**项目重构** 和 ==性能优化==，参见 [[春季计划#进度|最新进度]]'
+  await app.replaceText('.fl-composer textarea', rich)
+  const at = rich.indexOf('项目')
+  await app.evaluate(`document.activeElement.setSelectionRange(${at + 2}, ${at + 2})`)
+  await app.waitFor('document.querySelector(".fl-md-inline mark")?.textContent === "性能优化"', 'inactive emphasis in the current row')
+  check(await app.evaluate('document.querySelector(".fl-md-inline")?.textContent === "**项目重构** 和 性能优化，参见 最新进度"'),
+    'only the active inline mark exposes its source')
+  // Drag back across a formatted run. Revealing its delimiters before mouseup
+  // would displace the text and move the anchor away from the original word.
+  const bounds = await app.evaluate('document.querySelector(".fl-md-inline mark").getClientRects()[0].toJSON()')
+  const mouse = (type, x) => app.cdp.send('Input.dispatchMouseEvent', {
+    type, x, y: bounds.top + bounds.height / 2, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1,
+  })
+  await mouse('mousePressed', bounds.right - 3)
+  await mouse('mouseMoved', bounds.left + bounds.width / 2)
+  await mouse('mouseMoved', bounds.left + 3)
+  await mouse('mouseReleased', bounds.left + 3)
+  check(await app.evaluate('document.activeElement.selectionDirection === "backward" && document.getSelection().toString() === "性能优化"'),
+    'backward dragging selects the visible text without including delimiters')
+  await app.evaluate(`document.activeElement.setSelectionRange(${at + 2}, ${at + 2})`)
+  const alert = '.fl-md-live [data-alert=QUESTION]'
+  check(await app.evaluate(`!document.querySelector("${alert}").textContent.includes('记得复盘')`), 'collapsed alert hides its body')
+  await app.evaluate(`document.querySelector("${alert} button").click()`)
+  await app.waitFor(`document.querySelector("${alert}").textContent.includes('记得复盘')`, 'opening an alert')
+  await expectEditor(rich, 'opening an alert keeps the Markdown intact')
+  await app.evaluate(`document.activeElement.setSelectionRange(${at}, ${at + 4})`)
+  await app.waitFor('document.querySelector(".fl-md-selection [aria-label=加粗]")?.getAttribute("aria-pressed") === "true"',
+    'the selection toolbar reflects bold text')
+  check(await app.evaluate('document.querySelector(".fl-md-selection").getBoundingClientRect().right <= innerWidth'),
+    'the selection toolbar fits the viewport')
+  await app.evaluate('document.querySelector(".fl-md-selection [aria-label=加粗]").click()')
+  await expectEditor(rich.replace('**项目重构**', '项目重构'), 'the selection toolbar toggles formatting without losing the alias')
+  await app.replaceText('.fl-composer textarea', '这句话')
+  await app.evaluate('document.querySelector(".fl-composer [title=文字格式]").click()')
+  await app.clickLabel('插入脚注')
+  await expectEditor('这句话[^1]\n\n[^1]: ', 'the format menu appends a definition and keeps the selected sentence')
+  const annotated = '增长 $x^2$ 与 $\\frac{1}{2}$。[^注]\n另一处引用[^注]，单价 $5 和 $10。\n\n[^注]: **同一说明**\n末行'
+  await app.replaceText('.fl-composer textarea', annotated)
+  await app.waitFor('document.querySelectorAll(".fl-md-live .fl-inline-math math").length === 2', 'inline formulas to render')
+  check(await app.evaluate('!!document.querySelector(".fl-md-live math mfrac")'), 'inline formulas keep fractions and prices distinct')
+  await app.clickLabel('编辑脚注 注')
+  check(await app.evaluate('document.activeElement.selectionStart') === annotated.indexOf('**同一说明'),
+    'an in-place reference moves to the definition in source')
+  await app.clickLabel('实时预览')
+  await app.waitFor('document.querySelectorAll(".fl-md-preview [data-fn]").length === 2', 'shared footnote references')
+  await app.evaluate('document.querySelectorAll(".fl-md-preview [data-fn]")[1].click()')
+  check(await app.evaluate('document.activeElement.querySelector("strong")?.textContent === "同一说明"'),
+    'a numbered footnote focuses its formatted text')
+  await app.clickLabel('返回脚注 1 的引用')
+  check(await app.evaluate('document.activeElement === document.querySelectorAll(".fl-md-preview [data-fn]")[1]'),
+    'a footnote returns to the specific reference that opened it')
+  await app.clickLabel('实时预览')
+  await expectEditor(annotated, 'footnote navigation and inline formulas preserve the source')
+
+  const combined = [
+    '[定位](#项目-progress) [文档](./docs.md#项目) [缺失](#无此标题)', '# 计划', '## **项目** Progress',
+    '> [!TIP] 参考', '> ~~~text', '> #样例 [[说明]]', '> [!NOTE]', '> ~~~', '> $$x^2$$',
+    '名称 | 取值', '--- | ---', '``a`|b`` | **加粗 *斜体* 继续**[^注]',
+    '$$', '\\frac{1}{2}', '$$', '[^注]: 说明', '    **第二行**', '尾行',
+  ].join('\n')
+  const originalHash = await app.evaluate('location.hash')
+  await app.replaceText('.fl-composer textarea', combined)
+  await app.waitFor('!!document.querySelector(".fl-md-live button.fl-md-a")', 'a local fragment destination')
+  await app.evaluate('document.querySelector(".fl-md-live .fl-fold").click()')
+  await app.waitFor('!document.querySelector(".fl-md-live h2")', 'a collapsed fragment destination')
+  await app.evaluate('document.querySelector(".fl-md-live button.fl-md-a").click()')
+  await app.waitFor('document.querySelector(".fl-md-live .fl-fold")?.getAttribute("aria-expanded") === "true"', 'the target section to unfold')
+  check(await app.evaluate('document.activeElement.selectionStart') === combined.indexOf('## **项目**'),
+    'an in-place fragment unfolds and jumps to its own heading')
+  await app.clickLabel('实时预览')
+  // Preview renderers mount lazily, including inside the scrollable mobile pane.
+  for (const i of [0, 1]) {
+    const formula = 'document.querySelectorAll(".fl-md-preview .fl-block-preview")[' + i + ']'
+    await app.waitFor('!!' + formula, 'display formula ' + i)
+    await app.evaluate(formula + '.parentElement.scrollIntoView({ block: "center" })')
+    await app.waitFor('!!' + formula + '.querySelector("math")', 'visible display formula ' + i)
+  }
+  check(await app.evaluate('!!document.querySelector(".fl-md-preview .fl-quote math msup") && !!document.querySelector(".fl-md-preview .fl-block-preview math mfrac")'),
+    'quoted and multiline display formulas render as MathML')
+  check(await app.evaluate('document.querySelector(".fl-md-preview .fl-quote .fl-code code")?.textContent') === '#样例 [[说明]]\n[!NOTE]',
+    'quoted code keeps literal tags, wiki syntax and callout markers')
+  check(await app.evaluate('document.querySelector(".fl-md-preview .fl-footnote strong")?.textContent === "第二行"'),
+    'an indented continuation belongs to the same footnote')
+  check(await app.evaluate('document.querySelectorAll(".fl-md-preview td").length === 2 && document.querySelector(".fl-md-preview td code")?.textContent === "a`|b" && document.querySelector(".fl-md-preview td strong em")?.textContent === "斜体"'),
+    'a borderless table renders nested styles and literal pipes in code')
+  check(await app.evaluate('document.querySelectorAll(".fl-md-preview button.fl-md-a").length === 1 && !document.querySelector(".fl-md-preview a, .fl-md-preview .fl-memo-tag")'),
+    'relative files and missing targets never open another page or create tags')
+  await app.evaluate('document.querySelector(".fl-md-preview button.fl-md-a").click()')
+  check(await app.evaluate('document.activeElement.dataset.heading') === '项目 Progress' && await app.evaluate('location.hash') === originalHash,
+    'preview anchors focus the rendered heading and leave the application route intact')
+  await app.clickLabel('实时预览')
+  await expectEditor(combined, 'navigating between Markdown blocks keeps all source delimiters')
+  await app.evaluate(`document.querySelector(".fl-md-live td").dispatchEvent(
+    new MouseEvent("click", { bubbles: true, shiftKey: true }))`)
+  await app.waitFor('document.activeElement.matches(".fl-inline-cell")', 'a quick edit in the borderless table')
+  await app.replaceText('.fl-inline-cell', '文本')
+  await press('Enter')
+  await expectEditor(combined.replace('``a`|b``', '文本'), 'quick editing keeps omitted borders and untouched Markdown')
+
   await app.replaceText('.fl-composer textarea', '# 今天\n散步\n## 路线\n公园\n# 明天\n看书')
   await app.waitFor('!!document.querySelector(".fl-md-row .fl-fold")', 'foldable headings')
   await app.evaluate('document.querySelector(".fl-md-row .fl-fold").click()')
@@ -180,6 +371,10 @@ try {
   await app.evaluate('document.querySelector(".fl-md-live .fl-code-head button").click()')
   check(await app.evaluate('window.__copiedCode === "const count = 42"'), 'copy code omits markup and controls')
   await app.evaluate('delete navigator.clipboard')
+  await app.evaluate('document.querySelector(".fl-md-live [aria-label=自动换行]").click()')
+  check(await app.evaluate('getComputedStyle(document.querySelector(".fl-md-live .fl-code")).whiteSpace === "pre-wrap"'),
+    'automatic wrapping applies to the editor preview')
+  await expectEditor('```js\nconst count = 42\n```\n尾行', 'wrapping preserves code and editor focus')
   await app.replaceText('.fl-composer textarea', '```mermaid\nunsupported example\n```\n尾行')
   await app.waitFor('document.querySelector(".fl-md-live .fl-code-head small")?.textContent.includes("无法预览")',
     'an unsupported diagram to fall back to the original code')
@@ -211,10 +406,70 @@ try {
   await expectEditor('| 日期 | 活动 |\n| --- | --- |\n| 周四 | 散步 |\n明天', 'Shift-click edits one table cell in place')
   await app.evaluate('document.querySelector(".fl-md-live td:last-child").click()')
   await app.waitFor('document.activeElement.value === "散步"', 'clicked table cell to receive focus')
+  await press('Tab', 8)
+  await expectEditor('周四', 'Shift+Tab selects the previous table cell')
+  await press('Tab')
+  await expectEditor('散步', 'Tab selects the next table cell')
+  await press('Enter', 8)
+  await expectEditor('活动', 'Shift+Enter moves to the column header')
+  await press('F2')
+  check(await app.evaluate('document.activeElement.getAttribute("aria-label") === "按第 2 列排序"'),
+    'keyboard users can still reach column controls')
+  await press('Tab', 8)
+  await expectEditor('活动', 'Shift+Tab returns from sorting to the header')
+  await press('Tab')
+  await expectEditor('周四', 'Tab wraps to the first cell of the next row')
+  await press('Tab', 8)
+  await expectEditor('活动', 'Shift+Tab wraps to the last cell of the previous row')
+  await press('Enter')
+  await expectEditor('散步', 'Enter moves down in the same column')
   await app.replaceText('.fl-table-cell:focus', '阅读')
   await app.clickLabel('替换表格')
   check(await app.evaluate('document.activeElement.value.includes("阅读") && document.activeElement.value.endsWith("\\n明天")'),
     'editing a table preserves surrounding source')
+  const pictureUrl = new URL('apple-touch-icon.png', url).href
+  const pictures = ['图一', '图二', '图三'].map(alt => '![' + alt + '](' + pictureUrl + ')').join('\n')
+  const photos = '相册\n' + pictures + '\n末行'
+  await app.replaceText('.fl-composer textarea', photos)
+  await app.waitFor('!!document.querySelector("[aria-label=图片画廊]")', 'a run of standalone pictures')
+  check(!await app.evaluate('!!document.querySelector(".fl-md-live .fl-gallery")'), 'regular image lines stay separate by default')
+  await app.clickLabel('图片画廊')
+  await app.clickLabel('组合为画廊')
+  await app.waitFor('document.querySelectorAll(".fl-md-live .fl-gallery img").length === 3', 'a three-image gallery')
+  await app.clickLabel('图片画廊')
+  await app.clickLabel('3 列')
+  await app.clickLabel('宽松')
+  await app.clickLabel('保存设置')
+  const grouped = photos.replace(pictures, '<!--flomo-gallery:3:12-->\n' + pictures + '\n<!--/flomo-gallery-->')
+  check(await app.evaluate('document.querySelector(".fl-composer textarea").value') === grouped,
+    'column and gap settings preserve the image references in source order')
+  await app.clickLabel('实时预览')
+  await app.waitFor('document.querySelector(".fl-md-preview .fl-gallery img")?.naturalWidth > 0', 'the photo preview')
+  check(await app.evaluate('getComputedStyle(document.querySelector(".fl-md-preview .fl-gallery")).gridTemplateColumns.split(" ").length === 3'),
+    'the preview displays the chosen gallery column count')
+  await app.evaluate('document.querySelectorAll(".fl-md-preview .fl-gallery img")[1].click()')
+  await app.waitFor('document.querySelector(".fl-lightbox-nav span")?.textContent === "2 / 3"', 'the selected occurrence')
+  await press('ArrowRight')
+  await app.waitFor('document.querySelector(".fl-lightbox-stage img")?.alt === "图三"', 'keyboard photo navigation')
+  await app.clickLabel('原始尺寸')
+  check(await app.evaluate('document.querySelector(".fl-lightbox").dataset.natural === "true"'),
+    'the viewer can show the original image size')
+  await app.clickLabel('下一张')
+  check(await app.evaluate('document.querySelector(".fl-lightbox-stage img")?.alt === "图一" && document.querySelector(".fl-lightbox").dataset.natural === "false"'),
+    'gallery navigation wraps and resets magnification')
+  await app.evaluate(`(() => {
+    const stage = document.querySelector('.fl-lightbox-stage')
+    for (const [type, clientX] of [['pointerdown', 220], ['pointerup', 60]]) {
+      stage.dispatchEvent(new PointerEvent(type, {pointerId: 5, isPrimary: true, pointerType: 'touch', bubbles: true, clientX, clientY: 100}))
+    }
+  })()`)
+  check(await app.evaluate('document.querySelector(".fl-lightbox-stage img")?.alt === "图二"'), 'horizontal swiping advances a photo')
+  await press('Escape')
+  await app.waitFor('!document.querySelector(".fl-lightbox")', 'closing the viewer')
+  await app.clickLabel('实时预览')
+  await app.clickLabel('图片画廊')
+  await app.clickLabel('解散画廊')
+  check(await app.evaluate('document.querySelector(".fl-composer textarea").value') === photos, 'ungrouping restores exact image lines')
   await app.replaceText('.fl-composer textarea', '# 周记\n- [ ] 写总结\n## 下一步\n明天')
   await app.clickLabel('实时预览')
   await app.waitFor('document.querySelector(".fl-md-preview h2")?.textContent === "下一步"', 'live headings')
@@ -647,6 +902,28 @@ try {
   await press('Enter')
   await app.waitFor('document.activeElement.value.includes("- 任务\\n- \\n![截图]")', 'list continuation before a picture')
   check(await app.evaluate(samePicture), 'continuing a list above an image preserves the same element')
+
+  await app.evaluate('void (location.hash = "view=settings")')
+  await app.waitFor('!!document.querySelector(".fl-key-grid")', 'Markdown shortcut settings')
+  await app.clickLabel('设置加粗快捷键')
+  await press('i', 2)
+  check(await app.evaluate('document.querySelector(".fl-key-settings [role=status]").innerText.includes("斜体")'),
+    'a conflicting shortcut is rejected')
+  await press('b', 10)
+  await app.waitFor('document.querySelector(".fl-key-settings [role=status]").innerText.includes("已保存")', 'stored key bindings')
+  await app.evaluate('void (location.hash = "view=all")')
+  await app.replaceText('.fl-composer textarea', '新键位')
+  await app.evaluate('document.activeElement.select()')
+  await press('b', 2)
+  await expectEditor('新键位', 'reassigning bold disables the old key')
+  await press('b', 10)
+  await expectEditor('**新键位**', 'the new key applies after opening a different editor')
+  await app.clearText('.fl-composer textarea')
+  await app.evaluate('void (location.hash = "view=settings")')
+  await app.waitFor('!!document.querySelector(".fl-key-grid")', 'reopened shortcut settings')
+  await app.clickLabel('恢复默认快捷键')
+  check(await app.evaluate('document.querySelector("[aria-label=设置加粗快捷键]").textContent.endsWith("+B") && !document.querySelector("[aria-label=设置加粗快捷键]").textContent.includes("Shift")'),
+    'restoring shortcuts recovers the default key')
 
   // The planner uses the same vault as the diary but its own encrypted file.
   await app.evaluate('void (location.hash = "view=todo")')

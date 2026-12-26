@@ -24,6 +24,7 @@ interface Paging {
 }
 
 export interface FeedProps {
+  heading?: string
   recyclable?: boolean
   paging?: Paging
   drafts?: MemoItemProps['drafts']
@@ -101,6 +102,7 @@ export function Feed({
   recentMemos,
   knownTags,
   memos,
+  heading,
   emptyText = '还没有记录，写下第一条吧。',
   onEdit,
   onRemove,
@@ -121,6 +123,19 @@ export function Feed({
     // A deletion or a stale bookmark can leave the requested page past the end.
     if (paging && paging.page !== page) paging.change(page, paging.size, true)
   }, [paging, page])
+
+  const firstId = ordered[start]?.id
+  useEffect(() => {
+    if (!heading || !top.current) return
+    const matches = Array.from(top.current.querySelectorAll<HTMLElement>('[data-heading]'))
+      .filter(node => node.dataset.heading?.toLocaleLowerCase() === heading.toLocaleLowerCase())
+    matches.forEach(node => node.classList.add('fl-heading-target'))
+    const frame = requestAnimationFrame(() => matches[0]?.scrollIntoView({ block: 'center' }))
+    return () => {
+      cancelAnimationFrame(frame)
+      matches.forEach(node => node.classList.remove('fl-heading-target'))
+    }
+  }, [heading, firstId, page])
 
   if (memos.length === 0) {
     return <div className="fl-empty">{emptyText}</div>

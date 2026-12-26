@@ -28,7 +28,8 @@ import { TableEditor, useTableTool } from './TableEditor.tsx'
 import { clockOf, dayOf, outlineText } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
-import { MarkdownBody } from './MarkdownBody.tsx'
+import { MarkdownBody, ZoomableImage } from './MarkdownBody.tsx'
+import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineReader } from './OutlineView.tsx'
 import type { FoldState } from './outline-display.ts'
 
@@ -102,7 +103,7 @@ function AttachedImage({
 
   if (failed) return <span className="fl-memo-image fl-memo-image-failed">图片加载失败</span>
   if (src === null) return <span className="fl-memo-image fl-memo-image-loading" />
-  return <img className="fl-memo-image" src={src} alt="笔记附件" loading="lazy" />
+  return <ZoomableImage className="fl-memo-image" src={src} alt="笔记附件" />
 }
 
 export function MemoItem({
@@ -132,6 +133,25 @@ export function MemoItem({
   const count = useMemo(() => outline ? outlineText(draft).length : draft.length, [outline, draft])
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [exportType, setExportType] = useState<'png' | 'pdf'>()
+  const [exportView, setExportView] = useState<typeof import('./MemoExport.tsx')>()
+  const [exportFailed, setExportFailed] = useState(false)
+  const more = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!exportType || exportView) return
+    let closed = false
+    void import('./MemoExport.tsx').then(view => {
+      if (!closed) setExportView(view)
+    }).catch(() => {
+      if (!closed) { setExportFailed(true); setExportType(undefined) }
+    })
+    return () => { closed = true }
+  }, [exportType, exportView])
+  const startExport = (type: 'png' | 'pdf') => {
+    setMenuOpen(false)
+    setExportFailed(false)
+    setExportType(type)
+  }
   const menuWrap = useRef<HTMLDivElement>(null)
   const editArea = useRef<HTMLTextAreaElement>(null)
 
@@ -244,7 +264,7 @@ export function MemoItem({
     } else if (event.key === 'Escape') {
       event.preventDefault()
       cancel()
-    } else handleEditorKey(event, setDraft, tools)
+    } else handleEditorKey(event, setDraft, tools, { drafts })
   }
 
   if (editing) {
@@ -294,7 +314,7 @@ export function MemoItem({
           <div className="fl-memo-edit-bar" onMouseDown={(e) => {
             if ((e.target as Element).closest('button')) e.preventDefault()
           }}>
-            {!outline && <FormatToolsBar
+            {!outline && <FormatToolsBar drafts={drafts}
               tools={tools}
               table={{ onClick: tableTool.openTable }}
               imageSlot={
@@ -361,6 +381,7 @@ export function MemoItem({
       <button
         type="button"
         className="fl-more"
+        ref={more}
         aria-label="更多操作"
         aria-expanded={menuOpen}
         onClick={() => {
@@ -399,6 +420,19 @@ export function MemoItem({
               />
             </svg>
             分享
+          </button>
+          <button type="button" role="menuitem" className="fl-memo-menu-item" onClick={() => startExport('png')}>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+              <rect x="2" y="2" width="12" height="12" rx="2" /><circle cx="6" cy="6" r="1.2" />
+              <path d="m2.5 12 3-3 2 2 3.5-4 3 3" />
+            </svg>
+            分享长图
+          </button>
+          <button type="button" role="menuitem" className="fl-memo-menu-item" onClick={() => startExport('pdf')}>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+              <path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-8zM9 1.5V6h4M5.5 9h5m-5 2.5h4" />
+            </svg>
+            导出 PDF
           </button>
           <button
             type="button"
@@ -522,6 +556,11 @@ export function MemoItem({
         </div>
       ) : null}
 
+      {exportFailed && <div className="fl-notice" role="alert">导出工具加载失败，请检查网络后重试。</div>}
+      {exportType && (exportView ?
+        <exportView.MemoExport memo={memo} outline={outline} readImage={readImage} type={exportType}
+          close={() => { setExportType(undefined); more.current?.focus({ preventScroll: true }) }} /> :
+        <div role="status" className="fl-draft-status">正在加载导出工具…</div>)}
       <div className="fl-memo-head">
         <ModeIcon outline={outline} />
         {/* The full stamp sits on the card itself, the way flomo shows it. With
@@ -543,22 +582,22 @@ export function MemoItem({
         if (event.detail >= 3 && !(event.target as Element).closest('button, input, a, [role=button]')) beginEdit()
       }}>
         {outline
-          ? <OutlineReader content={memo.content} folded={folded} changeFolds={changeFolds}
+          ? <OutlineReader compactCode content={memo.content} folded={folded} changeFolds={changeFolds}
               onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />
-          : <MarkdownBody content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
+          : <MarkdownBody compactCode content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
               onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />}
       </div>
 
       {memo.images !== undefined && memo.images.length > 0 ? (
-        <div className="fl-memo-images">
-          {memo.images.map((ref) =>
+        <ImageZoom><div className="fl-memo-images">
+          {memo.images.map((ref, i) =>
             readImage !== undefined ? (
-              <AttachedImage key={ref} mediaRef={ref} readImage={readImage} />
+              <AttachedImage key={i + ref} mediaRef={ref} readImage={readImage} />
             ) : (
-              <span key={ref} className="fl-memo-image fl-memo-image-loading" />
+              <span key={i + ref} className="fl-memo-image fl-memo-image-loading" />
             ),
           )}
-        </div>
+        </div></ImageZoom>
       ) : null}
     </article>
   )

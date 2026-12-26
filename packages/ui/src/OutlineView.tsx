@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { CSSProperties } from 'react'
-import { outlineIndex, readNodeRef, readOutline } from '@flomo/core'
+import { headingLabel, outlineIndex, readNodeRef, readOutline } from '@flomo/core'
 import type { OutlineRow } from '@flomo/core'
 
 import { MarkdownBody, renderTokens } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
-import { ImageLightbox, ImageZoomContext } from './ImageLightbox.tsx'
+import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineImages } from './OutlineImages.tsx'
 import { outlinePreview, outlineLines, readFolds } from './outline-display.ts'
 import type { FoldState } from './outline-display.ts'
@@ -49,7 +49,8 @@ export function OutlineCaption({ row, actions }: {
   actions?: MarkdownBodyProps
 }) {
   if (row.kind === 'block') return <div className="fl-outline-block"><MarkdownBody {...actions} content={row.text} /></div>
-  return <div className="fl-outline-caption" role={row.kind === 'heading' ? 'heading' : undefined}
+  return <div className="fl-outline-caption" data-heading={row.kind === 'heading' ? headingLabel(row.text) : undefined}
+    role={row.kind === 'heading' ? 'heading' : undefined}
     aria-level={row.kind === 'heading' ? row.level : undefined}>
     {renderTokens(outlinePreview(row).tokens, actions?.onTagClick, actions?.onLinkClick, actions?.onMemoOpen)}
   </div>
@@ -69,7 +70,6 @@ export function OutlineReader(props: MarkdownBodyProps & {
   changeFolds: (folds: FoldState) => void
 }) {
   const { content, folded, changeFolds } = props
-  const [preview, setPreview] = useState<{ src: string; alt: string }>()
   const { rows, index, lines } = useMemo(() => {
     const { rows, before } = readOutline(content)
     return { rows, index: outlineIndex(rows), lines: outlineLines(rows, before.length) }
@@ -97,8 +97,7 @@ export function OutlineReader(props: MarkdownBodyProps & {
     </div>)
     if (closed) i = info.end - 1
   }
-  return <ImageZoomContext.Provider value={(src, alt) => setPreview({ src, alt })}>
+  return <ImageZoom>
     <div className="fl-outline-reader">{items}</div>
-    {preview && <ImageLightbox {...preview} onClose={() => setPreview(undefined)} />}
-  </ImageZoomContext.Provider>
+  </ImageZoom>
 }

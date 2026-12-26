@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { parseTags } from '@flomo/core'
-import { imageRowKeys, liveCaret, liveRange, liveRows } from '../src/markdown-live.ts'
+import { calloutHeader, parseBlocks, parseTags, stringifyTable } from '@flomo/core'
+import { imageRowKeys, liveCaret, liveInline, liveRange, liveRows } from '../src/markdown-live.ts'
+import { tableCell } from '../src/markdown-document.ts'
+import { selectionPair } from '../src/format-tools.ts'
 import { insertWiki, suggestWiki, wikiFragment } from '../src/wiki-suggestions.ts'
 
 describe('in-place Markdown', () => {
@@ -35,6 +37,33 @@ describe('in-place Markdown', () => {
     assert.equal(liveCaret(rows[1]!, 2), text.indexOf('- [') + 2)
     assert.equal(rows[1]?.end, text.length)
   })
+  it('reveals only the active run and preserves UTF-16 offsets through hidden syntax', () => {
+    const src = '## 🧠 **计划** ==总结== [[ 项目 | 标题 ]]'
+    const layout = liveInline(src, src.indexOf('划'))!
+    assert.equal(layout.level, 2)
+    assert.deepEqual(layout.parts.filter(p => !p.raw).map(p => p.token.type), ['mark', 'link'])
+    assert.equal(layout.parts.at(-1)?.end, src.length)
+    assert.equal(liveInline('> 提示\n> 内容', 1), null)
+    assert.equal(liveInline('![图](a.png)', 3), null)
+    assert.ok(selectionPair('**文字**', 2, 4, '**', '**').wrappedOutside)
+    assert.ok(!selectionPair('**文字**', 2, 4, '*', '*').wrappedOutside)
+  })
+  it('recognises adjacent alerts and retains normal quotes', () => {
+    const src = '> 引用\n> [!tip]- 提醒\n> 甲\n> [!SUCCESS]+ 完成\n> 乙'
+    assert.equal(liveRows(src).length, 3)
+    assert.equal(parseBlocks(src).length, 3)
+    assert.deepEqual(calloutHeader('[!tip]- 提醒'), { kind: 'TIP', collapsed: true, title: '提醒', prefix: 8 })
+    assert.equal(calloutHeader('[!success]+')?.collapsed, false)
+    assert.equal(calloutHeader('[!OTHER]'), null)
+  })
+  it('shares escaped pipe handling between the preview, cell editor and table dialog', () => {
+    const src = '| A | B |\n| --- | --- |\n| a\\|b | c |'
+    assert.equal(tableCell(src, 1, 0)?.text, 'a|b')
+    assert.equal(tableCell(src, 1, 1)?.replace('x|y'), src.replace(' c ', ' x\\|y '))
+    const rows = [['a|b', 'c'], ['[[项目|别名]]', 'c\\|d']]
+    const table = parseBlocks(stringifyTable(['A', 'B'], rows))[0]
+    assert.deepEqual(table?.type === 'table' && table.rows, rows)
+  })
   it('maps rendered text inside nested marks and after media, urls and compact references', () => {
     const cases = [
       ['## 计划 **_专注_**', '计划 专', '注'],
@@ -43,6 +72,10 @@ describe('in-place Markdown', () => {
       ['> **甲**\n> 乙丙', '甲\n乙', '丙'],
       ['[链接](https://example.org)文字', '链接文', '字'],
       ['![图片](abc.png)正文', '正', '文'],
+      ['[[项目#标题|别名]]后一段', '别名后', '一'],
+      ['[[项目#标题|别名]]后一段', '别', '名'],
+      ['\\#标签后面', '#标签后', '面'],
+      ['> [!NOTE]- 备注\n> 内容', '备注\n内', '容'],
       ['[[ 话题 ]]后一段', '[[话题]]后', '一'],
       ['@[sample]🧠笔记', 'MEMO>🧠笔', '记'],
     ] as const
@@ -67,7 +100,13 @@ describe('wiki completion', () => {
     const list = suggestWiki('深度', [{ tag: '深度学习', count: 3 }], memos)
     assert.deepEqual(list.map((v) => v.text), ['[[深度学习]]', '[[深度工作]]', '[[深度阅读]]'])
   })
+  it('suggests matching headings until the alias begins', () => {
+    const memo = { id: '1', content: '# 项目\n## **阶段一**\n## 预算', createdAt: '', updatedAt: '', tags: [] }
+    assert.deepEqual(suggestWiki('项目#阶', [], [memo]).map(o => o.text), ['[[项目#阶段一]]'])
+    assert.deepEqual(suggestWiki('项目#阶段一|', [], [memo]), [])
+  })
   it('replaces only the fragment and consumes existing closing brackets', () => {
+    assert.deepEqual(insertWiki('[[项|别名]]', 0, 3, '[[项目]]'), { value: '[[项目|别名]]', caret: 9 })
     for (const suffix of ['', ']', ']]', '度工作]]']) {
       assert.deepEqual(insertWiki('前[[深' + suffix + '后', 1, 4, '[[深度]]'), { value: '前[[深度]]后', caret: 7 })
     }

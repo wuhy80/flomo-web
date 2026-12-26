@@ -14,7 +14,8 @@
  * @module @flomo/ui/format-tools
  */
 
-import { isInsideFence, parseListLine } from '@flomo/core'
+import { calloutHeader, fenceDepthAt, isInsideFence, markdownLines, parseListLine, tokenizeInline } from '@flomo/core'
+import { insertFootnote } from './footnotes.ts'
 
 /** One list flavour the toolbar toggles. */
 export type ListKind = 'ul' | 'ol' | 'task'
@@ -28,6 +29,7 @@ export function followsEmailName(value: string, at: number): boolean {
 export interface FormatTools {
   /** Drop a `#` at the caret; opens tag completion where one exists. */
   insertTagStart(): void
+  insertFootnote(): void
   /** Replace the selection with `text`, parking the caret `caretOffset` in. */
   insertTemplate(text: string, caretOffset: number): void
   /** Toggle a list marker of `kind` over the selected lines. */
@@ -36,6 +38,60 @@ export interface FormatTools {
   indent(outdent: boolean): void
   /** Wrap (or unwrap) the current selection with an inline format pair. */
   wrapSelection(before: string, after: string): void
+}
+
+/** Use a longer delimiter than any literal run in the selection. Padding
+ * keeps a leading or trailing tick from merging with that delimiter. */
+export function codeDelimiters(text: string) {
+  let width = 1
+  for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1)
+  const ticks = '`'.repeat(width)
+  const pad = /^`|`$/.test(text) || (text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text))
+  return { before: ticks + (pad ? ' ' : ''), after: (pad ? ' ' : '') + ticks }
+}
+
+// The floating controls and keyboard commands use the same toggle rules.
+export function selectionPair(current: string, start: number, end: number, before: string, after: string) {
+  const selected = current.slice(start, end)
+  if (before === '`' && after === '`' && !selected.includes('\n')) {
+    const code = selected.startsWith('`') && selected.endsWith('`') ? tokenizeInline(selected) : []
+    if (code.length === 1 && code[0]?.type === 'code') {
+      const width = (selected.length - code[0].value.length) / 2
+      return { before: selected.slice(0, width), after: selected.slice(-width), wrappedOutside: false, wrappedInside: true }
+    }
+    const pair = codeDelimiters(selected)
+    let wrappedOutside = current.slice(Math.max(0, start - pair.before.length), start) === pair.before &&
+      current.startsWith(pair.after, end)
+    // A pasted sample can use more ticks than strictly necessary.
+    if (current[start - 1] === '`' && current[end] === '`') {
+      let width = 1
+      while (current[start - width - 1] === '`' && current[end + width] === '`') width++
+      if (width > pair.before.length) {
+        pair.before = pair.after = '`'.repeat(width)
+        wrappedOutside = true
+      }
+    }
+    return { ...pair, wrappedOutside, wrappedInside: false }
+  }
+  // A single star inside **bold** would strip half the bold pair.
+  // Use the supported underscore spelling for nested italics.
+  if (before === '*' && after === '*' && (
+    (start >= 2 && current.slice(start - 2, start) === '**' && current.startsWith('**', end)) ||
+    (current[start - 1] === '_' && current[end] === '_' && !/\w/.test(current[start - 2] ?? '') &&
+      !/\w/.test(current[end + 1] ?? ''))
+  )) before = after = '_'
+  const pre = current.slice(start - before.length, start)
+  const post = current.slice(end, end + after.length)
+  // Two shapes count as already-wrapped: the markers sit just outside the
+  // selection, or the user selected them together with the word. Either way
+  // the toggle strips them instead of stacking another pair.
+  const wrappedOutside = start >= before.length && pre === before && post === after
+  const wrappedInside =
+    selected.length >= before.length + after.length &&
+    !(before === '*' && selected.startsWith('**') && selected.endsWith('**')) &&
+    selected.startsWith(before) &&
+    selected.endsWith(after)
+  return { before, after, wrappedInside, wrappedOutside }
 }
 
 /**
@@ -54,6 +110,13 @@ export function createFormatTools(
       if (!el) return
       const edit = indentLines(el.value, el.selectionStart, el.selectionEnd, outdent)
       if (edit) commit(edit.value, edit.caret, edit.selectionEnd)
+      else el.focus()
+    },
+    insertFootnote(): void {
+      const el = getEl()
+      if (!el) return
+      const edit = insertFootnote(el.value, el.selectionEnd)
+      if (edit) commit(edit.value, edit.caret)
       else el.focus()
     },
     insertTagStart(): void {
@@ -77,8 +140,10 @@ export function createFormatTools(
       if (!el) return
       const { value, selectionStart, selectionEnd } = el
       const { start, end, lines } = selectedLines(value, selectionStart, selectionEnd)
+      const protectedRows = protectedLines(value, start, lines.length)
       const items = lines.map(parseListLine)
       const remove = lines.every((line, i) => {
+        if (protectedRows[i]) return true
         if (line.trim() === '') return lines.length > 1
         const item = items[i]
         if (!item) return false
@@ -88,7 +153,7 @@ export function createFormatTools(
       let number = 0
       const rewritten = lines.map((line, i) => {
         // A single blank line starts a list. Blank separators in a selection stay blank.
-        if (lines.length > 1 && line.trim() === '') return line
+        if (protectedRows[i] || (lines.length > 1 && line.trim() === '')) return line
         const item = items[i]
         const indent = item?.indent ?? /^\s*/.exec(line)?.[0] ?? ''
         const text = item?.text ?? line.slice(indent.length)
@@ -108,28 +173,16 @@ export function createFormatTools(
       const end = el.selectionEnd ?? 0
       const current = el.value
       const selected = current.slice(start, end)
-      if (selected.includes('\n')) {
+      if (selected.includes('\n') || (before === '*' && selected.length >= 4 &&
+          selected.startsWith('**') && selected.endsWith('**'))) {
         const next = formatLines(current, start, end, before, after)
         if (next !== selected) commit(current.slice(0, start) + next + current.slice(end), start, start + next.length)
         return
       }
-      // A single star inside **bold** would strip half the bold pair.
-      // Use the supported underscore spelling for nested italics.
-      if (before === '*' && after === '*' && (
-        (start >= 2 && current.slice(start - 2, start) === '**' && current.startsWith('**', end)) ||
-        (current[start - 1] === '_' && current[end] === '_' && !/\w/.test(current[start - 2] ?? '') &&
-          !/\w/.test(current[end + 1] ?? ''))
-      )) before = after = '_'
-      const pre = current.slice(start - before.length, start)
-      const post = current.slice(end, end + after.length)
-      // Two shapes count as already-wrapped: the markers sit just outside the
-      // selection, or the user selected them together with the word. Either way
-      // the toggle strips them instead of stacking another pair.
-      const wrappedOutside = start >= before.length && pre === before && post === after
-      const wrappedInside =
-        selected.length >= before.length + after.length &&
-        selected.startsWith(before) &&
-        selected.endsWith(after)
+      const pair = selectionPair(current, start, end, before, after)
+      before = pair.before
+      after = pair.after
+      const { wrappedOutside, wrappedInside } = pair
       if (wrappedOutside) {
         commit(
           current.slice(0, start - before.length) + selected + current.slice(end + after.length),
@@ -230,34 +283,54 @@ export function flipTaskLine(line: string): string | null {
 
 type ListLine = NonNullable<ReturnType<typeof parseListLine>>
 
+/** Avoid breaking table delimiters or changing example code during bulk edits. */
+function protectedLines(value: string, start: number, count: number) {
+  const first = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1
+  const protectedRows: boolean[] = []
+  for (const { offset, literal, table } of markdownLines(value)) {
+    if (offset < first) continue
+    protectedRows.push(literal || !!table)
+    if (protectedRows.length === count) break
+  }
+  return protectedRows
+}
+
 /** Keep structural prefixes, blank lines, hard breaks and fenced examples intact. */
 function formatLines(value: string, start: number, end: number, left: string, right: string) {
-  let fenced = isInsideFence(value, start)
+  const lines = value.slice(start, end).split('\n')
+  const protectedRows = protectedLines(value, start, lines.length)
   let offset = start
-  const parts = value.slice(start, end).split('\n').map((line) => {
+  const parts = lines.map((line, i) => {
     const full = value.slice(offset ? value.lastIndexOf('\n', offset - 1) + 1 : 0, offset + line.length)
     offset += line.length + 1
-    if (full.startsWith('```')) { fenced = !fenced; return { lead: line } }
-    if (fenced || !line.trim() || /^\s*(?:\||---+\s*$)/.test(full)) return { lead: line }
+    if (protectedRows[i] || !line.trim() || /^\s*(?:\||---+\s*$)/.test(full)) return { lead: line }
     const item = parseListLine(full)
-    const content = item?.text ?? full.replace(/^\s*(?:#{1,6}\s+|> ?)?/, '')
+    const quote = /^> ?(.*)$/.exec(full)
+    const title = quote && calloutHeader(quote[1]!)?.title
+    const content = title ?? item?.text ?? full.replace(/^\s*(?:#{1,6}\s+|> ?)?/, '')
     const lead = line.slice(0, Math.max(0, line.length - content.length))
     const body = line.slice(lead.length).trimEnd()
     const tail = line.slice(lead.length + body.length)
+    if (left === '`' && right === '`') {
+      const pair = selectionPair(body, 0, body.length, left, right)
+      return { lead, body, tail, wrapped: pair.wrappedInside, pair }
+    }
     const bold = left === '*' && body.length >= 4 && body.startsWith('**') && body.endsWith('**')
     const wrapped = bold ? body.length >= 6 && body.startsWith('**_') && body.endsWith('_**')
       : body.length >= left.length + right.length && body.startsWith(left) && body.endsWith(right)
     return { lead, body, tail, wrapped, bold }
   })
   const remove = parts.every(p => !p.body || p.wrapped)
-  return parts.map(({ lead, body, tail, wrapped, bold }) => {
+  return parts.map(({ lead, body, tail, wrapped, bold, pair }) => {
     if (!body) return lead + (tail ?? '')
     if (bold) {
       const next = remove ? '**' + body.slice(3, -3) + '**' : wrapped ? body : '**_' + body.slice(2, -2) + '_**'
       return lead + next + tail
     }
-    const next = remove ? body.slice(left.length, -right.length) : wrapped ? body
-      : left + body + right
+    const before = pair?.before ?? left
+    const after = pair?.after ?? right
+    const next = remove ? body.slice(before.length, -after.length) : wrapped ? body
+      : before + body + after
     return lead + next + tail
   }).join('\n')
 }
@@ -377,7 +450,7 @@ export function indentLines(value: string, from: number, to: number, outdent: bo
  * next number, or a fresh unticked box — always with the line's own indent, so
  * a nested `1.` under a `*` item continues as `2.` at the same depth. An item
  * that holds nothing but its marker moves up one level or ends the list.
- * Inside a fenced block Enter is never touched.
+ * Inside a fenced block only its enclosing quote markers continue.
  *
  * The caret may sit mid-line; text after it rides down to the new item, which
  * is the split every Markdown field performs.
@@ -386,7 +459,19 @@ export function indentLines(value: string, from: number, to: number, outdent: bo
  * @returns the continued value and caret, or null for a plain newline.
  */
 export function continueListOnEnter(value: string, caret: number): KeyEdit | null {
-  if (isInsideFence(value, caret)) return null
+  const depth = fenceDepthAt(value, caret)
+  if (depth !== null) {
+    if (!depth) return null
+    const line = value.lastIndexOf('\n', caret - 1) + 1
+    const prefix = '> '.repeat(depth)
+    let at = line
+    for (let i = 0; i < depth; i++) {
+      at++
+      if (value[at] === ' ' || value[at] === '\t') at++
+    }
+    if (caret < at) return null
+    return { value: value.slice(0, caret) + '\n' + prefix + value.slice(caret), caret: caret + prefix.length + 1 }
+  }
   const { start, end, lines } = selectedLines(value, caret, caret)
   const item = parseListLine(lines[0] ?? '')
   if (!item && lines[0]?.startsWith('> ') && caret >= start + 2) {

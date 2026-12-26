@@ -1,18 +1,24 @@
-import { dayOf, isInsideFence, outlineText, parseLinks, proseText, suggestTags } from '@flomo/core'
+import { dayOf, insideInlineSpan, isInsideFence, matchesLinkTarget, wikiHeadings, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 export function wikiFragment(value: string, caret: number) {
   const start = value.lastIndexOf('[[', caret - 2)
   if (start < 0 || start + 2 > caret) return null
   const query = value.slice(start + 2, caret)
-  if (/[\[\]\n]/.test(query) || isInsideFence(value, caret)) return null
+  if (/[\[\]\n]/.test(query) || isInsideFence(value, caret) || insideInlineSpan(value, start)) return null
   const before = value.slice(value.lastIndexOf('\n', start) + 1, start)
-  if ((before.match(/`/g)?.length ?? 0) % 2 || before.endsWith('\\')) return null
+  if (before.endsWith('\\') || (before.includes('`') &&
+    tokenizeInline(before).some(token => token.type === 'text' && !token.raw && token.value.includes('`')))) return null
   return { kind: '[[' as const, start, query }
 }
 
 export function insertWiki(value: string, from: number, to: number, text: string) {
   // An already paired closing bracket must not appear twice.
+  const alias = /^[^|\[\]\n]*(\|[^\[\]\n]+\]\])/.exec(value.slice(to))
+  if (alias && text.endsWith(']]') && !text.includes('|')) {
+    const next = text.slice(0, -2) + alias[1]!
+    return { value: value.slice(0, from) + next + value.slice(to + alias[0].length), caret: from + next.length }
+  }
   const rest = value.slice(to).replace(/^(?:[^\[\]\n]*\]\]|\])/, '')
   return { value: value.slice(0, from) + text + rest, caret: from + text.length }
 }
@@ -38,6 +44,17 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
     const key = label.toLocaleLowerCase()
     if (!key || options.size >= 8 || options.has(key) || !key.includes(needle) || /[\[\]\n]/.test(label)) return
     options.set(key, { text: '[[' + label + ']]', label, detail })
+  }
+  if (query.includes('|')) return []
+  const hash = query.indexOf('#')
+  if (hash > 0) {
+    const topic = query.slice(0, hash).trim()
+    for (const memo of memos) {
+      if (options.size >= 8) break
+      if (!/^ {0,3}#{1,6}\s/m.test(memo.content) || !matchesLinkTarget(memo, topic)) continue
+      for (const title of wikiHeadings(memo.content)) add(topic + '#' + title, '标题')
+    }
+    return [...options.values()]
   }
   for (const { tag, count } of suggestTags(needle, tags, 3)) add(tag, '#' + count)
   for (const memo of memos) {

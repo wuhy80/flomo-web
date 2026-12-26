@@ -18,6 +18,10 @@ import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
 import { FLOMO_CSS } from '../src/styles.ts'
+import { DIALOG_CSS, SHEET_CSS } from '../src/memo-export.ts'
+
+// Single-note export injects these scoped rules only while the dialog is open.
+const styles = FLOMO_CSS + SHEET_CSS + DIALOG_CSS
 
 const uiRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const packagesRoot = dirname(uiRoot)
@@ -111,14 +115,14 @@ describe('stylesheet', () => {
   })
 
   it('has balanced braces', () => {
-    const open = (FLOMO_CSS.match(/\{/g) ?? []).length
-    const close = (FLOMO_CSS.match(/\}/g) ?? []).length
+    const open = (styles.match(/\{/g) ?? []).length
+    const close = (styles.match(/\}/g) ?? []).length
     assert.equal(open, close, 'an unbalanced brace silently swallows every later rule')
     assert.ok(open > 100, 'the stylesheet should not be empty')
   })
 
   it('defines every class the components ask for', async () => {
-    const defined = definedClasses(FLOMO_CSS)
+    const defined = definedClasses(styles)
     const used = await usedClasses()
 
     const missing = [...used.keys()].filter((name) => !defined.has(name)).sort()
@@ -130,7 +134,7 @@ describe('stylesheet', () => {
   })
 
   it('has no rule for a class nothing uses', async () => {
-    const defined = definedClasses(FLOMO_CSS)
+    const defined = definedClasses(styles)
     const used = await usedClasses()
 
     const unused = [...defined].filter((name) => !used.has(name)).sort()
@@ -140,7 +144,7 @@ describe('stylesheet', () => {
   it('gives every class name the fl- prefix, so nothing leaks into the host page', () => {
     // The DSH panel injects this stylesheet into a page it does not own. An
     // unprefixed selector would restyle the surrounding application.
-    const selectors = FLOMO_CSS.split('{')
+    const selectors = styles.split('{')
       .slice(0, -1)
       .map((chunk) => chunk.split('}').pop() ?? '')
       .join(' ')

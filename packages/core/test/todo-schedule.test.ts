@@ -93,6 +93,12 @@ describe('task history', () => {
 })
 
 describe('linked diary tasks', () => {
+  it('agrees with the outline about invalid, nested and unclosed fence markers', () => {
+    const text = '```md`example\n- [ ] 正文\n````md\n```\n- [ ] 示例\n````\n- [ ] 发布\n~~~\n- [ ] 样本'
+    const links = todoLinks('memo', '2026-12-25', text)
+    assert.deepEqual(links.map(item => [item.line, item.source.text]), [[1, '正文'], [6, '发布']])
+  })
+
   for (const mode of ['markdown', 'outline'] as const) {
     it(mode + ' links only explicit selections and round trips checks without rewriting surrounding text', async () => {
       const { vault, reload } = await create()

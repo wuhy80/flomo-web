@@ -10,6 +10,12 @@ import { isInsideFence, parseBlocks, stringifyTable, tableRangeAt } from '../src
 describe('tableRangeAt', () => {
   const TABLE = '| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 3 |\n| 梨 | 8 |'
 
+  it('leaves unrelated pipe text just before the header alone', () => {
+    const source = '|普通|文字|\n' + TABLE
+    assert.equal(tableRangeAt(source, 2), null)
+    assert.deepEqual(tableRangeAt(source, source.indexOf('梨')), { startLine: 1, endLine: 4 })
+  })
+
   it('finds the table from every line inside it', () => {
     const lines = TABLE.split('\n')
     for (let line = 0; line < lines.length; line += 1) {
@@ -62,6 +68,16 @@ describe('tableRangeAt', () => {
 })
 
 describe('stringifyTable', () => {
+  it('round-trips literal pipes in links and code as well as extra body columns', () => {
+    const source = '| A | B |\n|:---|---:|\n| [[项目|计划]] | `a|b` | 备注 |\n|末行|'
+    const table = parseBlocks(source)[0]
+    assert.ok(table?.type === 'table')
+    assert.deepEqual(table.head, ['A', 'B', ''])
+    assert.deepEqual(table.align, ['left', 'right', null])
+    assert.deepEqual(table.rows, [['[[项目|计划]]', '`a|b`', '备注'], ['末行', '', '']])
+    assert.deepEqual(parseBlocks(stringifyTable(['A', 'B'], table.rows, table.align)), [table])
+  })
+
   it('round-trips through the block parser', () => {
     const source = stringifyTable(['名称', '数量'], [['苹果', '3'], ['梨', '8']])
     const blocks = parseBlocks(source)
@@ -103,13 +119,13 @@ describe('stringifyTable', () => {
     }
   })
 
-  it('replaces bare pipes in a cell with the fullwidth mark', () => {
+  it('escapes bare pipes without changing cell contents', () => {
     const source = stringifyTable(['a|b'], [['c']])
     const blocks = parseBlocks(source)
     const table = blocks[0]
     assert.ok(table !== undefined && table.type === 'table')
     if (table === undefined || table.type !== 'table') return
-    assert.deepEqual(table.head, ['a｜b'])
+    assert.deepEqual(table.head, ['a|b'])
     assert.deepEqual(table.rows, [['c']])
   })
 

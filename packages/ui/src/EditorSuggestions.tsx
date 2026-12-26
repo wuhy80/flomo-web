@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
-import { dayOf, isInsideFence, memoFragmentAtCaret, outlineText, suggestTags, tagFragmentAtCaret } from '@flomo/core'
+import { dayOf, insideInlineSpan, isInsideFence, memoFragmentAtCaret, outlineText, suggestTags, tagFragmentAtCaret } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 import { followsEmailName } from './format-tools.ts'
 import { insertWiki, suggestWiki, wikiFragment } from './wiki-suggestions.ts'
@@ -31,7 +31,7 @@ export function useEditorSuggestions(
       value.slice(value.lastIndexOf('\n', caret - 1) + 1, caret + 7),
     )
     const inAddress = memo && followsEmailName(value, memo.start)
-    const next = (commands && slashFragment(value, caret)) ?? wikiFragment(value, caret) ?? (memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret)
+    const next = (commands && slashFragment(value, caret)) ?? wikiFragment(value, caret) ?? (memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret) && !insideInlineSpan(value, memo.start)
       ? { ...memo, kind: '@' as const }
       : tag && !heading ? { ...tag, kind: '#' as const } : null)
     // Browsers may emit select on keyup even when ArrowDown didn't move the caret.

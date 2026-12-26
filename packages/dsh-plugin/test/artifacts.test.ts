@@ -611,7 +611,7 @@ describe('built client bundle', () => {
     })
 
     const html = renderToString(React.createElement(Panel, { session }))
-    assert.match(html, /<h2 class="fl-md-h" data-level="2"><span>计划<\/span><\/h2>/)
+    assert.match(html, /<h2 class="fl-md-h" data-heading="计划" data-level="2"><span>计划<\/span><\/h2>/)
     assert.match(html, /fl-task-done/, 'the ticked task renders done')
     assert.match(html, /<a class="fl-md-a" href="https:\/\/flomo\.app" target="_blank"/, 'links open out')
     assert.match(html, /<del>过期了<\/del>/)

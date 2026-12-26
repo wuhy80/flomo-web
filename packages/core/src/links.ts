@@ -23,8 +23,8 @@
  * @module @flomo/core/links
  */
 
-import { proseText } from './blocks.ts'
-import { flattenTokens, markupOf, tokenizeInline } from './inline.ts'
+import { parseBlocks, proseText } from './blocks.ts'
+import { flattenTokens, markupOf, tokenizeInline, type InlineToken } from './inline.ts'
 import { hasTag } from './tags.ts'
 import type { Memo } from './types.ts'
 
@@ -54,14 +54,28 @@ export function parseLinks(content: string): string[] {
  * @returns the prose with link targets replaced by a space.
  */
 function withoutLinks(content: string): string {
-  return tokenizeInline(proseText(content))
-    .map((token) => {
-      if (token.type === 'link') return ' '
-      // Every other mark is restored to its source form, so no markup leaks into
-      // the prose comparison.
-      return markupOf(token) ?? token.value
-    })
-    .join('')
+  const prose = (tokens: InlineToken[]): string => tokens.map(t =>
+    t.type === 'link' ? ' ' : t.children ? prose(t.children) : markupOf(t) ?? t.value).join('')
+  return prose(tokenizeInline(proseText(content)))
+}
+
+/** A leading # or a trailing # can be part of an existing topic (e.g. C#). */
+export function wikiDestination(target: string) {
+  const name = target.split('|', 1)[0]!.trim()
+  const at = name.indexOf('#')
+  if (at <= 0 || !name.slice(at + 1).trim()) return { topic: name }
+  return { topic: name.slice(0, at).trim(), heading: name.slice(at + 1).trim() }
+}
+
+/** Match rendered headings, including emphasis, without interpreting code samples as headings. */
+export function headingLabel(source: string) {
+  const label = (tokens: InlineToken[]): string => tokens.map(t =>
+    t.children ? label(t.children) : t.type === 'tag' ? '#' + t.value : t.alias ?? t.value).join('')
+  return label(tokenizeInline(source)).trim()
+}
+
+export function wikiHeadings(content: string): string[] {
+  return parseBlocks(content).flatMap(b => b.type === 'heading' ? [headingLabel(b.text)] : [])
 }
 
 /**
@@ -71,10 +85,10 @@ function withoutLinks(content: string): string {
  * @returns true when the memo carries the tag, or mentions it in prose.
  */
 export function matchesLinkTarget(memo: Memo, target: string): boolean {
-  const trimmed = target.trim()
-  if (trimmed === '') return false
-  if (hasTag(memo, trimmed)) return true
-  return withoutLinks(memo.content).toLocaleLowerCase().includes(trimmed.toLocaleLowerCase())
+  const { topic, heading } = wikiDestination(target)
+  if (!topic) return false
+  if (!hasTag(memo, topic) && !withoutLinks(memo.content).toLocaleLowerCase().includes(topic.toLocaleLowerCase())) return false
+  return !heading || wikiHeadings(memo.content).some(h => h.toLocaleLowerCase() === heading.toLocaleLowerCase())
 }
 
 /**

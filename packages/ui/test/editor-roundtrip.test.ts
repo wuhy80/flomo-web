@@ -103,6 +103,28 @@ describe('safe writing operations', () => {
 })
 
 describe('long Markdown notes', () => {
+  it('keeps tilde and long fences intact during editing, search and image updates', () => {
+    const pic = '![图](abc.png)'
+    const code = '  ~~~md\n- 示例\n' + pic + '\n  ~~~\n````\n```\n示例\n```\n````'
+    const value = '开头\n' + code + '\n示例'
+    const rows = liveRows(value)
+    assert.equal(rows.length, 4)
+    assert.equal(rows.slice(1, 3).map(r => r.source).join('\n'), code)
+    assert.deepEqual(documentHits(value, '示例').map(h => h.editable), [false, false, true])
+    assert.equal(continueListOnEnter(value, value.indexOf('示例') + 2), null)
+    assert.equal(resizeImage(value + '\n' + pic, 0, 'abc.png', '图', 180)?.value, value + '\n' + pic + '{width=180}')
+    const el = { value, selectionStart: 0, selectionEnd: value.length }
+    createFormatTools(() => el as HTMLTextAreaElement, text => { el.value = text }).wrapSelection('**', '**')
+    assert.equal(el.value, '**开头**\n' + code + '\n**示例**')
+  })
+
+  it('edits one cell after a wikilink and inline code without splitting their pipes', () => {
+    const text = '|主题|值|\n|---|---|\n|[[计划|进度]]|`a|b`|详情|'
+    assert.equal(tableCell(text, 1, 0)?.text, '[[计划|进度]]')
+    assert.equal(tableCell(text, 1, 1)?.text, '`a|b`')
+    assert.equal(tableCell(text, 1, 2)?.replace('已读'), text.replace('详情', '已读'))
+  })
+
   it('raises and lowers a whole section without crossing siblings, fences or heading limits', () => {
     const doc = '## 甲\n内容\n### 子项\n```md\n# 示例\n```\n## 乙'
     const up = shiftSection(liveRows(doc), 0, -1)!
@@ -114,7 +136,7 @@ describe('long Markdown notes', () => {
   it('changes a single cell without reformatting the table or dropping extra columns', () => {
     const source = '|主题| 时间  |\n|:---|---:|\n| 散步 | 5 |注|\n|读书|'
     assert.equal(tableCell(source, 0, 0)?.replace('活动'), source.replace('主题', '活动'))
-    assert.equal(tableCell(source, 1, 1)?.replace('6|7'), source.replace('5', '6｜7'))
+    assert.equal(tableCell(source, 1, 1)?.replace('6|7'), source.replace('5', '6\\|7'))
     assert.equal(tableCell(source, 2, 1)?.replace('20'), source + ' 20 |')
     assert.equal(tableCell(source, 2, 1)?.replace(''), source)
     assert.equal(tableCell(source, 3, 0), null)
@@ -132,6 +154,7 @@ describe('long Markdown notes', () => {
     const value = '计划\n`计划`\n[[计划]]\n[计划](https://example.org/计划)\n```\n计划\n```\n计划'
     assert.deepEqual(documentHits(value, '计划').map(h => h.editable), [true, false, false, false, false, false, true])
     assert.equal(documentHits('#日记/2026/12/26', '2026')[0]?.editable, false)
+    assert.equal(documentHits('[文档](https://example.org/a_(b)/计划)', '计划')[0]?.editable, false)
     assert.deepEqual(documentHits(value, ''), [])
   })
   it('incremental editing agrees with a full parse across edits and block changes', () => {

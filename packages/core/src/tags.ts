@@ -8,17 +8,14 @@
  * @module @flomo/core/tags
  */
 
-import { isInsideFence, proseText } from './blocks.ts'
-import { flattenTokens, markupOf, tagSpans, tokenizeInline } from './inline.ts'
+import { decodeTableCell, insideInlineSpan, isInsideFence, markdownLines, proseText } from './blocks.ts'
+import { flattenTokens, markupOf, tokenizeInline, type InlineToken } from './inline.ts'
 
 /** Repository file holding the tags that exist without being used on a memo. */
 export const TAGS_FILE = 'tags.json'
 
 /** Characters a tag may never end with; the tokenizer trims them as punctuation. */
 const TRAILING_PUNCT = /[，。！？；：、,.!?;:)\]）】》"'”’…]$/u
-
-/** A fence line; kept in sync with blocks.ts's own detector. */
-const FENCE_LINE = /^```/
 
 /**
  * Extract the distinct tags from a memo body, in first-appearance order.
@@ -85,53 +82,48 @@ export function tagNameProblem(name: string): string | null {
  */
 export function deleteTag(content: string, tag: string): string {
   const key = tagKey(tag)
-  const spans = tagSpans(content).filter((span) => tagKey(span.value) === key)
-  if (spans.length === 0) return content
-
-  const lines = content.split('\n')
-  const out: string[] = []
-  let offset = 0
-  let open = false
-  let changed = false
-
-  for (const line of lines) {
-    const lineStart = offset
-    const lineEnd = lineStart + line.length
-    offset = lineEnd + 1
-    if (FENCE_LINE.test(line)) {
-      open = !open
-      out.push(line)
-      continue
-    }
-    if (open) {
-      out.push(line)
-      continue
-    }
-    const here = spans.filter((span) => span.start >= lineStart && span.start < lineEnd)
-    if (here.length === 0) {
-      out.push(line)
-      continue
-    }
+  const remove = (text: string, table = false, tokens: InlineToken[] = tokenizeInline(text)): string => {
     let result = ''
-    let cursor = lineStart
-    for (const span of here) {
-      if (span.start < cursor) continue
-      result += content.slice(cursor, span.start)
-      cursor = span.end
+    let cursor = 0
+    let removed = false
+    for (const token of tokens) {
+      // Use the original spelling (notably _italic_ vs *italic*) when
+      // reconstructing a container. The delimiters have the same length.
+      const length = (markupOf(token) ?? token.value).length
+      const raw = text.slice(cursor, cursor + length)
+      cursor += length
+      let next = raw
+      if (token.type === 'tag' && tagKey(table ? decodeTableCell(token.value) : token.value) === key) {
+        next = ''
+      } else if (token.children) {
+        const inner = remove(token.value, table, token.children)
+        if (inner !== token.value) {
+          const at = raw.indexOf(token.value)
+          // Keep a clickable label even if the tag was the entire link text.
+          const label = inner.trim() ? inner : token.type === 'mdlink' ? token.value.replaceAll('#', '') : ''
+          next = label ? raw.slice(0, at) + label + raw.slice(at + token.value.length) : ''
+        }
+      }
+      if (!next) {
+        removed = true
+        continue
+      }
+      if (removed) {
+        // Only touch the gap at this deletion. Inline code, indentation
+        // and hard line breaks elsewhere must remain byte-for-byte intact.
+        if (TRAILING_PUNCT.test(next[0]!)) result = result.trimEnd()
+        if (!result || /[ \t]$/u.test(result)) next = next.replace(/^[ \t]+/u, '')
+        removed = !next
+      }
+      result += next
     }
-    result += content.slice(cursor, lineEnd)
-    // The removed token sat in prose, so this line is not code: tidy the gap it
-    // left without touching any other line.
-    result = result
-      .replace(/[ \t]+$/u, '')
-      .replace(/[ \t]+([，。！？；：、,.!?;:)\]）】》"'”’…])/gu, '$1')
-      .replace(/[ \t]{2,}/gu, ' ')
-    if (result.trim() === '') result = ''
-    out.push(result)
-    changed = true
+    return removed ? result.trimEnd() : result
   }
-
-  return changed ? out.join('\n') : content
+  return Array.from(markdownLines(content), ({ line, literal, table }) => {
+    if (literal || !line.includes('#')) return line
+    if (table) return table.join(table.cells.map(cell => remove(cell, true)))
+    return remove(line)
+  }).join('\n')
 }
 
 /** One tag and how often it appears across the corpus. */
@@ -272,13 +264,17 @@ export interface TagFragment {
  */
 export function tagFragmentAtCaret(text: string, caret: number): TagFragment | null {
   const from = Math.max(0, Math.min(caret, text.length))
-  // A `#` inside a fenced block is code, so completion stays out of it — the
-  // field must never offer a tag the parser would refuse to record.
-  if (isInsideFence(text, from)) return null
   for (let index = from - 1; index >= 0; index -= 1) {
     const char = text[index]
     if (char === undefined) break
-    if (char === '#') return { start: index, query: text.slice(index + 1, from) }
+    if (char === '#') {
+      let before = index
+      while (text[before - 1] === '\\') before--
+      if ((index - before) % 2 || isInsideFence(text, index) || insideInlineSpan(text, index)) return null
+      const prefix = text.slice(text.lastIndexOf('\n', index) + 1, index)
+      if (/\]\([^\s)]*$/.test(prefix)) return null
+      return { start: index, query: text.slice(index + 1, from) }
+    }
     if (/\s/.test(char)) return null
   }
   return null

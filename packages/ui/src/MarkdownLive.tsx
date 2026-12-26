@@ -1,8 +1,9 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
-import { MarkdownBody } from './MarkdownBody.tsx'
+import { liveFootnotes } from './footnotes.ts'
+import { HeadingContext, LiveNotes, MarkdownBody, renderTokens } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
-import { imageRowKeys, liveCaret, liveRange } from './markdown-live.ts'
+import { imageRowKeys, inlineOffset, liveCaret, liveInline, liveRange, quoteCaret } from './markdown-live.ts'
 import { changeBlock, sectionEnd, tableCell, shiftSection } from './markdown-document.ts'
 import type { LiveRow } from './markdown-live.ts'
 import { ImageSizeContext } from './ImageSize.tsx'
@@ -74,17 +75,65 @@ function rangeAt(element: HTMLElement, x: number, y: number) {
   return range && element.contains(range.startContainer) ? range : undefined
 }
 
+function visibleLength(range: Range) {
+  const visible = range.cloneContents()
+  visible.querySelectorAll('[data-default-title], .fl-size-badge, .fl-size-reset, .fl-image-options').forEach(node => node.remove())
+  // A MathML tree has different text lengths before/after loading. Map it
+  // to one caret stop even when a formula contains nested fractions.
+  visible.querySelectorAll('.fl-inline-math').forEach(node => node.replaceWith('▧'))
+  visible.querySelectorAll<HTMLElement>('[data-fn-source]').forEach(node => node.replaceWith(node.dataset.fnSource!))
+  return visible.textContent?.length ?? 0
+}
+
 function hit(element: HTMLElement, row: LiveRow, x: number, y: number) {
   const range = rangeAt(element, x, y)
   if (!range) return row.end
-  const label = element.querySelector('.fl-task-text, .fl-code code') ?? element
+  const node = range.startContainer
+  const point = node instanceof Element ? node : node.parentElement
+  const part = point?.closest<HTMLElement>('[data-quote-line]')
+  const label = part ? part.querySelector('.fl-code code') ?? part :
+    element.querySelector('.fl-task-text, :scope > .fl-code-wrap .fl-code code') ?? element
   if (!label.contains(range.startContainer)) return row.start + row.prefix
   const before = element.ownerDocument.createRange()
   before.selectNodeContents(label)
   before.setEnd(range.startContainer, range.startOffset)
-  const visible = before.cloneContents()
-  visible.querySelectorAll('.fl-size-badge, .fl-size-reset, .fl-image-options').forEach(node => node.remove())
-  return liveCaret(row, visible.textContent?.length ?? 0)
+  const n = point?.closest('.fl-block-preview') ? 0 : visibleLength(before)
+  return part ? quoteCaret(row, Number(part.dataset.quoteLine), Number(part.dataset.quoteDepth ?? 0), n) : liveCaret(row, n)
+}
+
+/** A visual layer only. All changes, including IME and undo, still run on
+ * the original textarea. data-from/to refer to offsets within the active row. */
+function InlineRow({ source, at, layout }: {
+  source: string; at: number; layout: NonNullable<ReturnType<typeof liveInline>>
+}) {
+  const caret = <span key={at} className="fl-md-caret" />
+  return <div aria-hidden="true" className={'fl-md-inline fl-memo-body' + (layout.level ? ' fl-md-h' : '')}
+    data-level={layout.level}>
+    {layout.parts.map(({ start, end, raw, token }) => {
+      const text = source.slice(start, end)
+      return <span key={start} data-from={start} data-to={end} data-raw={raw}>
+        {at === start && caret}
+        {!raw ? renderTokens([token]) : start < at && at < end
+          ? <>{source.slice(start, at)}{caret}{source.slice(at, end)}</> : text}
+      </span>
+    })}
+    {at === source.length && caret}
+  </div>
+}
+
+function inlineHit(layer: HTMLElement, source: string, x: number, y: number) {
+  const point = rangeAt(layer, x, y)
+  if (!point) return source.length
+  const node = point.startContainer
+  const part = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-from]')
+  if (!part) return point.startOffset === 0 ? 0 : source.length
+  const before = layer.ownerDocument.createRange()
+  before.selectNodeContents(part)
+  before.setEnd(node, point.startOffset)
+  const visible = visibleLength(before)
+  const start = Number(part.dataset.from)
+  return start + (part.dataset.raw === 'true' ? visible :
+    inlineOffset(source.slice(start, Number(part.dataset.to)), visible))
 }
 
 export function markdownScroller(field: HTMLTextAreaElement) {
@@ -114,6 +163,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   const prefix = useRef<HTMLDivElement>(null)
   const clip = useRef<HTMLDivElement>(null)
   const measure = useRef<HTMLDivElement>(null)
+  const [composing, setComposing] = useState(false)
   const [cursor, setCursor] = useState({ from: 0, to: 0, focused: false })
   const [folds, setFolds] = useState(new Set<string>())
   const [menu, setMenu] = useState<number>()
@@ -164,6 +214,11 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   const start = rows[first]?.start ?? 0
   const end = rows[last]?.end ?? 0
   const current = value.slice(start, end)
+  const inline = useMemo(() => active && !composing && cursor.from === cursor.to
+    ? liveInline(current, cursor.from - start) : null, [active, composing, current, cursor, start])
+  // Refit synchronously when returning to the native caret after a compact
+  // line expands (selection, IME or entering the only mark on the line).
+  const compact = !!inline
   const toggle = useRef(check)
   toggle.current = check
   const checkLine = useCallback((line: number) => toggle.current(line), [])
@@ -190,7 +245,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     }
   // A selection can extend to another row without changing its start. Fit
   // before revealing the moving end, while the browser still scrolls the field.
-  }, [enabled, field, start, last, active, sync])
+  }, [enabled, field, start, last, active, compact, sync])
 
   useLayoutEffect(() => {
     const viewport = panel.current
@@ -205,7 +260,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
       const range = node.ownerDocument!.createRange()
       range.setStart(node, Math.min(Math.max(0, at), node.textContent?.length ?? 0))
       range.collapse(true)
-      const rect = range.getBoundingClientRect()
+      const rect = frame.querySelector('.fl-md-caret')?.getBoundingClientRect() ?? range.getBoundingClientRect()
       if (!rect.height) return
       top += rect.top - frame.getBoundingClientRect().top - 4
       bottom = top + rect.height + 8
@@ -213,17 +268,42 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     if (center) viewport.scrollTop = (top + bottom - viewport.clientHeight) / 2
     else if (top < viewport.scrollTop) viewport.scrollTop = top
     else if (bottom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = bottom - viewport.clientHeight
-  }, [active, cursor, field, start, current, center, columns])
+  }, [active, cursor, field, start, current, center, columns, inline])
 
-  const place = (anchor: number, focus: number) => {
+  const place = useCallback((anchor: number, focus: number) => {
     const el = field.current
     if (!el) return
     el.focus({ preventScroll: true })
     el.setSelectionRange(Math.min(anchor, focus), Math.max(anchor, focus), focus < anchor ? 'backward' : 'forward')
     sync()
-  }
+  }, [field, sync])
   const point = (target: Element, x: number, y: number) => {
     if (!panel.current?.contains(target)) return undefined
+    const math = target.closest('.fl-inline-math')
+    if (math) {
+      // A click on the rendered formula opens its TeX in the native field.
+      const parent = math.closest<HTMLElement>('.fl-md-row, .fl-md-inline')
+      const activeLine = parent?.classList.contains('fl-md-inline')
+      const line = activeLine ? parent?.parentElement : parent
+      const row = rows.find(r => r.line === Number(line?.dataset.line))
+      if (row && parent) {
+        const part = math.closest<HTMLElement>('[data-from]')
+        const before = math.ownerDocument.createRange()
+        const quote = math.closest<HTMLElement>('[data-quote-line]')
+        before.selectNodeContents(part ?? quote ?? math.closest('.fl-task-text') ?? parent)
+        before.setEndAfter(math)
+        const n = visibleLength(before)
+        const base = Number(part?.dataset.from ?? 0)
+        const end = part ? row.start + base + inlineOffset(row.source.slice(base, Number(part.dataset.to)), n)
+          : quote ? quoteCaret(row, Number(quote.dataset.quoteLine), 0, n) : liveCaret(row, n)
+        return Math.max(row.start, end - 1)
+      }
+    }
+    const layer = target.closest<HTMLElement>('.fl-md-inline')
+    if (layer) {
+      const row = rows.find(r => r.line === Number(layer.parentElement?.dataset.line))
+      if (row) return row.start + inlineHit(layer, row.source, x, y)
+    }
     const element = target.closest<HTMLElement>('.fl-md-row')
     const row = element && rows.find((r) => r.line === Number(element.dataset.line))
     return element && row ? hit(element, row, x, y) : undefined
@@ -237,24 +317,47 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     e.preventDefault()
     const anchor = e.shiftKey ? (field.current?.selectionDirection === 'backward' ? cursor.to : cursor.from) : offset
     const doc = e.currentTarget.ownerDocument
+    // Expanding Markdown mid-drag shifts the words under the pointer. Keep
+    // the visual row stable and transfer its selection to the field on release.
+    const origin = rangeAt(e.currentTarget, e.clientX, e.clientY)
+    let focus = offset
+    const highlights = doc.defaultView?.CSS.highlights
     const move = (event: globalThis.MouseEvent) => {
-      if (!(event.buttons & 1)) return doc.removeEventListener('mousemove', move)
+      if (!(event.buttons & 1)) return cancel()
       const { clientX: x, clientY: y } = event
       const el = measure.current
       let to = point(event.target as Element, x, y)
-      // The clicked row turned into a textarea after mousedown. Its hidden
-      // mirror exposes DOM text offsets for the rest of this drag gesture.
       if (to === undefined && el && event.target === field.current) {
         el.classList.add('fl-md-hit')
         const pos = rangeAt(el, x, y)
         el.classList.remove('fl-md-hit')
         if (pos && pos.startContainer === el.firstChild) to = Number(el.dataset.start) + pos.startOffset
       }
-      if (to !== undefined) place(anchor, to)
+      if (to === undefined) return
+      focus = to
+      const end = panel.current && rangeAt(panel.current, x, y)
+      if (highlights && origin && end && event.target !== field.current) {
+        // Updating document.getSelection() would reset the focused textarea.
+        const range = doc.createRange()
+        const [left, right] = origin.compareBoundaryPoints(Range.START_TO_START, end) <= 0 ? [origin, end] : [end, origin]
+        range.setStart(left.startContainer, left.startOffset)
+        range.setEnd(right.startContainer, right.startOffset)
+        highlights.set('flomoMarkdownDrag', new Highlight(range))
+      }
+    }
+    const cancel = () => {
+      doc.removeEventListener('mousemove', move)
+      doc.removeEventListener('mouseup', finish)
+      doc.defaultView?.removeEventListener('blur', cancel)
+      highlights?.delete('flomoMarkdownDrag')
+    }
+    const finish = () => {
+      cancel()
+      if (field.current?.value === value) place(anchor, focus)
     }
     doc.addEventListener('mousemove', move)
-    doc.addEventListener('mouseup', () => doc.removeEventListener('mousemove', move), { once: true })
-    place(anchor, offset)
+    doc.addEventListener('mouseup', finish)
+    doc.defaultView?.addEventListener('blur', cancel)
   }
   const perform = (from: number, at: number, action: 'copy' | 'move' | 'delete') => {
     setMenu(undefined)
@@ -289,6 +392,11 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   useLayoutEffect(() => {
     if (cache.current.size > rows.length + 50) cache.current.clear()
   }, [rows.length])
+  const notes = useMemo(() => {
+    if (!enabled || !value.includes('[^') || !value.includes(']:')) return null
+    const notes = liveFootnotes(rows)
+    return notes.size ? { notes, jump: (at: number) => place(at, at) } : null
+  }, [enabled, rows, value, place])
   const imageKeys = useMemo(() => imageRowKeys(rows), [rows])
   const render = (r: LiveRow) => {
     if (folded.has(r.line)) return null
@@ -324,13 +432,16 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     }
   }
   if (enabled) append(0, active ? first : rows.length)
-  content.push(<div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active}>
+  content.push(<div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active} data-inline={compact}>
         {active && <>
           <div ref={prefix} aria-hidden="true" className="fl-md-measure fl-md-prefix">{value.slice(0, start)}</div>
           <div ref={measure} aria-hidden="true" data-start={start} className="fl-md-measure">
             {current + (!current || current.endsWith('\n') ? '\u200b' : '')}
           </div>
         </>}
+        {inline && <HeadingContext.Provider value={null}><LiveNotes.Provider value={null}>
+          <InlineRow layout={inline} source={current} at={cursor.from - start} />
+        </LiveNotes.Provider></HeadingContext.Provider>}
         {children}
       </div>)
   if (active) append(last + 1, rows.length)
@@ -341,6 +452,8 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   }
   return (
     <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-center={center}
+      onCompositionStart={e => { if (e.target === field.current) setComposing(true) }}
+      onCompositionEnd={e => { if (e.target === field.current) { setComposing(false); sync() } }}
       onInput={enabled ? e => { if (e.target === field.current) sync() } : undefined}
       onClick={enabled ? e => {
         const target = e.target as HTMLElement
@@ -431,7 +544,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         if (e.shiftKey) setCell({ block: row, row: index, column: cell.cellIndex })
         else editTable(row.start, index, cell.cellIndex)
       } : undefined}>
-      {content}
+      <LiveNotes.Provider value={notes}>{content}</LiveNotes.Provider>
       {enabled && menu !== undefined && rows[menu] && <div className="fl-block-menu"
         style={{ top: panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`)?.offsetTop ?? 0 }}>
         <button type="button" onClick={() => perform(menu, menu, 'copy')}>创建副本</button>

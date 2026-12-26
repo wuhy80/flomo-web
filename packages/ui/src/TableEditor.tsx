@@ -5,8 +5,7 @@
  * but the textarea itself. When the caret sits inside a pipe table the dialog
  * loads that table's grid; from open air it starts a blank 2×2 one. Applying
  * serializes back through {@link stringifyTable} and splices the source lines,
- * so the user never types a pipe. A pipe typed into a cell survives as the
- * fullwidth `｜`, which the parser reads as an ordinary character.
+ * so the user never types a pipe. Pipes within cells are escaped on save.
  *
  * @module @flomo/ui/TableEditor
  */
@@ -156,8 +155,8 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
     setRows((current) => current.map((row) => row.filter((_, at) => at !== column)))
   }, [head.length])
 
-  // Enter walks down a column like a spreadsheet, Escape and Ctrl/Cmd+Enter
-  // match every dialog in the app.
+  // Move between cells without tabbing through sort, alignment and delete
+  // controls. At the grid edges, leave Tab to the browser to avoid trapping focus.
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>): void => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -171,23 +170,37 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
         apply()
         return
       }
-      if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
-        const cell = (event.target as HTMLElement).dataset
-        if (cell.r === undefined || cell.c === undefined) return
+      if (event.altKey || event.metaKey || event.ctrlKey || !['Tab', 'Enter', 'F2'].includes(event.key)) return
+      const input = event.target
+      if (!(input instanceof HTMLInputElement) || input.dataset.r === undefined || input.dataset.c === undefined) return
+      // Tab skips the auxiliary controls. Keep them keyboard-accessible
+      // from any cell without requiring a trip through the entire grid.
+      if (event.key === 'F2') {
         event.preventDefault()
-        const below = event.currentTarget.querySelector<HTMLInputElement>(
-          `[data-table-cell][data-r="${Number(cell.r) + 1}"][data-c="${cell.c}"]`,
-        )
-        if (below) below.focus()
-        else {
-          const dialog = event.currentTarget
-          const column = cell.c
-          addRow()
-          requestAnimationFrame(() => dialog.querySelector<HTMLInputElement>(`tbody tr:last-child input[data-c="${column}"]`)?.focus())
-        }
+        const tools = input.closest('th') ?? input.closest('tr')
+        tools?.querySelector<HTMLButtonElement>('button')?.focus()
+        return
+      }
+      const dialog = event.currentTarget
+      const step = event.shiftKey ? -1 : 1
+      const tab = event.key === 'Tab'
+      const index = (Number(input.dataset.r) + 1) * head.length + Number(input.dataset.c) + step * (tab ? 1 : head.length)
+      const row = Math.floor(index / head.length) - 1
+      const column = index % head.length
+      if (index < 0 || (tab && row >= rows.length)) return
+      event.preventDefault()
+      const focus = () => {
+        const target = dialog.querySelector<HTMLInputElement>('input[data-r="' + row + '"][data-c="' + column + '"]')
+        target?.focus()
+        target?.select()
+      }
+      if (row < rows.length) focus()
+      else {
+        addRow()
+        requestAnimationFrame(focus)
       }
     },
-    [apply, onClose, addRow],
+    [apply, onClose, addRow, head.length, rows.length],
   )
 
   return (
@@ -229,7 +242,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
                     }} />
                   <input
                     className="fl-table-cell"
-                    autoFocus={cell?.row === 0 && cell.column === column}
+                    autoFocus={cell ? cell.row === 0 && cell.column === column : column === 0}
                     data-r={-1} data-c={column}
                     value={heading}
                     placeholder={`列${column + 1}`}
@@ -307,7 +320,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
           </tbody>
         </table>
         </div>
-        <small role="status">{message || '可从 Excel 粘贴多格数据，拖动表头边线调整编辑列宽。'}</small>
+        <small role="status">{message || 'Tab 横移，Enter 下移，按住 Shift 可反向。F2 聚焦行列操作。可粘贴 Excel 数据或拖动表头调整列宽。'}</small>
 
         <footer className="fl-table-foot">
           <span className="fl-table-adds">

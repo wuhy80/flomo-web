@@ -53,20 +53,13 @@ export function occurrenceDate(todo: Todo, today: string) {
  * editor annotations, spacing, continuation lines and code fences stay intact. */
 export function todoLinks(memoId: string, day: string, content: string) {
   const doc = readOutline(content, '#日记/' + day.replaceAll('-', '/'))
-  const fenced = new Set<number>()
-  let fence = ''
-  content.split('\n').forEach((line, index) => {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]
-    if (fence) {
-      fenced.add(index)
-      if (marker?.startsWith(fence) && line.trim() === marker) fence = ''
-    } else if (marker) fence = marker
-  })
+  // readOutline already groups each code block into one non-task row.
+  // Re-scanning fence-like text here would hide valid checklists.
   let line = doc.before.length
   return doc.rows.flatMap((row, at) => {
     const index = line
     line += row.text.split('\n').length + row.blanks.length
-    if (fenced.has(index) || row.task === null || !row.text.trim()) return []
+    if (row.task === null || !row.text.trim()) return []
     const source: TodoSource = { memoId, ...addressOf(day, doc.rows, at), text: row.text }
     return [{ source, line: index, done: row.task, prefix: row.indent + row.lead }]
   })

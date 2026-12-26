@@ -1,4 +1,4 @@
-import { flattenTokens, markupOf, readNodeRef, readOutline, tokenizeInline } from '@flomo/core'
+import { calloutHeader, codeFence, markupOf, parseListLine, proseImageSpans, readNodeRef, readOutline, tokenizeInline } from '@flomo/core'
 import type { InlineToken } from '@flomo/core'
 
 export interface LiveRow {
@@ -46,8 +46,10 @@ export function imageRowKeys(rows: readonly LiveRow[]) {
   const keys = new Map<number, string>()
   const counts = new Map<string, number>()
   for (const row of rows) {
-    if (!row.source.includes('![') || row.source.startsWith('```')) continue
-    const url = flattenTokens(tokenizeInline(row.source)).find(t => t.type === 'image')?.url
+    if (!row.source.includes('![') || codeFence(row.source)) continue
+    const span = proseImageSpans(row.source)[0]
+    if (!span) continue
+    const url = tokenizeInline(row.source.slice(...span))[0]?.url
     if (!url) continue
     const n = counts.get(url) ?? 0
     counts.set(url, n + 1)
@@ -64,9 +66,31 @@ export function liveRange(rows: readonly LiveRow[], from: number, to: number) {
   return { first: first < 0 ? rows.length - 1 : first, last: last < 0 ? rows.length - 1 : last }
 }
 
+/** Keep source coordinates for every visible run. Multiline structures and
+ * media retain their native source editing path, as do range selections. */
+export function liveInline(source: string, at: number) {
+  if (!source || source.includes('\n') || source.startsWith('>') ||
+      codeFence(source) || source.includes('![') || at < 0 || at > source.length) return null
+  const heading = /^ {0,3}(#{1,6})[ \t]+/.exec(source)
+  if (!heading && !/[\\*~_#=$`\[<@]|https?:\/\//.test(source)) return null
+  const item = parseListLine(source)
+  const prefix = item ? source.slice(0, source.length - item.text.length) : heading?.[0] ?? ''
+  let start = prefix.length
+  const parts = tokenizeInline(source.slice(start)).map(token => {
+    const end = start + (markupOf(token) ?? token.value).length
+    const raw = (start < at && at < end) || (token.type === 'text' && !token.raw)
+    const part = { start, end, raw, token }
+    start = end
+    return part
+  })
+  if (!heading && parts.every(p => p.raw)) return null
+  if (prefix) parts.unshift({ start: 0, end: prefix.length, raw: true, token: { type: 'text', value: prefix } })
+  return { parts, level: heading?.[1]?.length }
+}
+
 /** Map a click in rendered text back to the exact UTF-16 offset, skipping
  * Markdown delimiters, link destinations, image refs and collapsed task boxes. */
-function inlineOffset(source: string, visible: number) {
+export function inlineOffset(source: string, visible: number) {
   let result: number | undefined
   function walk(tokens: InlineToken[], raw: string, base: number) {
     let i = 0
@@ -77,18 +101,31 @@ function inlineOffset(source: string, visible: number) {
       let shown = value
       switch (type) {
         case 'strong': case 'strike': case 'mark': lead = 2; size += 4; break
-        case 'em': case 'code': lead = 1; size += 2; break
+        case 'em': lead = 1; size += 2; break
+        case 'code':
+          size = markupOf(token)!.length
+          lead = (size - value.length) / 2
+          break
         case 'underline': lead = 3; size += 7; break
         case 'tag': shown = '#' + value; size++; break
-        case 'link': shown = '[[' + value + ']]'; size = raw.indexOf(']]', i) + 2 - i; break
+        case 'text':
+          if (token.raw) { size = token.raw.length; lead = size - value.length }
+          break
+        case 'link':
+          shown = token.alias ?? '[[' + value + ']]'
+          size = markupOf(token)!.length
+          if (token.alias) lead = raw.indexOf(token.alias, raw.indexOf('|', i) + 1) - i
+          break
+        case 'math': shown = '▧'; size += 2; break
+        case 'footnote': shown = '[^' + value + ']'; size += 3; break
         case 'memoref': shown = (readNodeRef(value)?.day ?? 'MEMO') + '>'; size += 3; break
         case 'mdlink': lead = 1; size += 4 + token.url!.length; break
         case 'image': shown = ''; size = markupOf(token)!.length; break
       }
       if (token.children) walk(token.children, value, base + i + lead)
       else if (shown && visible <= shown.length) {
-        const at = type === 'memoref' ? (visible * 2 < shown.length ? 0 : size)
-          : type === 'link' && visible >= 2 ? visible + size - shown.length : visible
+        const at = type === 'memoref' || type === 'math' ? (visible * 2 < shown.length ? 0 : size)
+          : type === 'link' && !token.alias && visible >= 2 ? visible + size - shown.length : visible
         result = base + i + lead + at
       } else visible -= shown.length
       if (result !== undefined) return
@@ -99,16 +136,44 @@ function inlineOffset(source: string, visible: number) {
   return result ?? source.length
 }
 
+/** The DOM labels code without the opening fence or the quote prefix on
+ * every line. Restore those offsets before handing the position to the field. */
+export function quoteCaret(row: LiveRow, line: number, depth: number, visible: number) {
+  const lines = row.source.split('\n')
+  let offset = row.start
+  for (let i = 0; i < line; i++) offset += lines[i]!.length + 1
+  if (!depth) return liveCaret({ ...row, start: offset, source: lines.slice(line).join('\n') }, visible)
+  for (let i = line; i < lines.length; i++) {
+    const raw = lines[i]!
+    let at = 0
+    for (let level = 0; level < depth; level++) {
+      if (raw[at++] !== '>') return offset
+      if (raw[at] === ' ' || raw[at] === '\t') at++
+    }
+    if (i === line) {
+      if (codeFence(raw.slice(at))?.single !== undefined) return offset + raw.indexOf('$$', at) + 2 + visible
+    } else {
+      if (visible <= raw.length - at) return offset + at + visible
+      visible -= raw.length - at + 1
+    }
+    offset += raw.length + 1
+  }
+  return row.end
+}
+
 export function liveCaret(row: LiveRow, visible: number) {
   const { source, prefix } = row
-  if (source.startsWith('```')) {
+  const fence = codeFence(source)
+  if (fence) {
+    if (fence.single !== undefined) return row.start + source.indexOf('$$') + 2 + Math.min(fence.single.length, visible)
     const first = source.indexOf('\n')
     return first < 0 ? row.end : Math.min(row.end, row.start + first + 1 + visible)
   }
   let start = row.start
   for (const [i, line] of source.split('\n').entries()) {
-    const lead = source.startsWith('>') ? /^>\s?/.exec(line)![0].length
+    let lead = source.startsWith('>') ? /^>\s?/.exec(line)![0].length
       : i === 0 ? prefix : row.indent + 2
+    if (i === 0 && source.startsWith('>')) lead += calloutHeader(line.slice(lead))?.prefix ?? 0
     const last = start + line.length === row.end
     // Soft breaks in a list hide two spaces and its continuation indent.
     const label = line.slice(lead, !last && prefix ? -2 : undefined)
@@ -122,6 +187,7 @@ export function liveCaret(row: LiveRow, visible: number) {
 
 function inlineTextLength(tokens: InlineToken[]): number {
   return tokens.reduce((n, t) => n + (t.children ? inlineTextLength(t.children)
+    : t.type === 'math' ? 1 : t.type === 'footnote' ? t.value.length + 3
     : t.type === 'image' ? 0 : t.type === 'memoref' ? (readNodeRef(t.value)?.day ?? 'MEMO').length + 1
-    : t.value.length + (t.type === 'tag' ? 1 : t.type === 'link' ? 4 : 0)), 0)
+    : t.alias ? t.alias.length : t.value.length + (t.type === 'tag' ? 1 : t.type === 'link' ? 4 : 0)), 0)
 }

@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from 'react'
-import { findAddress, nodeRef, type Memo } from '@flomo/core'
+import { findAddress, headingLabel, nodeRef, type Memo } from '@flomo/core'
 import { diaryLine, referencesTo } from './journal.ts'
 import type { Bookmark } from './diary-review.ts'
 import { EditorMode } from './EditorMode.tsx'
-import { MarkdownBody } from './MarkdownBody.tsx'
+import { headingTargets } from './markdown-anchors.ts'
+import { HeadingContext, MarkdownBody } from './MarkdownBody.tsx'
 import { MarkdownLive, markdownScroller } from './MarkdownLive.tsx'
 import { ImageSizeContext } from './ImageSize.tsx'
 import { resizeImage } from './image-size.ts'
@@ -13,8 +14,11 @@ import type { EditorDrafts } from './editor-drafts.ts'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import type { FormatTools } from './format-tools.ts'
-import { continueListOnEnter } from './format-tools.ts'
+import { continueListOnEnter, selectionPair } from './format-tools.ts'
 import { markdownBlock, markdownIndex, markdownTask } from './markdown-edit.ts'
+import { formatActions, keyTitle, markdownKeys } from './markdown-keys.ts'
+import { GalleryTool } from './GalleryTool.tsx'
+import { hasGalleryGroup } from './gallery-edit.ts'
 import { MarkdownFind } from './MarkdownFind.tsx'
 import { updateRows } from './markdown-document.ts'
 import type { LiveRow } from './markdown-live.ts'
@@ -34,17 +38,13 @@ interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'on
   children: ReactNode
 }
 
-const formats = [
-  ['加粗', '**', '**', <b>B</b>],
-  ['斜体', '*', '*', <i>I</i>],
-  ['下划线', '<u>', '</u>', <u>U</u>],
-  ['删除线', '~~', '~~', <s>S</s>],
-  ['高亮', '==', '==', <mark className="fl-md-mark">H</mark>],
-  ['行内代码', '`', '`', <code>&lt;/&gt;</code>],
-] as const
+const formatIcons = {
+  bold: <b>B</b>, italic: <i>I</i>, underline: <u>U</u>, strike: <s>S</s>,
+  mark: <mark className="fl-md-mark">H</mark>, wiki: <code>[[ ]]</code>, code: <code>&lt;/&gt;</code>, math: '∑',
+}
 
 /** Measure wrapped lines only for explicit selection and navigation gestures. */
-function linePosition(el: HTMLTextAreaElement, at: number) {
+function lineBox(el: HTMLTextAreaElement, at: number, end = at) {
   const style = getComputedStyle(el)
   const mirror = document.createElement('div')
   Object.assign(mirror.style, {
@@ -54,20 +54,27 @@ function linePosition(el: HTMLTextAreaElement, at: number) {
     whiteSpace: 'pre-wrap', overflowWrap: 'break-word', wordBreak: style.wordBreak,
   })
   const marker = document.createElement('span')
-  marker.textContent = el.value[at] === '\n' ? '\u200b' : el.value[at] || '\u200b'
+  marker.textContent = el.value.slice(at, end) || (el.value[at] === '\n' ? '\u200b' : el.value[at] || '\u200b')
   mirror.append(el.value.slice(0, at), marker)
+  if (end > at) {
+    const newline = el.value.indexOf('\n', end)
+    mirror.append(el.value.slice(end, newline < 0 ? undefined : newline))
+  }
   document.body.append(mirror)
-  const top = marker.offsetTop
+  const rect = marker.getClientRects()[0] ?? marker.getBoundingClientRect()
+  const box = { top: marker.offsetTop, x: rect.left + rect.width / 2 }
   mirror.remove()
-  return top
+  return box
 }
 
 export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, dropImage, children, memos, ...actions }: Props) {
+  const keys = useMemo(() => markdownKeys(drafts), [drafts])
   const [preview, setPreview] = useState(false)
   const [center, setCenter] = useState(() => drafts?.preference<boolean>('typewriter', false) === true)
   const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
   const live = inline && !preview
-  const [selection, setSelection] = useState<number>()
+  const [selection, setSelection] = useState<{ top: number; x: number; start: number; end: number }>()
+  const selectingIme = useRef(false)
   const [notice, setNotice] = useState('')
   const rendered = useRef<HTMLDivElement>(null)
   const progress = useRef<HTMLProgressElement>(null)
@@ -129,10 +136,11 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   const previous = useRef<{ value: string; rows: LiveRow[] }>()
   const rows = useMemo(() => updateRows(value, previous.current, field.current?.selectionEnd), [value, field])
   useLayoutEffect(() => { previous.current = { value, rows } }, [rows, value])
+  const gallery = useMemo(() => value.includes('![') && hasGalleryGroup(rows), [rows, value])
   const location = useMemo(() => target ? markdownIndex(value, target).location : undefined, [value, target])
   const headings = useMemo(() => rows.flatMap(r => {
     const h = /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(r.source)
-    return h ? [{ title: h[2]!.replace(/[*~`]/g, '').slice(0, 80), level: h[1]!.length, start: r.start, line: r.line }] : []
+    return h ? [{ title: headingLabel(h[2]!.replace(/\s+#+\s*$/, '')), level: h[1]!.length, start: r.start, line: r.line }] : []
   }), [rows])
   const [directory, setDirectory] = useState(() => drafts?.preference('md-directory', true) ?? true)
   const [section, setSection] = useState(0)
@@ -183,10 +191,12 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     el.focus({ preventScroll: true })
     el.setSelectionRange(start, end)
     setSection(headings.filter(h => h.start <= start).at(-1)?.line ?? 0)
-    if (!live) el.scrollTop = Math.max(0, linePosition(el, start) - 36)
+    if (!live) el.scrollTop = Math.max(0, lineBox(el, start).top - 36)
     markdownScroller(el).scrollIntoView({ block: 'nearest' })
     setNotice('')
   }
+  const targets = live && value.includes('](#') ? headingTargets<() => void>() : null
+  if (targets) for (const h of headings) targets.add(h.title, () => jump(h.start))
   useEffect(() => {
     if (!target) return
     if (location === undefined) setNotice('原条目已修改或移除，已打开当天日记。')
@@ -230,12 +240,6 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     if (event.altKey && /^[1-6]$/.test(key)) {
       event.preventDefault()
       if (!event.repeat) block(Number(key))
-    } else if (!event.altKey) {
-      const pair = !event.shiftKey && key === 'i' ? '*' : event.shiftKey && key === 'x' ? '~~'
-        : !event.shiftKey && key === 'e' ? '`' : null
-      if (!pair) return
-      event.preventDefault()
-      if (!event.repeat) tools.wrapSelection(pair, pair)
     }
   }
   const syncScroll = () => {
@@ -261,7 +265,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     const viewport = window.visualViewport
     const place = (event?: Event) => {
       if (event?.target === menu) return
-      const top = el.getBoundingClientRect().top + linePosition(el, el.selectionStart) - el.scrollTop
+      const top = el.getBoundingClientRect().top + lineBox(el, el.selectionStart).top - el.scrollTop
       const upper = viewport?.offsetTop ?? 0
       const above = top - upper - 12
       const below = upper + (viewport?.height ?? window.innerHeight) - top - 38
@@ -302,26 +306,46 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     // when returning to the full source or the narrow split column.
     const el = field.current
     if (!el || live || el.ownerDocument.activeElement !== el) return
-    const top = linePosition(el, el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd)
+    const top = lineBox(el, el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd).top
     if (top < el.scrollTop || top + 30 > el.scrollTop + el.clientHeight) el.scrollTop = Math.max(0, top - 36)
     syncScroll()
   }, [preview, field, live])
   const select = () => {
     const el = field.current
-    if (!el || el.selectionStart === el.selectionEnd || document.activeElement !== el) return setSelection(undefined)
-    const text = el.value.slice(el.selectionStart, el.selectionEnd)
-    if (!text.trim()) return setSelection(undefined)
+    if (!el || selectingIme.current || el.selectionStart === el.selectionEnd || document.activeElement !== el) return setSelection(undefined)
+    const { selectionStart: start, selectionEnd: end } = el
+    if (!el.value.slice(start, end).trim()) return setSelection(undefined)
     const scroller = markdownScroller(el)
-    const y = linePosition(el, el.selectionStart) - el.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-    setSelection(y < -22 || y > scroller.clientHeight ? undefined : y > 42 ? y - 42 : y + 27)
+    const bounds = scroller.getBoundingClientRect()
+    const fieldBox = el.getBoundingClientRect()
+    const box = lineBox(el, start, end)
+    const y = box.top - el.scrollTop + fieldBox.top - bounds.top
+    if (y < -22 || y > scroller.clientHeight) return setSelection(undefined)
+    const top = y + bounds.top > (window.visualViewport?.offsetTop ?? 0) + 48 ? y - 46 : y + 30
+    setSelection({ top, x: box.x + fieldBox.left - bounds.left, start, end })
   }
   useEffect(() => {
-    // Touch handles and programmatic selection changes can fire a native
-    // select event without a matching mouseup or keyboard event.
+    // Wait for the live row to switch back to native selection geometry.
     const el = field.current
     if (!el) return
-    el.addEventListener('select', select)
-    return () => el.removeEventListener('select', select)
+    let frame = 0
+    const reposition = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(select)
+    }
+    const begin = () => { selectingIme.current = true; setSelection(undefined) }
+    const finish = () => { selectingIme.current = false; reposition() }
+    el.addEventListener('select', reposition)
+    el.addEventListener('compositionstart', begin)
+    el.addEventListener('compositionend', finish)
+    window.addEventListener('resize', reposition)
+    return () => {
+      cancelAnimationFrame(frame)
+      el.removeEventListener('select', reposition)
+      el.removeEventListener('compositionstart', begin)
+      el.removeEventListener('compositionend', finish)
+      window.removeEventListener('resize', reposition)
+    }
   }, [field])
   const check = (line: number) => {
     const el = field.current
@@ -370,9 +394,10 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         目录
         <select aria-label="跳转到标题" value="" onChange={(e) => jump(Number(e.target.value))}>
           <option value="" disabled>跳转到标题</option>
-          {headings.map((h) => <option key={h.start} value={h.start}>{'　'.repeat(h.level - 1)}{h.title}</option>)}
+          {headings.map((h) => <option key={h.start} value={h.start}>{'　'.repeat(h.level - 1)}{h.title.slice(0, 80)}</option>)}
         </select>
       </label>}
+      {gallery && <GalleryTool field={field} rows={rows} value={value} readImage={actions.readImage} commit={commit} />}
       <label className="fl-md-choice" title="标题或引用">
         <strong>H</strong>⌄
         <select aria-label="标题或引用" value="" onChange={(e) => block(Number(e.target.value))}>
@@ -381,7 +406,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
           <option value="0">引用</option>
         </select>
       </label>
-      <button type="button" className="fl-md-eye" title={live ? '关闭原位预览，查看完整源码' : '开启原位预览，只展开当前行'}
+      <button type="button" className="fl-md-eye" title={live ? '关闭原位预览，查看完整源码' : '开启原位预览，仅展开正在编辑的标记'}
         aria-label="原位预览" aria-pressed={live} onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           setPreview(false)
@@ -408,21 +433,28 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     <div className="fl-md-workspace" data-preview={preview} data-directory={showDirectory}>
       {showDirectory && <nav ref={directoryPanel} className="fl-directory" aria-label="章节目录">
         {headings.map(h => <button type="button" key={h.line} title={h.title} aria-current={section === h.line}
-          style={{ paddingLeft: 8 + (h.level - 1) * 10 }} onClick={() => jump(h.start)}>{h.title}</button>)}
+          style={{ paddingLeft: 8 + (h.level - 1) * 10 }} onClick={() => jump(h.start)}>{h.title.slice(0, 80)}</button>)}
       </nav>}
       <div className="fl-md-source" onKeyDownCapture={shortcut} onSelectCapture={select}
         onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(undefined) }}
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll(); track() } }}>
-        <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions}
-          resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}>
-          {children}
-        </MarkdownLive>
+        <HeadingContext.Provider value={targets}>
+          <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions}
+            resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}>
+            {children}
+          </MarkdownLive>
+        </HeadingContext.Provider>
         {suggestions}
         {selection !== undefined && <div className="fl-md-selection" role="toolbar" aria-label="选中文字格式"
-          style={{ top: selection }} onMouseDown={(e) => e.preventDefault()}>
-          {formats.map(([name, left, right, icon]) => <button type="button" key={name} title={name} aria-label={name}
-            onClick={() => { tools.wrapSelection(left, right); setSelection(undefined) }}>{icon}</button>)}
+          style={{ top: selection.top, left: 'clamp(min(140px, 50%), ' + selection.x + 'px, max(50%, 100% - 140px))' }}
+          onMouseDown={(e) => e.preventDefault()}>
+          {formatActions.map(([id, name, left, right]) => {
+            const pair = selectionPair(value, selection.start, selection.end, left, right)
+            return <button type="button" key={id} title={keyTitle(name, keys[id])} aria-label={name}
+              aria-pressed={pair.wrappedInside || pair.wrappedOutside}
+              onClick={() => { tools.wrapSelection(left, right); setSelection(undefined) }}>{formatIcons[id]}</button>
+          })}
         </div>}
       </div>
       {preview && <div ref={rendered} className="fl-md-preview fl-memo-body" role="region" aria-label="Markdown 实时预览"

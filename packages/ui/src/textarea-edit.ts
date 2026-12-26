@@ -1,4 +1,6 @@
 import type { KeyboardEvent } from 'react'
+import { formatActions, formatKey, markdownKeys } from './markdown-keys.ts'
+import type { EditorDrafts } from './editor-drafts.ts'
 import { pairEdit } from './smart-edit.ts'
 
 import { continueListOnEnter, indentLines, moveLines } from './format-tools.ts'
@@ -63,18 +65,17 @@ export function handleEditorKey(
   event: KeyboardEvent<HTMLTextAreaElement>,
   setValue: (value: string) => void,
   tools: FormatTools,
+  editor?: { drafts?: EditorDrafts },
 ): void {
   if (event.defaultPrevented || handlePair(event, setValue)) return
   if (event.ctrlKey || event.metaKey) {
-    if (event.altKey) return
-    const key = event.key.toLowerCase()
-    const pair = !event.shiftKey && key === 'b' ? ['**', '**'] as const
-      : !event.shiftKey && key === 'u' ? ['<u>', '</u>'] as const
-      : event.shiftKey && key === 'h' ? ['==', '=='] as const
-      : null
-    if (!pair) return
+    const key = formatKey(event)
+    if (!key || composing(event)) return
+    const keys = markdownKeys(editor?.drafts)
+    const action = formatActions.find(([id]) => keys[id] === key)
+    if (!action || (!editor && !['bold', 'underline', 'mark'].includes(action[0]))) return
     event.preventDefault()
-    if (!event.repeat) tools.wrapSelection(pair[0], pair[1])
+    if (!event.repeat) tools.wrapSelection(action[2], action[3])
     return
   }
   const field = event.currentTarget
