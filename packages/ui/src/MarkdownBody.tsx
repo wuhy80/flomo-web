@@ -19,6 +19,8 @@ import type { Block, InlineToken, ListItem } from '@flomo/core'
 import { ImageLightbox, ImageZoomContext, useImageZoom } from './ImageLightbox.tsx'
 
 export interface MarkdownBodyProps {
+  /** In-place editing uses the field for navigation and the row for hit testing. */
+  editing?: boolean
   /** The raw markdown-ish body. */
   content: string
   /** Navigate to a tag; omitted renders tags as inert pills. */
@@ -46,9 +48,10 @@ export interface MarkdownBodyProps {
  */
 export function MarkdownBody({
   content,
-  onTagClick = () => {},
-  onLinkClick = () => {},
-  onMemoOpen = () => {},
+  editing = false,
+  onTagClick = editing ? undefined : () => {},
+  onLinkClick = editing ? undefined : () => {},
+  onMemoOpen = editing ? undefined : () => {},
   onTaskToggle,
   readImage,
 }: MarkdownBodyProps): React.ReactElement {
@@ -132,7 +135,7 @@ export function MarkdownBody({
     }
   })
   return (
-    <ImageZoomContext.Provider value={openZoom}>
+    <ImageZoomContext.Provider value={editing ? null : openZoom}>
       {nodes}
       {zoomed === null ? null : (
         <ImageLightbox src={zoomed.src} alt={zoomed.alt} onClose={() => setZoomed(null)} />

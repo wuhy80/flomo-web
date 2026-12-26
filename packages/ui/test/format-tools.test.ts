@@ -42,6 +42,15 @@ function fakeTextarea(initial: string, selectionStart = 0, selectionEnd = select
 }
 
 describe('format tools', () => {
+  it('adds and removes italic inside bold without removing the bold pair', () => {
+    const { tools, el } = fakeTextarea('**重点**', 2, 4)
+    tools.wrapSelection('*', '*')
+    assert.equal(el.value, '**_重点_**')
+    tools.wrapSelection('*', '*')
+    assert.equal(el.value, '**重点**')
+    assert.deepEqual([el.selectionStart, el.selectionEnd], [2, 4])
+  })
+
   it('wrapSelection keeps the text selected so a second shortcut removes the format', () => {
     const { el, commits, tools } = fakeTextarea('把Deploy做对比', 1, 7)
     tools.wrapSelection('**', '**')

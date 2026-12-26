@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from 'react'
 import { EditorMode } from './EditorMode.tsx'
 import { MarkdownBody } from './MarkdownBody.tsx'
+import { MarkdownLive, markdownScroller } from './MarkdownLive.tsx'
+import type { EditorDrafts } from './editor-drafts.ts'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import type { FormatTools } from './format-tools.ts'
@@ -14,6 +16,9 @@ interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'on
   tools: FormatTools
   commit: (text: string, caret: number, end?: number) => void
   navigation?: DiaryNavigation
+  drafts?: EditorDrafts
+  suggestions: ReactNode
+  editTable: (offset: number, row: number, column: number) => void
   children: ReactNode
 }
 
@@ -45,8 +50,10 @@ function linePosition(el: HTMLTextAreaElement, at: number) {
   return top
 }
 
-export function MarkdownEditor({ header, field, value, tools, commit, navigation, children, ...actions }: Props) {
+export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, children, ...actions }: Props) {
   const [preview, setPreview] = useState(false)
+  const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
+  const live = inline && !preview
   const [selection, setSelection] = useState<number>()
   const [notice, setNotice] = useState('')
   const rendered = useRef<HTMLDivElement>(null)
@@ -58,8 +65,8 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     if (!el) return
     el.focus({ preventScroll: true })
     el.setSelectionRange(start, start)
-    el.scrollTop = Math.max(0, linePosition(el, start) - 36)
-    el.scrollIntoView({ block: 'nearest' })
+    if (!live) el.scrollTop = Math.max(0, linePosition(el, start) - 36)
+    markdownScroller(el).scrollIntoView({ block: 'nearest' })
     setNotice('')
   }
   useEffect(() => {
@@ -109,7 +116,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     if (length > 0) view.scrollTop = el.scrollTop / length * (view.scrollHeight - view.clientHeight)
   }
   useLayoutEffect(() => {
-    if (!field.current) return
+    if (!field.current || live) return
     const el = field.current
     const resize = () => {
       const scroll = el.scrollTop
@@ -125,14 +132,24 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [preview, field, value, header.writing])
+  }, [preview, field, value, header.writing, live])
+  useLayoutEffect(() => {
+    // Changing the view can change every line wrap. Keep the caret visible
+    // when returning to the full source or the narrow split column.
+    const el = field.current
+    if (!el || live || el.ownerDocument.activeElement !== el) return
+    const top = linePosition(el, el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd)
+    if (top < el.scrollTop || top + 30 > el.scrollTop + el.clientHeight) el.scrollTop = Math.max(0, top - 36)
+    syncScroll()
+  }, [preview, field, live])
   const select = () => {
     const el = field.current
     if (!el || el.selectionStart === el.selectionEnd || document.activeElement !== el) return setSelection(undefined)
     const text = el.value.slice(el.selectionStart, el.selectionEnd)
     if (!text.trim() || text.includes('\n')) return setSelection(undefined)
-    const y = linePosition(el, el.selectionStart) - el.scrollTop
-    setSelection(y < -22 || y > el.clientHeight ? undefined : y > 42 ? y - 42 : y + 27)
+    const scroller = markdownScroller(el)
+    const y = linePosition(el, el.selectionStart) - el.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    setSelection(y < -22 || y > scroller.clientHeight ? undefined : y > 42 ? y - 42 : y + 27)
   }
   useEffect(() => {
     // Touch handles and programmatic selection changes can fire a native
@@ -142,6 +159,11 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     el.addEventListener('select', select)
     return () => el.removeEventListener('select', select)
   }, [field])
+  const check = (line: number) => {
+    const el = field.current
+    const next = markdownTask(value, line)
+    if (el && next) commit(next, el.selectionStart, el.selectionEnd)
+  }
   return <>
     <EditorMode {...header}>
       {headings.length > 0 && <label className="fl-md-choice">
@@ -162,7 +184,20 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
           <option value="0">引用</option>
         </select>
       </label>
-      <button type="button" className="fl-md-eye" title="实时预览" aria-label="实时预览" aria-pressed={preview}
+      <button type="button" className="fl-md-eye" title={live ? '关闭原位预览，查看完整源码' : '开启原位预览，只展开当前行'}
+        aria-label="原位预览" aria-pressed={live} onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          setPreview(false)
+          setInline(!live)
+          void drafts?.savePreference('markdown-live', !live)
+          field.current?.focus({ preventScroll: true })
+        }}>
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2.5 4h8m-8 5h5m-5 5h3m3 2.5 1-3.5L16 6.5l2.5 2.5-6.5 6.5-3.5 1ZM14 8.5l2.5 2.5"/>
+        </svg>
+      </button>
+      <button type="button" className="fl-md-eye" title="分栏实时预览" aria-label="实时预览" aria-pressed={preview}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => { setPreview(!preview); field.current?.focus({ preventScroll: true }) }}>
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.55" aria-hidden="true">
           <path d="M1.5 10Q10-3 18.5 10Q10 23 1.5 10Z"/><circle cx="10" cy="10" r="2.8"/>
@@ -174,8 +209,11 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       <div className="fl-md-source" onKeyDownCapture={shortcut} onSelectCapture={select}
         onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(undefined) }}
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
-        onScrollCapture={(e) => { if (e.target === field.current) { select(); syncScroll() } }}>
-        {children}
+        onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll() } }}>
+        <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable}>
+          {children}
+        </MarkdownLive>
+        {suggestions}
         {selection !== undefined && <div className="fl-md-selection" role="toolbar" aria-label="选中文字格式"
           style={{ top: selection }} onMouseDown={(e) => e.preventDefault()}>
           {formats.map(([name, left, right, icon]) => <button type="button" key={name} title={name} aria-label={name}
@@ -184,11 +222,8 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       </div>
       {preview && <div ref={rendered} className="fl-md-preview fl-memo-body" role="region" aria-label="Markdown 实时预览"
         onLoadCapture={syncScroll}>
-        {value.trim() ? <MarkdownBody {...actions} content={value} onTaskToggle={(line) => {
-          const el = field.current
-          const next = markdownTask(value, line)
-          if (el && next) commit(next, el.selectionStart, el.selectionEnd)
-        }} /> : <span className="fl-draft-status">输入 Markdown，排版会显示在这里</span>}
+        {value.trim() ? <MarkdownBody {...actions} content={value} onTaskToggle={check} />
+          : <span className="fl-draft-status">输入 Markdown，排版会显示在这里</span>}
       </div>}
     </div>
   </>

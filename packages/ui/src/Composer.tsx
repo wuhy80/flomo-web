@@ -19,6 +19,7 @@ import type { KeyboardEvent } from 'react'
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode } from './EditorMode.tsx'
 import { MarkdownEditor } from './MarkdownEditor.tsx'
+import { markdownScroller } from './MarkdownLive.tsx'
 import { DiaryTools } from './DiaryTools.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import { appendToDay } from './diary-review.ts'
@@ -171,7 +172,7 @@ export function Composer({
     const saved = drafts.preference<{ caret: number; scroll: number; context: string } | null>('markdown:' + draftSlot, null)
     if (saved && field.value.slice(Math.max(0, saved.caret - 12), saved.caret + 12) === saved.context) {
       field.setSelectionRange(saved.caret, saved.caret)
-      field.scrollTop = saved.scroll
+      markdownScroller(field).scrollTop = saved.scroll
     }
   }, [autoFocus, outline, tall, drafts, draftSlot])
 
@@ -233,6 +234,7 @@ export function Composer({
           beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} />
       </> :
         <MarkdownEditor header={header} field={textarea} value={value} tools={tools} commit={commitValue}
+          drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
           navigation={navigation} readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick}>
           <textarea
             ref={textarea}
@@ -252,7 +254,7 @@ export function Composer({
               const field = e.currentTarget
               const caret = field.selectionEnd
               void drafts.savePreference('markdown:' + draftSlot, {
-                caret, scroll: field.scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
+                caret, scroll: markdownScroller(field).scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
               })
             }}
             onPaste={(e) => images.paste(e)}
@@ -260,7 +262,6 @@ export function Composer({
             aria-label="记录一条 MEMO"
             spellCheck={false}
           />
-          {suggestions.menu}
         </MarkdownEditor>}
       {draft.conflict && (
         <div className="fl-notice" role="alert">
@@ -343,6 +344,7 @@ export function Composer({
       {tableTool.dialog !== null ? (
         <TableEditor
           draft={tableTool.dialog.draft}
+          cell={tableTool.dialog.cell}
           replacing={tableTool.dialog.range !== null}
           onApply={tableTool.applyTable}
           onClose={tableTool.closeTable}

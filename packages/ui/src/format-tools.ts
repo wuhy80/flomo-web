@@ -108,6 +108,13 @@ export function createFormatTools(
       const end = el.selectionEnd ?? 0
       const current = el.value
       const selected = current.slice(start, end)
+      // A single star inside **bold** would strip half the bold pair.
+      // Use the supported underscore spelling for nested italics.
+      if (before === '*' && after === '*' && (
+        (start >= 2 && current.slice(start - 2, start) === '**' && current.startsWith('**', end)) ||
+        (current[start - 1] === '_' && current[end] === '_' && !/\w/.test(current[start - 2] ?? '') &&
+          !/\w/.test(current[end + 1] ?? ''))
+      )) before = after = '_'
       const pre = current.slice(start - before.length, start)
       const post = current.slice(end, end + after.length)
       // Two shapes count as already-wrapped: the markers sit just outside the

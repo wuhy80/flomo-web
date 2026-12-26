@@ -52,6 +52,7 @@ export function tableDraftAt(content: string, range: TableRange): TableDraft {
 
 /** Props of {@link TableEditor}: the grid to start from, and where results go. */
 export interface TableEditorProps {
+  cell?: { row: number; column: number }
   /** The grid the dialog opens with. Copied into local state on mount. */
   draft: TableDraft
   /** Receives the serialized table; the host splices it into the body. */
@@ -74,7 +75,7 @@ const ALIGN_OPTIONS: Array<{ value: TableAlign; label: string }> = [
  * @param props - the draft grid, an apply callback and a close callback.
  * @returns the dialog element.
  */
-export function TableEditor({ draft, onApply, onClose, replacing = false }: TableEditorProps): React.ReactElement {
+export function TableEditor({ draft, onApply, onClose, replacing = false, cell }: TableEditorProps): React.ReactElement {
   const [head, setHead] = useState<string[]>(draft.head)
   const [rows, setRows] = useState<string[][]>(draft.rows)
   const [align, setAlign] = useState<TableAlign[]>(draft.align)
@@ -124,6 +125,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false }: Tabl
   // match every dialog in the app.
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>): void => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()
@@ -138,7 +140,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false }: Tabl
         const cell = (event.target as HTMLElement).dataset
         if (cell.r === undefined || cell.c === undefined) return
         event.preventDefault()
-        const below = document.querySelector<HTMLInputElement>(
+        const below = event.currentTarget.querySelector<HTMLInputElement>(
           `[data-table-cell][data-r="${Number(cell.r) + 1}"][data-c="${cell.c}"]`,
         )
         below?.focus()
@@ -167,11 +169,13 @@ export function TableEditor({ draft, onApply, onClose, replacing = false }: Tabl
         <table className="fl-table-grid">
           <thead>
             <tr>
-              {head.map((cell, column) => (
+              {head.map((heading, column) => (
                 <th key={column}>
                   <input
                     className="fl-table-cell"
-                    value={cell}
+                    autoFocus={cell?.row === 0 && cell.column === column}
+                    data-r={-1} data-c={column}
+                    value={heading}
                     placeholder={`列${column + 1}`}
                     aria-label={`第 ${column + 1} 列表头`}
                     onChange={(event) => setHeadCell(column, event.target.value)}
@@ -217,6 +221,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false }: Tabl
                   <td key={column}>
                     <input
                       className="fl-table-cell"
+                      autoFocus={cell?.row === rowIndex + 1 && cell.column === column}
                       value={row[column] ?? ''}
                       data-table-cell=""
                       data-r={rowIndex}
@@ -267,6 +272,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false }: Tabl
 
 /** One open dialog: the grid on it, and the span it writes back to. */
 export interface TableToolDialog {
+  cell?: TableEditorProps['cell']
   draft: TableDraft
   /** null when the grid will be inserted at the caret instead of replacing a table. */
   range: TableRange | null
@@ -288,24 +294,31 @@ export function useTableTool(
 ): {
   dialog: TableToolDialog | null
   openTable: () => void
+  editCell: (offset: number, row: number, column: number) => void
   applyTable: (markdown: string) => void
   closeTable: () => void
 } {
   const [dialog, setDialog] = useState<TableToolDialog | null>(null)
 
-  const openTable = useCallback((): void => {
+  const open = useCallback((offset?: number, cell?: TableEditorProps['cell']): void => {
     const el = getEl()
     if (!el) return
     const value = el.value
-    const caret = el.selectionStart ?? value.length
+    const caret = offset ?? el.selectionStart
     const range = tableRangeAt(value, caret)
+    if (cell && range === null) {
+      el.focus()
+      el.setSelectionRange(caret, caret)
+      return
+    }
     if (range === null) setDialog({ draft: blankTableDraft(), range: null })
-    else setDialog({ draft: tableDraftAt(value, range), range })
+    else setDialog({ draft: tableDraftAt(value, range), range, cell })
   }, [getEl])
 
   const closeTable = useCallback((): void => {
     setDialog(null)
-  }, [])
+    getEl()?.focus({ preventScroll: true })
+  }, [getEl])
 
   const applyTable = useCallback(
     (markdown: string): void => {
@@ -342,5 +355,5 @@ export function useTableTool(
     [dialog, getEl, commit],
   )
 
-  return { dialog, openTable, applyTable, closeTable }
+  return { dialog, openTable: () => open(), editCell: (at, row, column) => open(at, { row, column }), applyTable, closeTable }
 }

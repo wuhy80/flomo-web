@@ -253,11 +253,14 @@ export function MemoItem({
               beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
           </> :
             <MarkdownEditor header={{ outline, busy: busyImage }} field={editArea} value={draft} tools={tools} commit={commitDraft}
+              drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
               readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick} onTagClick={onTagClick}>
               <textarea
                 ref={editArea}
                 value={draft}
                 autoFocus
+                onCompositionStart={editor.onCompositionStart}
+                onCompositionEnd={editor.onCompositionEnd}
                 onChange={(event) => {
                   setDraft(event.target.value)
                   suggestions.sync()
@@ -269,7 +272,6 @@ export function MemoItem({
                 onPaste={(e) => images.paste(e)}
                 aria-label="编辑 MEMO"
               />
-              {suggestions.menu}
             </MarkdownEditor>}
           {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新，保存将使用当前草稿。取消可保留已保存版本。</div>}
           {images.input}
@@ -328,6 +330,7 @@ export function MemoItem({
         {tableTool.dialog !== null ? (
           <TableEditor
             draft={tableTool.dialog.draft}
+            cell={tableTool.dialog.cell}
             replacing={tableTool.dialog.range !== null}
             onApply={tableTool.applyTable}
             onClose={tableTool.closeTable}

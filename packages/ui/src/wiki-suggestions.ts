@@ -1,0 +1,56 @@
+import { dayOf, isInsideFence, parseLinks, proseText, suggestTags } from '@flomo/core'
+import type { Memo, TagStat } from '@flomo/core'
+
+export function wikiFragment(value: string, caret: number) {
+  const start = value.lastIndexOf('[[', caret - 2)
+  if (start < 0 || start + 2 > caret) return null
+  const query = value.slice(start + 2, caret)
+  if (/[\[\]\n]/.test(query) || isInsideFence(value, caret)) return null
+  const before = value.slice(value.lastIndexOf('\n', start) + 1, start)
+  if ((before.match(/`/g)?.length ?? 0) % 2 || before.endsWith('\\')) return null
+  return { kind: '[[' as const, start, query }
+}
+
+export function insertWiki(value: string, from: number, to: number, text: string) {
+  // An already paired closing bracket must not appear twice.
+  const rest = value.slice(to).replace(/^(?:[^\[\]\n]*\]\]|\])/, '')
+  return { value: value.slice(0, from) + text + rest, caret: from + text.length }
+}
+
+const sources = new WeakMap<Memo, { content: string; topics: string[]; lines: string[] }>()
+function wikiSource(memo: Memo) {
+  const cached = sources.get(memo)
+  if (cached?.content === memo.content) return cached
+  const lines = proseText(memo.content).split('\n').flatMap((line) =>
+    line.split(/\[\[[^\]]+\]\]|@\[[^\]]+\]|!?\[[^\]]*\]\([^)]+\)|`[^`]+`|https?:\/\/\S+|#\S+|[*~=_]+|[，。！？；：]/gu)
+      .map((part) => part.trim()).filter(Boolean))
+  const entry = { content: memo.content, topics: parseLinks(memo.content), lines }
+  sources.set(memo, entry)
+  return entry
+}
+
+/** A wikilink targets a topic in flomo. Keep the suggested text searchable
+ * as written, and leave direct id-based references to the @ menu. */
+export function suggestWiki(query: string, tags: readonly TagStat[], memos: readonly Memo[]) {
+  const needle = query.trim().toLocaleLowerCase()
+  const options = new Map<string, { text: string; label: string; detail: string }>()
+  const add = (label: string, detail: string) => {
+    const key = label.toLocaleLowerCase()
+    if (!key || options.size >= 8 || options.has(key) || !key.includes(needle) || /[\[\]\n]/.test(label)) return
+    options.set(key, { text: '[[' + label + ']]', label, detail })
+  }
+  for (const { tag, count } of suggestTags(needle, tags, 3)) add(tag, '#' + count)
+  for (const memo of memos) {
+    if (options.size >= 8) break
+    if (needle && !memo.content.toLocaleLowerCase().includes(needle)) continue
+    const { topics, lines } = wikiSource(memo)
+    for (const topic of topics) add(topic, '双链')
+    const line = lines.find((text) => text.toLocaleLowerCase().includes(needle))
+    if (!line) continue
+    const label = line.length > 32 ? query.trim() : line
+    add(label, dayOf(memo.createdAt).slice(5))
+  }
+  const rank = (s: string) => !needle ? 0 : s.toLocaleLowerCase() === needle ? 0
+    : s.toLocaleLowerCase().startsWith(needle) ? 1 : 2
+  return [...options.values()].sort((a, b) => rank(a.label) - rank(b.label))
+}

@@ -3,15 +3,16 @@ import type { KeyboardEvent, RefObject } from 'react'
 import { dayOf, isInsideFence, memoFragmentAtCaret, suggestTags, tagFragmentAtCaret } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 import { followsEmailName } from './format-tools.ts'
+import { insertWiki, suggestWiki, wikiFragment } from './wiki-suggestions.ts'
 
-/** The tag and memo menus share keyboard navigation and replace only the active fragment. */
+/** Completions share keyboard navigation and replace only the active fragment. */
 export function useEditorSuggestions(
   field: RefObject<HTMLTextAreaElement>,
   setText: (text: string, caret: number) => void,
   tags: readonly TagStat[],
   memos: readonly Memo[],
 ) {
-  const [fragment, setFragment] = useState<{ kind: '#' | '@'; start: number; query: string } | null>(null)
+  const [fragment, setFragment] = useState<{ kind: '#' | '@' | '[['; start: number; query: string } | null>(null)
   const [active, setActive] = useState(0)
   const list = useRef<HTMLDivElement>(null)
   const close = useCallback(() => setFragment(null), [])
@@ -27,9 +28,9 @@ export function useEditorSuggestions(
       value.slice(value.lastIndexOf('\n', caret - 1) + 1, caret + 7),
     )
     const inAddress = memo && followsEmailName(value, memo.start)
-    const next = memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret)
+    const next = wikiFragment(value, caret) ?? (memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret)
       ? { ...memo, kind: '@' as const }
-      : tag && !heading ? { ...tag, kind: '#' as const } : null
+      : tag && !heading ? { ...tag, kind: '#' as const } : null)
     // Browsers may emit select on keyup even when ArrowDown didn't move the caret.
     if (fragment?.start === next?.start && fragment?.kind === next?.kind && fragment?.query === next?.query) return
     setActive(0)
@@ -38,6 +39,7 @@ export function useEditorSuggestions(
 
   const options = useMemo(() => {
     if (!fragment) return []
+    if (fragment.kind === '[[') return suggestWiki(fragment.query, tags, memos)
     if (fragment.kind === '#') {
       const matches = suggestTags(fragment.query, tags)
       if (matches.length === 1 && matches[0]?.tag === fragment.query) return []
@@ -60,6 +62,12 @@ export function useEditorSuggestions(
     const el = field.current
     const selected = options[index]
     if (!el || !fragment || !selected) return
+    if (fragment.kind === '[[') {
+      const edit = insertWiki(el.value, fragment.start, el.selectionEnd, selected.text)
+      setText(edit.value, edit.caret)
+      close()
+      return
+    }
     const prefix = el.value.slice(0, fragment.start) + selected.text + ' '
     setText(prefix + el.value.slice(el.selectionEnd), prefix.length)
     close()
@@ -87,7 +95,8 @@ export function useEditorSuggestions(
   }
 
   const menu = options.length > 0 ? (
-    <div ref={list} className="fl-suggest" role="listbox" aria-label={fragment?.kind === '@' ? '快速引用' : '标签建议'}>
+    <div ref={list} className="fl-suggest" role="listbox"
+      aria-label={fragment?.kind === '[[' ? '双链建议' : fragment?.kind === '@' ? '快速引用' : '标签建议'}>
       {options.map((option, index) => (
         <button
           key={option.text}
@@ -99,7 +108,7 @@ export function useEditorSuggestions(
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => accept(index)}
         >
-          <span className="fl-suggest-memo-text">{option.label}</span>
+          <span className="fl-suggest-memo-text">{fragment?.kind === '[[' ? option.text : option.label}</span>
           <span className="fl-nav-count">{option.detail}</span>
         </button>
       ))}

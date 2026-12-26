@@ -1114,8 +1114,51 @@ del { color: var(--flomo-text-faint); }
 .fl-md-choice select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .fl-md-workspace { container-type: inline-size; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .fl-md-source { position: relative; min-width: 0; }
-.fl-md-source > textarea { display: block; line-height: 1.78; tab-size: 2; }
-.fl-composer:not(.fl-composer-tall) .fl-md-source > textarea { max-height: 320px; }
+.fl-md-plain, .fl-md-plain .fl-md-clip { display: contents; }
+.fl-md-plain textarea { display: block; line-height: 1.78; tab-size: 2; }
+.fl-composer:not(.fl-composer-tall) .fl-md-plain textarea { max-height: 320px; }
+.fl-md-live {
+  position: relative; overflow: auto; min-height: 150px; max-height: 320px; padding: 2px;
+  cursor: text; scrollbar-width: thin; overflow-anchor: none; color: var(--flomo-text);
+  font: 15px/27px var(--flomo-font); tab-size: 2;
+}
+.fl-composer-tall .fl-md-live, .fl-composer[data-writing=true] .fl-md-live { height: 70vh; max-height: 70vh; }
+.fl-memo-edit .fl-md-live {
+  border: 1px solid var(--flomo-border-strong); border-radius: var(--flomo-radius-sm);
+  padding: 8px 10px; max-height: 480px;
+}
+.fl-memo-edit .fl-md-live:focus-within { border-color: var(--flomo-green); }
+.fl-md-live .fl-md-clip { position: relative; overflow: clip; }
+.fl-md-live:has(.fl-md-row) .fl-md-clip:focus-within {
+  background: color-mix(in srgb, var(--flomo-green-soft) 42%, transparent);
+  border-radius: 4px;
+}
+.fl-md-live .fl-md-clip[data-active=false] { height: 0; }
+.fl-md-measure, .fl-root .fl-md-live .fl-md-clip textarea {
+  display: block; white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+  padding: 0; border: 0; width: 100%; min-height: 0; max-height: none;
+  font: inherit; letter-spacing: inherit; tab-size: 2;
+}
+.fl-md-measure { visibility: hidden; pointer-events: none; user-select: none; }
+.fl-md-measure.fl-md-hit {
+  visibility: visible; pointer-events: auto; user-select: text; position: relative; z-index: 1; opacity: 0;
+}
+.fl-md-prefix, .fl-root .fl-md-live .fl-md-clip textarea {
+  position: absolute; top: 0; left: 0; overflow: hidden; background: transparent; border-radius: 0;
+}
+.fl-md-row { display: flow-root; min-height: 27px; font-size: inherit; line-height: inherit; }
+.fl-md-row > :is(.fl-md-h, .fl-md-list, .fl-quote, .fl-code, .fl-md-table),
+.fl-md-row .fl-md-list > li { margin-block: 0; }
+.fl-md-row > .fl-md-h { padding: 4px 0; }
+.fl-md-row > .fl-md-table, .fl-md-row > .fl-code { margin-block: 4px; }
+.fl-md-row .fl-md-table :is(th, td) { cursor: pointer; }
+.fl-md-row .fl-md-table :is(th, td):hover { background: var(--flomo-green-soft); }
+.fl-md-row .fl-md-img { max-height: 250px; }
+.fl-md-row .fl-memo-tag, .fl-md-row .fl-memo-link, .fl-md-row .fl-md-a { cursor: text; }
+@media (max-width: 720px), (pointer: coarse) {
+  .fl-md-live { font-size: 16px; line-height: 29px; }
+  .fl-md-row { min-height: 29px; }
+}
 .fl-md-preview {
   min-width: 0; border-top: 1px solid var(--flomo-border); padding: 14px 4px;
   max-height: 38vh; overflow: auto; scrollbar-width: thin;
@@ -1135,7 +1178,7 @@ del { color: var(--flomo-text-faint); }
 .fl-md-selection button:hover { background: var(--flomo-green-soft); color: var(--flomo-green); }
 .fl-md-selection code { font: 12px var(--flomo-mono); }
 @container (min-width: 620px) {
-  .fl-composer:not(.fl-composer-tall) .fl-md-workspace[data-preview=true] .fl-md-source > textarea { max-height: 48vh; min-height: 240px; }
+  .fl-composer:not(.fl-composer-tall) .fl-md-workspace[data-preview=true] .fl-md-plain textarea { max-height: 48vh; min-height: 240px; }
   .fl-md-workspace[data-preview=true] .fl-md-source { grid-column: 1; grid-row: 1; width: 50%; padding-right: 16px; }
   .fl-md-preview {
     grid-column: 1; grid-row: 1; width: 50%; justify-self: end; height: 100%; contain: size;
@@ -1143,7 +1186,7 @@ del { color: var(--flomo-text-faint); }
   }
 }
 @container (max-width: 619px) {
-  .fl-root .fl-md-workspace[data-preview=true] .fl-md-source > textarea { min-height: 28vh; max-height: 36vh; }
+  .fl-root .fl-md-workspace[data-preview=true] .fl-md-plain textarea { min-height: 28vh; max-height: 36vh; }
   .fl-md-preview { min-height: 100px; font-size: 16px; }
 }
 .fl-template {
@@ -1352,7 +1395,7 @@ del { color: var(--flomo-text-faint); }
 .fl-root .fl-column .fl-composer[data-writing=true] {
   max-width: 960px; margin: auto; padding: 15px 0; box-shadow: none; border-color: transparent;
 }
-.fl-root .fl-composer[data-writing=true] .fl-md-workspace[data-preview=false] textarea { min-height: 70vh; max-height: 75vh; }
+.fl-root .fl-composer[data-writing=true] .fl-md-workspace[data-preview=false] .fl-md-plain textarea { min-height: 70vh; max-height: 75vh; }
 .fl-root .fl-composer[data-writing=true] .fl-outline-body { height: 70vh; max-height: 70vh; }
 .fl-composer[data-writing=true] .fl-outline-toc { display: none; }
 .fl-outline-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 6px 9px; }
