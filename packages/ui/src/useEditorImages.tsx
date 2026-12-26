@@ -3,6 +3,7 @@ import type { ClipboardEvent, RefObject } from 'react'
 import { fileFromImageUrl, insertImageAt, prepareImage, readClipboardImages } from './image-attach.ts'
 import type { PastedImage } from './image-attach.ts'
 import { mixedClipboard, pasteLink } from './clipboard.ts'
+import { pasteMarkdown, richPaste } from './smart-edit.ts'
 
 type Insert = (markdown: string) => boolean
 export type EditorImages = ReturnType<typeof useEditorImages>
@@ -22,10 +23,12 @@ export function useEditorImages(
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const target = (): Insert => {
+  const target = (offset?: number): Insert => {
     const el = field.current
     if (!el) return () => false
-    const { value: before, selectionStart: from, selectionEnd: to } = el
+    const before = el.value
+    const from = offset ?? el.selectionStart
+    const to = offset ?? el.selectionEnd
     return (snippet) => {
       if (field.current !== el || !el.isConnected) return false
       const { value, selectionStart, selectionEnd } = el
@@ -90,14 +93,21 @@ export function useEditorImages(
       if (!images.length || !upload) {
         if (insert) return false
         const link = pasteLink(event.currentTarget, event.clipboardData.getData('text/plain'))
+          ?? pasteMarkdown(event.currentTarget, event.clipboardData)
         if (!link) return false
         event.preventDefault()
         commit(link.value, link.caret)
         return true
       }
       event.preventDefault()
-      void attach(images, insert ?? target(), mixedClipboard(event.clipboardData, images.length))
+      const rich = !insert && richPaste(event.clipboardData, images.length)
+      void attach(images, insert ?? target(), rich || mixedClipboard(event.clipboardData, images.length))
       return true
+    },
+    drop(data: DataTransfer, at?: number | Insert) {
+      const images = readClipboardImages(data)
+      if (!upload || !images.length) { setError('请拖入图片文件。'); return }
+      void attach(images, typeof at === 'function' ? at : target(at))
     },
     pick(insert?: Insert, single = false) {
       destination.current = insert ?? target()

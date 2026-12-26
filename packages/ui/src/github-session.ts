@@ -214,13 +214,13 @@ export class GitHubVaultSession implements FlomoSession {
       }
     }
     const todos: Todo[] = this.vault ? this.vault.todos() : []
-    this.update({ memos, tags, todos, ...patch })
+    this.update({ memos, tags, todos, trashed: this.vault?.trashed() ?? [], ...patch })
   }
 
   /** {@inheritDoc FlomoSession.refresh} */
   async refresh(): Promise<void> {
     this.drafts.close()
-    this.update({ status: 'probing', error: null, authFailed: false })
+    this.update({ status: 'probing', error: null, authFailed: false, memos: [], trashed: [], tags: [], todos: [] })
     try {
       const exists = await FlomoVault.exists(this.store)
       this.vault = null
@@ -535,7 +535,17 @@ export class GitHubVaultSession implements FlomoSession {
 
   /** {@inheritDoc FlomoSession.remove} */
   remove(id: string): void {
-    this.mutate((vault) => vault.remove(id))
+    this.mutate((vault) => vault.trash(id))
+  }
+
+  restoreMemo(id: string): boolean {
+    return this.mutate(vault => vault.restore(id))
+  }
+
+  purgeMemo(id: string): boolean {
+    const purged = this.mutate(vault => vault.purge(id))
+    if (purged) void this.drafts.forgetHistory(id)
+    return purged
   }
 
   /** {@inheritDoc FlomoSession.pin} */
@@ -657,6 +667,7 @@ export class GitHubVaultSession implements FlomoSession {
     try {
       await vault.flush()
       if (vault !== this.vault) return
+      this.drafts.notifySaved()
       if (!vault.hasPendingWrites) this.drafts.saved()
       this.update({
         error: null,

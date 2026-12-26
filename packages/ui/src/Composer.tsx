@@ -33,7 +33,7 @@ import { useEditorImages } from './useEditorImages.tsx'
 import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
-import type { Memo, TagStat } from '@flomo/core'
+import { outlineText, type Memo, type TagStat } from '@flomo/core'
 
 export interface ComposerProps {
   historyId?: string
@@ -215,6 +215,7 @@ export function Composer({
     handleEditorKey(event, setValue, tools)
   }
   const canSend = value.trim().length > 0 && !disabled && !busyImage
+  const count = useMemo(() => outline ? outlineText(value).length : value.length, [outline, value])
   const header = { outline, choose, busy: busyImage, writing, toggleWriting: () => setWriting(!writing),
     history: historyId && drafts ? { id: historyId, drafts, value, day, restore: applyDiaryEdit } : undefined,
     diary: tall ? { drafts, slot: draftSlot, value, setValue: applyDiaryEdit } : undefined }
@@ -240,7 +241,7 @@ export function Composer({
           tags={knownTags} memos={recentMemos} submit={() => void submit()}
           beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} />
       </> :
-        <MarkdownEditor header={header} field={textarea} value={value} tools={tools} commit={commitValue}
+        <MarkdownEditor header={header} field={textarea} value={value} tools={tools} commit={commitValue} dropImage={images.drop}
           drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
           navigation={navigation} readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick}>
           <textarea
@@ -324,7 +325,7 @@ export function Composer({
           ) : null}
           {value.length > 0 ? (
             <span className="fl-composer-count" aria-hidden="true">
-              {value.length} 字
+              {count} 字{count >= 400 ? ' · 约 ' + Math.ceil(count / 400) + ' 分钟' : ''}
             </span>
           ) : null}
           <button

@@ -1,0 +1,126 @@
+import { isInsideFence, stringifyTable } from '@flomo/core'
+import type { KeyEdit } from './format-tools.ts'
+
+const pairs: Record<string, string> = {
+  '(': ')', '[': ']', '{': '}', '（': '）', '【': '】', '「': '」', '《': '》', '“': '”', '‘': '’',
+  '"': '"', "'": "'", '`': '`',
+}
+
+export function pairEdit(value: string, from: number, to: number, key: string): KeyEdit | null {
+  if (!(Object.hasOwn(pairs, key) || key === 'Backspace' || Object.values(pairs).includes(key))) return null
+  const before = value[from - 1] ?? ''
+  const after = value[to] ?? ''
+  if (key === 'Backspace' && (from !== to || !before || !after || pairs[before] !== after)) return null
+  if (before === '\\' || isInsideFence(value, from)) return null
+  if (key === 'Backspace') {
+    return { value: value.slice(0, from - 1) + value.slice(to + 1), caret: from - 1 }
+  }
+  if (from === to && key === after && Object.values(pairs).includes(key)) {
+    // Three literal backticks at the beginning of a line start a code block.
+    if (key === '`' && before === '`' && (from === 1 || value[from - 2] === '\n')) {
+      return { value: value.slice(0, from) + '`' + value.slice(from), caret: from + 1 }
+    }
+    return { value, caret: from + 1 }
+  }
+  const close = pairs[key]
+  if (!close || (from === to && after && !/[\s，。？！、,.;:)\]}）】」》”’]/.test(after))) return null
+  if (from === to && ((key === "'" || key === '"') && /[\w]/.test(before) || key === '`' && before === '`')) return null
+  return { value: value.slice(0, from) + key + value.slice(from, to) + close + value.slice(to),
+    caret: from + 1, selectionEnd: to + 1 }
+}
+
+/** Spreadsheet clipboard format. Quoted cells can contain tabs and line breaks. */
+export function sheetRows(raw: string) {
+  if (!raw.includes('\t') || raw.length > 250000) return null
+  const text = raw.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  const rows = [['']]
+  let quoted = false
+  let field = ''
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    const row = rows.at(-1)!
+    if (ch === '"' && (quoted || !field)) {
+      if (quoted && text[i + 1] === '"') { field += '"'; i++ }
+      else quoted = !quoted
+    } else if (!quoted && (ch === '\n' || ch === '\t')) {
+      row[row.length - 1] = field
+      field = ''
+      if (ch === '\n') rows.push([''])
+      else row.push('')
+      if (rows.length > 2000 || row.length > 100) return null
+    } else field += ch
+  }
+  if (quoted) return null
+  const last = rows.at(-1)!
+  last[last.length - 1] = field
+  if (rows[0]!.length < 2 || !rows.every(r => r.length === rows[0]!.length)) return null
+  return rows
+}
+
+/** Convert the subset our renderer understands. Never mount clipboard DOM. */
+export function richPaste(data: DataTransfer, imageCount = 0): string[] | null {
+  const plain = data.getData('text/plain')
+  const html = data.getData('text/html')
+  const sheet = !imageCount && sheetRows(plain)
+  if (sheet && sheet.length > 1 && !/^\s*[-+*]\s/m.test(plain)) return [stringifyTable(sheet[0]!, sheet.slice(1))]
+  if (!html || html.length > 4000000) return null
+  const template = document.createElement('template')
+  template.innerHTML = html
+  if (!template.content.querySelector('h1,h2,h3,h4,h5,h6,ul,ol,table,a[href],pre,blockquote,strong,em,code,b,i,del')) return null
+  const token = '\u0000'
+  let images = 0
+  const convert = (node: Node, depth = 0): string => {
+    if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').replace(/\s+/g, ' ')
+    if (!(node instanceof Element) || depth > 64 || node.matches('script,style,title,head,iframe,object,svg,noscript,template,[hidden]')) return ''
+    const tag = node.localName
+    if (tag === 'br') return '\n'
+    if (tag === 'img') return images++ < imageCount ? '\n' + token + '\n' : ''
+    if (tag === 'pre') {
+      const raw = node.textContent ?? ''
+      return raw.includes('```') ? '\n' + raw + '\n' : '\n```\n' + raw.trimEnd() + '\n```\n'
+    }
+    if (tag === 'table') {
+      const grid = Array.from(node.querySelectorAll('tr'), r =>
+        Array.from(r.children, cell => cell.textContent?.trim() ?? ''))
+      const width = Math.max(0, ...grid.map(row => row.length))
+      if (!width || width > 100 || grid.length > 2000) return '\n' + (node.textContent ?? '') + '\n'
+      const head = Array.from({length: width}, (_, i) => grid[0]![i] ?? '')
+      return '\n' + stringifyTable(head, grid.slice(1)) + '\n'
+    }
+    if (tag === 'ul' || tag === 'ol') {
+      const first = Number(node.getAttribute('start')) || 1
+      return '\n' + Array.from(node.children).filter(n => n.localName === 'li').map((li, i) => {
+        const inside = Array.from(li.childNodes, child => convert(child, depth + 1)).join('').trim()
+        return (tag === 'ol' ? (first + i) + '. ' : '- ') + inside.replace(/\n+/g, '\n  ')
+      }).join('\n') + '\n'
+    }
+    const body = Array.from(node.childNodes, n => convert(n, depth + 1)).join('')
+    const label = body.trim()
+    if (!label) return body
+    if (/^h[1-6]$/.test(tag)) return '\n' + '#'.repeat(Number(tag[1])) + ' ' + label + '\n'
+    if (tag === 'blockquote') return '\n' + label.replace(/^/gm, '> ') + '\n'
+    if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') return '\n' + label + '\n'
+    const mark = ({ strong: '**', b: '**', i: '*', em: '*', del: '~~', s: '~~', code: '`' } as Record<string,string>)[tag]
+    if (mark && !label.includes('\n') && !label.includes(mark)) return body.replace(label, () => mark + label + mark)
+    if (tag === 'a' && !/[\[\]\n]/.test(label)) {
+      const url = node.getAttribute('href')?.trim() ?? ''
+      if (/^https?:\/\/[^\s<>]+$/i.test(url)) return '[' + label + '](' + url.replaceAll('(', '%28').replaceAll(')', '%29') + ')'
+    }
+    return body
+  }
+  const result = Array.from(template.content.childNodes, n => convert(n)).join('').trim()
+  if (!result || images !== imageCount || !result.replaceAll(token, '').trim()) return null
+  return result.split(token)
+}
+
+export function pasteMarkdown(el: HTMLTextAreaElement, data: DataTransfer) {
+  if (isInsideFence(el.value, el.selectionStart)) return null
+  const text = richPaste(data)?.[0]
+  if (!text) return null
+  const before = el.value.slice(0, el.selectionStart)
+  const after = el.value.slice(el.selectionEnd)
+  const block = text.includes('\n') || /^(?:#|>|- |\d+\. )/.test(text)
+  const insert = (block && before && !before.endsWith('\n') ? '\n' : '') + text +
+    (block && after && !after.startsWith('\n') ? '\n' : '')
+  return { value: before + insert + after, caret: before.length + insert.length }
+}

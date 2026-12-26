@@ -1,4 +1,4 @@
-import { dayOf, isInsideFence, parseLinks, proseText, suggestTags } from '@flomo/core'
+import { dayOf, isInsideFence, outlineText, parseLinks, proseText, suggestTags } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 export function wikiFragment(value: string, caret: number) {
@@ -21,7 +21,7 @@ const sources = new WeakMap<Memo, { content: string; topics: string[]; lines: st
 function wikiSource(memo: Memo) {
   const cached = sources.get(memo)
   if (cached?.content === memo.content) return cached
-  const lines = proseText(memo.content).split('\n').flatMap((line) =>
+  const lines = proseText(outlineText(memo.content)).split('\n').flatMap((line) =>
     line.split(/\[\[[^\]]+\]\]|@\[[^\]]+\]|!?\[[^\]]*\]\([^)]+\)|`[^`]+`|https?:\/\/\S+|#\S+|[*~=_]+|[，。！？；：]/gu)
       .map((part) => part.trim()).filter(Boolean))
   const entry = { content: memo.content, topics: parseLinks(memo.content), lines }

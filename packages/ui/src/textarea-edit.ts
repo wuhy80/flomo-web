@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from 'react'
+import { pairEdit } from './smart-edit.ts'
 
 import { continueListOnEnter, indentLines, moveLines } from './format-tools.ts'
 import type { FormatTools, KeyEdit } from './format-tools.ts'
@@ -41,12 +42,22 @@ export function composing(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
 }
 
 /** Called after completion menus have had a chance to accept Enter or Tab. */
+export function handlePair(event: KeyboardEvent<HTMLTextAreaElement>, setValue: (value: string) => void) {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || composing(event)) return false
+  const el = event.currentTarget
+  const edit = pairEdit(el.value, el.selectionStart, el.selectionEnd, event.key)
+  if (!edit) return false
+  event.preventDefault()
+  applyTextareaEdit(el, edit, setValue)
+  return true
+}
+
 export function handleEditorKey(
   event: KeyboardEvent<HTMLTextAreaElement>,
   setValue: (value: string) => void,
   tools: FormatTools,
 ): void {
-  if (event.defaultPrevented) return
+  if (event.defaultPrevented || handlePair(event, setValue)) return
   if (event.ctrlKey || event.metaKey) {
     if (event.altKey) return
     const key = event.key.toLowerCase()

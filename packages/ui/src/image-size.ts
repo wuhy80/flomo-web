@@ -1,5 +1,30 @@
 import { imageSpans, tokenizeInline } from '@flomo/core'
 import { liveRows } from './markdown-live.ts'
+import type { LiveRow } from './markdown-live.ts'
+
+/** Move the exact Markdown token, preserving the attachment, label and width.
+ * Keep inline prose intact. A standalone image takes its line with it. */
+export function moveImage(rows: LiveRow[], from: number, index: number, at: number) {
+  const row = rows[from]
+  if (!row || at < 0 || at > rows.length || row.source.startsWith('```')) return null
+  const span = imageSpans(row.source)[index]
+  if (!span) return null
+  const [start, end] = span
+  const snippet = row.source.slice(start, end)
+  const lines = rows.map(r => r.source)
+  const rest = row.source.slice(0, start) + row.source.slice(end)
+  if (rest) lines[from] = rest
+  else {
+    if (at === from || at === from + 1) return null
+    lines.splice(from, 1)
+    if (at > from) at--
+  }
+  lines.splice(at, 0, snippet)
+  const value = lines.join('\n')
+  const caret = at + 1 < lines.length ? lines.slice(0, at + 1).join('\n').length + 1 :
+    Math.max(0, value.length - snippet.length - 1)
+  return { value, caret }
+}
 
 /** Edit one checked occurrence. Equal URLs can have independent labels and sizes. */
 export type ImageChange = number | { alt: string } | { url: string } | 'remove'

@@ -35,6 +35,7 @@ export interface SidebarProps {
    * has none yet. Absent (a host without the affordance) renders no row.
    */
   onDiary?: () => void
+  onTrash?: () => void
   /** Today's diary tag, for the row's active state alongside `onDiary`. */
   diaryTag?: string
   /** How many days have a diary; shown as the row's count badge. */
@@ -81,6 +82,7 @@ export function Sidebar({
   tags,
   onSelect,
   onDiary,
+  onTrash,
   diaryTag,
   diaryCount,
   todoCount,
@@ -367,6 +369,9 @@ export function Sidebar({
             共 <strong>{stats.memos}</strong> 条
           </span>
         </div>
+        {onTrash && <button type="button" className="fl-nav-item" onClick={onTrash}>
+          <NavLabel icon="♲" text="回收站" />
+        </button>}
         {showSettings ? (
           <button {...rowProps({ kind: 'settings' })}>
             <NavLabel icon="⚙" text="设置" />

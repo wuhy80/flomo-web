@@ -1,4 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
+import type { Memo } from '@flomo/core'
+
+/** Warm only renderers used by this vault. Nothing from the note is sent. */
+export function warmPreviews(memos: readonly Memo[]) {
+  const warm = () => {
+    if (memos.some(m => /^```\s*mermaid\b/im.test(m.content))) void import('beautiful-mermaid').catch(() => {})
+    if (memos.some(m => /^```\s*(?:math|tex|latex)\b/im.test(m.content))) void import('temml').catch(() => {})
+  }
+  if (typeof requestIdleCallback === 'function') {
+    const id = requestIdleCallback(warm)
+    return () => cancelIdleCallback(id)
+  }
+  const id = setTimeout(warm, 2000)
+  return () => clearTimeout(id)
+}
 
 /** Keep generated SVG in an image document. Diagrams and math run locally,
  * are loaded only for the corresponding fence and always retain the source. */

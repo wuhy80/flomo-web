@@ -797,6 +797,40 @@ button.fl-task-box:focus-visible { outline: 1px solid var(--flomo-green); }
   box-shadow: 0 8px 38px #0002; white-space: normal; text-align: left;
 }
 .fl-root .fl-history { width: min(760px, 94vw); }
+.fl-trash section { padding: 10px 0; border-top: 1px solid var(--flomo-border); overflow-wrap: anywhere; }
+.fl-trash summary { cursor: pointer; font-weight: 600; }
+.fl-trash pre { white-space: pre-wrap; font: inherit; max-height: 28vh; overflow: auto; }
+.fl-trash small { color: var(--flomo-text-soft); }
+.fl-root .fl-trash .fl-trash-remove { color: var(--flomo-danger); background: transparent; }
+.fl-trash input { width: 100%; margin-bottom: 10px; }
+.fl-grid-scroll { overflow: auto; max-height: 55dvh; }
+.fl-table-grid th { position: relative; }
+.fl-col-width { position: absolute; top: 0; right: -4px; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; z-index: 2; }
+.fl-col-width:hover { background: var(--flomo-green-soft); }
+.fl-root .fl-block-menu { flex-wrap: wrap; max-width: calc(100% - 26px); }
+.fl-root .fl-block-menu button:disabled { opacity: .45; cursor: default; }
+.fl-md-live[data-center=true] { padding-block: var(--typewriter-pad, 0); }
+.fl-md-run { line-height: inherit; font-size: inherit; }
+.fl-md-progress:not([hidden]) { display: block; width: 100%; height: 3px; border: none; margin-bottom: 3px; accent-color: var(--flomo-green); }
+.fl-md-progress::-webkit-progress-bar { background: var(--flomo-border); }
+.fl-md-progress::-webkit-progress-value { background: var(--flomo-green); }
+.fl-table-modal > small { display: block; color: var(--flomo-text-soft); margin-top: 8px; }
+.fl-md-run .fl-md-row { line-height: inherit; }
+.fl-outline-head select, .fl-annotation textarea { font: inherit; color: inherit; padding: 5px; background: var(--flomo-bg); border: 1px solid var(--flomo-border); border-radius: 6px; }
+.fl-annotation { flex-basis: 100%; padding: 6px; }
+.fl-annotation textarea { display: block; width: 100%; min-height: 58px; margin: 6px 0; resize: vertical; }
+.fl-root [data-color=mint] { --node-color: #1ba966; }
+.fl-root [data-color=blue] { --node-color: #438bde; }
+.fl-root [data-color=gold] { --node-color: #ecad1b; }
+.fl-root [data-color=rose] { --node-color: #de7395; }
+.fl-root .fl-annotation button[data-color], .fl-root .fl-outline-row[data-color] > .fl-outline-content {
+  background: color-mix(in srgb, var(--node-color, transparent) 15%, transparent); border-radius: 6px;
+}
+.fl-root .fl-annotation button[aria-pressed=true] { outline: 1px solid var(--flomo-green); }
+.fl-node-note { color: var(--flomo-text-soft); font: 13px/1.6 var(--flomo-font); white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 7px 5px; }
+.fl-root [data-keyboard=true] .fl-memo-edit-bar {
+  position: fixed; z-index: 30; left: 0; width: 100%; bottom: var(--flomo-kb); background: var(--flomo-bg); padding: 6px;
+}
 .fl-root :is(.fl-image-dialog,.fl-history)::backdrop { background: #13241f55; }
 .fl-root :is(.fl-image-dialog,.fl-history) :is(header,footer,label) {
   display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 6px 0;

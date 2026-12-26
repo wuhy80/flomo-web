@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { resolveLinkTarget, dayOf, proseText } from '@flomo/core'
+import { resolveLinkTarget, dayOf, outlineText, proseText } from '@flomo/core'
 import type { Memo } from '@flomo/core'
 
 export function WikiPreview({ memos }: { memos: readonly Memo[] }) {
@@ -42,7 +42,7 @@ export function WikiPreview({ memos }: { memos: readonly Memo[] }) {
   return <aside className="fl-wiki-preview" role="tooltip" style={{ left: card.left, top: card.top }}>
     <strong>{card.name} · {card.notes.length} 条相关笔记</strong>
     {card.notes.slice(0, 3).map(note => <div key={note.id}>
-      <small>{dayOf(note.createdAt).slice(5)}</small> {proseText(note.content).replace(/\s+/g, ' ').slice(0, 100)}
+      <small>{dayOf(note.createdAt).slice(5)}</small> {proseText(outlineText(note.content)).replace(/\s+/g, ' ').slice(0, 100)}
     </div>)}
   </aside>
 }

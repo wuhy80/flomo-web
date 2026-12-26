@@ -22,6 +22,9 @@ export function diaryContent(content: string, tag: string) {
 }
 
 export interface Revision { id: string; time: number; text: string }
+const historySlot = 'pref:history'
+const historyBudget = 600000
+const bytes = (text: string) => new TextEncoder().encode(text).length
 
 /** A day's primary memo shares its mode with the diary editor, even before its first save. */
 export function memoModeSlot(memo: Memo, memos: readonly Memo[]) {
@@ -57,6 +60,42 @@ export class EditorDrafts {
   private readonly prefix: string
   private vault?: Pick<FlomoVault, 'sealDraft' | 'openDraft'>
   private capture = 'capture'
+  private historyQueue: Promise<boolean> = Promise.resolve(true)
+  private channel?: BroadcastChannel
+  private listeners = new Set<() => void>()
+  private generation = 0
+  private staleSlots = new Set<string>()
+  historyWarning = ''
+  tabNotice = ''
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private emit() { for (const fn of this.listeners) fn() }
+
+  notifySaved() { this.channel?.postMessage('saved') }
+
+  dismissNotice() { this.tabNotice = ''; this.emit() }
+
+  private onStorage = (event: StorageEvent) => {
+    if (event.key === this.prefix + historySlot) void this.refreshHistory()
+    else if (event.key?.startsWith(this.prefix)) {
+      const slot = event.key.slice(this.prefix.length)
+      if (this.timers.has(slot)) this.changedElsewhere(slot)
+    }
+  }
+
+  private changedElsewhere(slot: string) {
+    if (slot.startsWith('pref:') || !this.area) return false
+    if (!this.staleSlots.has(slot) && this.area.getItem(this.prefix + slot) === (this.stored.get(slot) ?? null)) return false
+    this.cancel(slot)
+    this.staleSlots.add(slot)
+    this.tabNotice = '同一草稿已在其他标签页更改。本页内容暂留在页面中，请复制保留后再刷新。'
+    this.emit()
+    return true
+  }
 
   get captureSlot(): string {
     return this.capture
@@ -70,6 +109,17 @@ export class EditorDrafts {
   async load(vault: Pick<FlomoVault, 'sealDraft' | 'openDraft'>, memos: readonly Memo[]): Promise<void> {
     this.close()
     this.vault = vault
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', this.onStorage)
+      if (typeof window.BroadcastChannel === 'function') {
+        this.channel = new BroadcastChannel(this.prefix)
+        this.channel.onmessage = ({ data }) => {
+          if (data !== 'saved' || this.staleSlots.size) return
+          this.tabNotice = '其他标签页已同步新内容。请先保存当前改动，再刷新查看。'
+          this.emit()
+        }
+      }
+    }
     if (!this.area) return
     for (const key of this.area.keys()) {
       if (!key.startsWith(this.prefix)) continue
@@ -129,30 +179,92 @@ export class EditorDrafts {
     return this.revisions().filter(r => r.id === id)
   }
 
+  historyUsage() {
+    return { used: this.revisions().reduce((sum, r) => sum + bytes(r.text), 0), limit: historyBudget }
+  }
+
+  /** Hold one lock across the entire read/decrypt/merge/encrypt/write cycle.
+   * On browsers without Web Locks, recheck the ciphertext before committing. */
+  private updateHistory(change?: (entries: Revision[]) => Revision[] | undefined) {
+    const { vault, area, generation } = this
+    const key = this.prefix + historySlot
+    const run = async () => {
+      if (!vault || !area || generation !== this.generation) return false
+      for (let tries = 0; tries < 8; tries++) {
+        const data = area.getItem(key)
+        if (data === null) {
+          this.entries.delete(historySlot)
+          this.stored.delete(historySlot)
+        } else if (data !== this.stored.get(historySlot)) {
+          const current: EditorDraft = JSON.parse(await vault.openDraft(key, data))
+          if (generation !== this.generation) return false
+          if (!Array.isArray(JSON.parse(current.value))) throw Error('invalid history')
+          this.entries.set(historySlot, current)
+          this.stored.set(historySlot, data)
+        }
+        const next = change?.(this.revisions())
+        if (!next) { this.emit(); return true }
+        const record = { value: JSON.stringify(next), base: '' }
+        const sealed = next.length ? await vault.sealDraft(key, JSON.stringify(record)) : null
+        if (generation !== this.generation) return false
+        if (area.getItem(key) !== data) continue
+        if (sealed) area.setItem(key, sealed)
+        else area.removeItem(key)
+        if (area.getItem(key) !== sealed) throw Error('history write failed')
+        if (sealed) {
+          this.stored.set(historySlot, sealed)
+          this.entries.set(historySlot, record)
+        } else {
+          this.stored.delete(historySlot)
+          this.entries.delete(historySlot)
+        }
+        this.historyWarning = ''
+        this.emit()
+        return true
+      }
+      throw Error('history changed too often')
+    }
+    const schedule = () => typeof window !== 'undefined' && navigator.locks
+      ? navigator.locks.request(key, run) : run()
+    this.historyQueue = this.historyQueue.then(schedule).catch(() => {
+      if (generation === this.generation) {
+        this.historyWarning = '本机历史读写失败，请检查浏览器存储空间。'
+        this.emit()
+      }
+      return false
+    })
+    return this.historyQueue
+  }
+
+  refreshHistory() { return this.updateHistory() }
+
   /** Only the previously saved body goes into history. Group frequent diary
    * autosaves, keeping the start of each interval. Never store in plaintext. */
   rememberVersion(id: string, text: string, automatic = false, time = Date.now()) {
-    const entries = this.revisions()
-    const last = entries.find(r => r.id === id)
-    if (!text.trim() || last?.text === text || (automatic && last && time - last.time < 60000)) return
-    const current = { id, time, text }
-    let bytes = 0
-    let count = 0
-    const bounded = [current, ...entries].filter(r => {
-      if (r.id === id && (++count > 15 || r.text === text && r !== current)) return false
-      const size = new TextEncoder().encode(r.text).length
-      if (bytes + size > 600000) return false
-      bytes += size
-      return true
+    if (!text.trim()) return
+    if (!this.area || bytes(text) > historyBudget) {
+      this.historyWarning = !this.area ? '浏览器存储不可用，无法保存本机历史。' : '上一版内容超过 600 KB，未加入本机历史。'
+      this.emit()
+      return Promise.resolve(false)
+    }
+    return this.updateHistory(entries => {
+      const last = entries.find(r => r.id === id)
+      if (last?.text === text || (automatic && last && time - last.time < 60000)) return
+      const current = { id, time, text }
+      let used = 0
+      let count = 0
+      return [current, ...entries].filter(r => {
+        if (r.id === id && (r.text === text && r !== current || ++count > 15)) return false
+        const size = bytes(r.text)
+        if (used + size > historyBudget) return false
+        used += size
+        return true
+      })
     })
-    if (bounded[0] === current) return this.savePreference('history', bounded)
-    return Promise.resolve(false)
   }
 
   forgetHistory(id: string) {
-    const entries = this.revisions()
-    const keep = entries.filter(r => r.id !== id)
-    if (keep.length !== entries.length) return this.savePreference('history', keep.length ? keep : null)
+    return this.updateHistory(entries => entries.some(r => r.id === id) ? entries.filter(r => r.id !== id) : undefined)
   }
 
   diaryDays(): string[] {
@@ -199,6 +311,7 @@ export class EditorDrafts {
     try {
       const data = await this.vault.sealDraft(key, JSON.stringify(draft))
       if (this.get(slot) !== draft) return false
+      if (this.changedElsewhere(slot)) return false
       this.area.setItem(key, data)
       if (this.area.getItem(key) !== data) return false
       this.stored.set(slot, data)
@@ -212,7 +325,7 @@ export class EditorDrafts {
     this.cancel(slot)
     this.timers.set(slot, setTimeout(() => {
       this.timers.delete(slot)
-      save()
+      if (!this.changedElsewhere(slot)) save()
     }, DIARY_SAVE_MS))
   }
 
@@ -238,6 +351,7 @@ export class EditorDrafts {
 
   discard(slot: string): void {
     this.cancel(slot)
+    this.staleSlots.delete(slot)
     this.entries.delete(slot)
     const key = this.prefix + slot
     // Don't remove a newer draft written by a second tab.
@@ -246,8 +360,14 @@ export class EditorDrafts {
   }
 
   close(): void {
+    this.generation++
+    if (typeof window !== 'undefined') window.removeEventListener('storage', this.onStorage)
+    this.channel?.close()
+    this.channel = undefined
+    this.tabNotice = this.historyWarning = ''
     for (const slot of this.timers.keys()) this.cancel(slot)
     this.entries.clear()
+    this.staleSlots.clear()
     this.stored.clear()
     this.capture = 'capture'
     this.vault = undefined

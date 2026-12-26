@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
-import { dayOf, isInsideFence, memoFragmentAtCaret, suggestTags, tagFragmentAtCaret } from '@flomo/core'
+import { dayOf, isInsideFence, memoFragmentAtCaret, outlineText, suggestTags, tagFragmentAtCaret } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 import { followsEmailName } from './format-tools.ts'
 import { insertWiki, suggestWiki, wikiFragment } from './wiki-suggestions.ts'
@@ -51,10 +51,10 @@ export function useEditorSuggestions(
       return matches.map(({ tag, count }) => ({ text: '#' + tag, label: '#' + tag, detail: String(count) }))
     }
     const query = fragment.query.toLowerCase()
-    return memos.filter((memo) => !query || memo.content.toLowerCase().includes(query)).slice(0, 8)
+    return memos.filter((memo) => !query || outlineText(memo.content).toLowerCase().includes(query)).slice(0, 8)
       .map((memo) => ({
         text: `@[${memo.id}]`,
-        label: memo.content.split('\n')[0]?.slice(0, 40) || '（空）',
+        label: outlineText(memo.content).split('\n')[0]?.slice(0, 40) || '（空）',
         detail: dayOf(memo.createdAt).slice(5),
       }))
   }, [fragment, tags, memos, canPickImage])

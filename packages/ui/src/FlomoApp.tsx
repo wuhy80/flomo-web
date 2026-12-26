@@ -29,7 +29,10 @@ import { readNodeRef } from '@flomo/core'
 import type { Memo, NodeAddress } from '@flomo/core'
 
 import { Composer } from './Composer.tsx'
+import { warmPreviews } from './BlockPreview.tsx'
 import { EditorViewport } from './EditorViewport.tsx'
+import { ExtractBranch } from './OutlineEditor.tsx'
+import { RecycleBin, TabNotice } from './RecycleBin.tsx'
 import { WikiPreview } from './WikiPreview.tsx'
 import { diaryContent, memoEditorMode } from './editor-drafts.ts'
 import type { EditorModeName } from './editor-drafts.ts'
@@ -162,6 +165,9 @@ export function FlomoApp({
   injectStyles = true,
 }: FlomoAppProps): React.ReactElement {
   const snapshot = useFlomoSession(session)
+  useEffect(() => {
+    if (snapshot.status === 'unlocked') return warmPreviews(snapshot.memos)
+  }, [session, snapshot.status])
   const [view, setViewState] = useState<FlomoView>(() => {
     const memoId = typeof location === 'undefined' ? null : readMemoDeepLink(location.hash)
     if (memoId) return { kind: 'focus', id: memoId }
@@ -256,6 +262,7 @@ export function FlomoApp({
   const [composeToken, setComposeToken] = useState(0)
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [trash, setTrash] = useState(false)
   // The #compose= deep link: parsed once at startup, held until the capture box
   // has actually mounted with it, then dropped — so a later remount of the
   // composer never resurrects text the user may already have sent or edited.
@@ -548,6 +555,7 @@ export function FlomoApp({
    */
   const memoHandlers = useMemo(
     () => ({
+      recyclable: !!session.restoreMemo,
       drafts: session.drafts,
       recentMemos: snapshot.memos,
       knownTags: snapshot.tags,
@@ -557,9 +565,24 @@ export function FlomoApp({
         session.edit(id, content, mode)
       },
       onRemove: (id: string) => {
-        void session.drafts?.forgetHistory(id)
-        session.drafts?.discard(`memo:${id}`)
-        session.drafts?.discard(`pref:outline-mode:memo:${id}`)
+        const memo = session.getSnapshot().memos.find(m => m.id === id)
+        const slots = [`memo:${id}`]
+        if (memo) {
+          for (const tag of memo.tags) {
+            const day = diaryDayOf(tag)
+            if (day && diaryFor(session.getSnapshot().memos, tag)?.id === id) {
+              slots.push('diary:' + day)
+            }
+          }
+        }
+        if (slots.some(slot => {
+          const draft = session.drafts?.get(slot)
+          return draft && !draft.submitted && draft.value !== memo?.content
+        })) {
+          window.alert('这篇笔记还有未提交的草稿。请先打开编辑器保存或放弃草稿，再删除笔记。')
+          return
+        }
+        for (const slot of slots) session.drafts?.discard(slot)
         session.remove(id)
       },
       onPin: (id: string) => session.pin(id),
@@ -667,6 +690,7 @@ export function FlomoApp({
   return (
     <div className="fl-root">
       <EditorViewport />
+      {trash && <RecycleBin items={snapshot.trashed ?? []} session={session} close={() => setTrash(false)} />}
       <WikiPreview memos={snapshot.memos} />
       <Sidebar
         view={view}
@@ -680,12 +704,14 @@ export function FlomoApp({
         onDiary={handleDiary}
         diaryTag={diaryTag}
         diaryCount={diaryCount}
+        onTrash={session.restoreMemo ? () => setTrash(true) : undefined}
         brand={brand}
         showSettings={showSettings}
       />
 
       {/* Same width on every view (set by .fl-main), so switching between the
           memo feed and TODO never shifts the sidebar or reflows the page. */}
+      <ExtractBranch.Provider value={text => { session.add(text, undefined, 'outline'); void session.save() }}>
       <main className="fl-main">
         <div className="fl-column">
           <div className="fl-column-head">
@@ -722,6 +748,8 @@ export function FlomoApp({
                       {item.label}
                     </button>
                   ))}
+                  {session.restoreMemo && <button type="button" role="menuitem" className="fl-title-menu-item"
+                    onClick={() => { setMenuOpen(false); setTrash(true) }}>回收站</button>}
                 </div>
               ) : null}
             </div>
@@ -747,6 +775,7 @@ export function FlomoApp({
             ) : null}
           </div>
 
+          {session.drafts && <TabNotice drafts={session.drafts} />}
           {snapshot.offline ? (
             <div className="fl-notice">
               <span>
@@ -1318,6 +1347,7 @@ export function FlomoApp({
           ) : null}
         </div>
       </main>
+      </ExtractBranch.Provider>
     </div>
   )
 }

@@ -360,6 +360,10 @@ export async function openApp(url, options = {}) {
           if (sessionStorage.getItem('__flomoSessionBoot') === null) {
             localStorage.removeItem('__flomoFixtureWrites')
             localStorage.removeItem('flomo-sim:feed-page-size:v1')
+            // A new fixture has a new vault key. Don't simulate a concurrent
+            // writer with unreadable drafts from a previous browser run.
+            const draftPrefix = 'flomo-sim:draft:v1:' + encodeURIComponent(${JSON.stringify(data.owner + '/' + data.repo + '@')})
+            for (const key of Object.keys(localStorage)) if (key.startsWith(draftPrefix)) localStorage.removeItem(key)
             sessionStorage.setItem('__flomoSessionBoot', '1')
           }
           window.__flomoWrites = JSON.parse(localStorage.getItem('__flomoFixtureWrites') ?? '[]')

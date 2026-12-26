@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import {
   addChild, addressOf, branchMarkdown, deleteBranches, findAddress, flattenTokens, insertSibling, moveBranches,
@@ -13,7 +13,7 @@ import { appendToDay } from './diary-review.ts'
 import type { Bookmark } from './diary-review.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
-import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
+import { applyTextareaEdit, composing, handleEditorKey, handlePair } from './textarea-edit.ts'
 import { createFormatTools } from './format-tools.ts'
 import { diaryTagOf } from './views.ts'
 import { ImageLightbox, ImageZoomContext } from './ImageLightbox.tsx'
@@ -47,6 +47,7 @@ interface Props {
   endComposition: () => void
 }
 
+export const ExtractBranch = createContext<((text: string) => void) | null>(null)
 type Action = 'left' | 'right' | 'up' | 'down'
 
 /** Each item keeps browser text selection, IME and completion in its own field. */
@@ -145,6 +146,16 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
         onBlur={() => { setFocused(false); suggestions.close() }}
         onSelect={raw ? undefined : suggestions.sync}
         onCopy={copySelection} onCut={copySelection}
+        onDragOver={e => {
+          if (!raw && e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' }
+        }}
+        onDrop={e => {
+          if (raw || !e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          const el = e.currentTarget
+          if (el !== document.activeElement) el.setSelectionRange(el.value.length, el.value.length)
+          props.images.drop(e.dataTransfer, imageTarget(el))
+        }}
         onPaste={(e) => {
           if (!raw && props.images.paste(e, imageTarget(e.currentTarget))) {
             suggestions.close()
@@ -161,6 +172,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
         onKeyDown={(e) => {
           softBreak.current = e.shiftKey && e.key === 'Enter'
           if (composing(e) || (!raw && suggestions.handleKey(e))) return
+          if (!raw && handlePair(e, update)) return
           if ((e.ctrlKey || e.metaKey) && !['Enter', 'ArrowRight', 'z', 'y'].includes(e.key.length === 1 ? e.key.toLowerCase() : e.key)) {
             if (!raw) handleEditorKey(e, update, tools)
             return
@@ -185,6 +197,8 @@ interface Cursor extends NodeAddress { caret: number; zoom?: NodeAddress }
 
 export function OutlineEditor(props: Props) {
   const { drafts, slot, value, change, submit } = props
+  const extract = useContext(ExtractBranch)
+  const [annotation, setAnnotation] = useState<{ id: number; color: string; note: string }>()
   const diary = slot.startsWith('diary:')
   const tag = diary ? '#' + diaryTagOf(slot.slice(6)) : undefined
   const [frame, setFrame] = useState<Frame>(() => ({ value, selected: 1, doc: initial(value, tag) }))
@@ -752,6 +766,16 @@ export function OutlineEditor(props: Props) {
     return fraction < 0.3 ? 'before' : fraction > 0.7 ? 'after' : 'inside'
   }
   const selection = visible.includes(current) ? rows[current] : undefined
+  const maxLevel = index.slice(begin, end).reduce((n, item) => Math.max(n, item.depth - depth + 1), 1)
+  const showLevels = (levels: number) => {
+    const next = new Set(folds)
+    for (let i = begin; i < end; i++) {
+      const pos = index[i]!
+      if (pos.end > i + 1 && pos.depth === depth + levels - 1) next.add(rows[i]!.id)
+      else next.delete(rows[i]!.id)
+    }
+    setFolds(next)
+  }
   const canMove = batch.siblings && first >= 0 && visible.includes(first) && visible.includes(last)
   const links = selection && selection.kind !== 'block' ? flattenTokens(tokenizeInline(selection.text))
     .filter((t) => t.type === 'link' || t.type === 'memoref') : []
@@ -763,6 +787,13 @@ export function OutlineEditor(props: Props) {
   </>
   const operations = <>
     <button type="button" disabled={!batch.all.length} onClick={() => void copy(branchMarkdown(batch.all))}>复制分支</button>
+    {extract && <button type="button" disabled={!batch.all.length || props.images.busy} onClick={() => {
+      const text = branchMarkdown(batch.all)
+      if (!window.confirm('将所选分支复制为一篇独立的大纲笔记？原分支会保留。')) return
+      extract(text)
+      resetSelection()
+      setNotice('已复制到新大纲，可在全部笔记中查看。')
+    }}>另存为新大纲</button>}
     <button type="button" disabled={!batch.all.length} onClick={() => startAi('整理大纲')}>AI 整理大纲</button>
     <button type="button" disabled={!batch.all.length} onClick={() => startAi('提取待办')}>AI 提取待办</button>
     <button type="button" className="fl-outline-delete" disabled={!batch.all.length} onClick={remove}>
@@ -809,9 +840,11 @@ export function OutlineEditor(props: Props) {
             else { setPicking(true); setMenu(null); setDeleting(false) }
           }}>{picking ? '退出多选' : '多选'}</button>
           <button type="button" onClick={() => setFolds(new Set())}>全部展开</button>
-          <button type="button" onClick={() => setFolds(new Set(rows.flatMap((row, i) =>
-            i >= begin && i < end && index[i]!.depth === depth && index[i]!.end > i + 1 ? [row.id] : []
-          )))}>只看一级</button>
+          <button type="button" onClick={() => showLevels(1)}>只看一级</button>
+          {maxLevel > 2 && <select aria-label="折叠到指定层级" value="" onChange={e => showLevels(Number(e.target.value))}>
+            <option value="" disabled>更多层级</option>
+            {Array.from({ length: maxLevel - 2 }, (_, i) => <option key={i} value={i + 2}>显示到第 {i + 2} 级</option>)}
+          </select>}
           <button type="button" aria-pressed={hide} onClick={() => setHide(!hide)}>隐藏已完成</button>
         </div>
       </div>
@@ -882,12 +915,12 @@ export function OutlineEditor(props: Props) {
             }
             return (
               <div key={row.id} className="fl-outline-row" data-active={current === i} data-kind={row.kind}
-                data-level={row.level} data-branch={count > 0}
+                data-level={row.level} data-branch={count > 0} data-color={row.annotation?.color}
                 data-match={matched?.at === i ? 'current' : highlights.has(i) ? 'hit' : undefined}
                 data-lineage={lineage.has(i)} data-picked={picking && batchIds.has(row.id)}
                 onMouseEnter={() => setHover(i)}
                 onMouseDownCapture={(e) => {
-                  if (e.shiftKey && e.button === 0 && !(e.target instanceof HTMLInputElement)) {
+                  if (e.shiftKey && e.button === 0 && !(e.target instanceof HTMLInputElement) && !(e.target as Element).closest('.fl-annotation')) {
                     e.preventDefault()
                     choose(i, true)
                   }
@@ -938,7 +971,27 @@ export function OutlineEditor(props: Props) {
                     edit={(text, separate) => replace(i, { ...row, text }, true, separate)} keyDown={(event) => keyDown(event, i)} />
                   <OutlineImages row={row} readImage={props.readImage} edit={(text) => replace(i, { ...row, text }, true, true)} />
                   <OutlineOrigin row={row} open={props.onOpen} />
+                  {row.annotation?.note && <div className="fl-node-note">{row.annotation.note}</div>}
                   {showMenu && <div className="fl-day-actions fl-node-menu" role="group" aria-label="节点操作">
+                    {row.kind === 'list' && !!row.text.trim() && <button type="button" onClick={() => {
+                      setAnnotation({ id: row.id, color: row.annotation?.color ?? 'none', note: row.annotation?.note ?? '' })
+                    }}>标色和备注</button>}
+                    {annotation?.id === row.id && <div className="fl-annotation" onKeyDown={e => {
+                      e.stopPropagation()
+                      if (!e.nativeEvent.isComposing && e.key === 'Escape') setAnnotation(undefined)
+                    }}>
+                      <div>{Object.entries({ none: '无色', mint: '绿色', gold: '黄色', blue: '蓝色', rose: '粉色' }).map(([key, title]) =>
+                        <button key={key} type="button" data-color={key} aria-pressed={key === annotation.color}
+                          onClick={() => setAnnotation({ ...annotation, color: key })}>{title}</button>)}</div>
+                      <textarea rows={2} autoFocus aria-label="节点备注" placeholder="仅补充说明，留空可移除备注" value={annotation.note}
+                        onChange={e => setAnnotation({ ...annotation, note: e.target.value })} />
+                      <button type="button" onClick={() => {
+                        const { note, color } = annotation
+                        replace(i, { ...row, annotation: note.trim() || color !== 'none' ? { note: note.trim(), color } : undefined }, false, true)
+                        setAnnotation(undefined)
+                      }}>保存标注</button>
+                      <button type="button" onClick={() => setAnnotation(undefined)}>取消标注</button>
+                    </div>}
                     <button type="button" disabled={row.kind === 'block'} onClick={() => child(i)}>添加子项</button>
                     {row.task !== null && <button type="button" onClick={() => go(i)}>聚焦这一支</button>}
                     <button type="button" onClick={() => choose(i)}>多选此项</button>

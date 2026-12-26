@@ -8,6 +8,8 @@ import type { KdfParams, Sealed } from './crypto.ts'
 
 /** A single note, the unit flomo calls a MEMO. */
 export interface Memo {
+  /** Epoch milliseconds. Only present inside the encrypted recycle bin. */
+  deletedAt?: number
   /** Stable unique id, minted client-side. */
   id: string
   /** Raw markdown-ish body, tags included inline exactly as typed. */

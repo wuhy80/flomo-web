@@ -53,6 +53,7 @@ export const DATA_DIR = 'data'
 
 /** Directory holding encrypted media, sharded one day per subdirectory. */
 export const MEDIA_DIR = 'media'
+const TRASH_TTL = 30 * 86400000
 
 /** Longest image side accepted from paste or file pick, in pixels. */
 export const MEDIA_MAX_EDGE = 2048
@@ -522,7 +523,7 @@ export class FlomoVault {
     }
 
     this.dirty.clear()
-    return this.memos.size
+    return this.all().length
   }
 
   /**
@@ -530,7 +531,7 @@ export class FlomoVault {
    * @returns a fresh sorted array.
    */
   all(): Memo[] {
-    return [...this.memos.values()].sort((a, b) => {
+    return [...this.memos.values()].filter(m => m.deletedAt === undefined).sort((a, b) => {
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
       return a.createdAt < b.createdAt ? 1 : -1
     })
@@ -570,6 +571,7 @@ export class FlomoVault {
     if (problem !== null) throw new Error(problem)
     const key = tagKey(tag)
     for (const memo of this.memos.values()) {
+      if (memo.deletedAt !== undefined) continue
       const existing = memo.tags.find((name) => tagKey(name) === key)
       if (existing !== undefined) return { tag: existing, added: false }
     }
@@ -599,6 +601,7 @@ export class FlomoVault {
     let memos = 0
     let found = false
     for (const [id, memo] of this.memos) {
+      if (memo.deletedAt !== undefined) continue
       const original = memo.tags.find((name) => tagKey(name) === key)
       if (original === undefined) continue
       if (!found) {
@@ -904,7 +907,7 @@ export class FlomoVault {
    */
   edit(id: string, content: string, legacyMode?: Memo['editorMode']): Memo {
     const existing = this.memos.get(id)
-    if (!existing) throw new Error(`找不到 memo：${id}`)
+    if (!existing || existing.deletedAt !== undefined) throw new Error(`找不到 memo：${id}`)
     const updated: Memo = {
       ...existing,
       ...(!existing.editorMode && legacyMode ? { editorMode: legacyMode } : {}),
@@ -925,12 +928,42 @@ export class FlomoVault {
    */
   pin(id: string, pinned?: boolean): Memo {
     const existing = this.memos.get(id)
-    if (!existing) throw new Error(`找不到 memo：${id}`)
+    if (!existing || existing.deletedAt !== undefined) throw new Error(`找不到 memo：${id}`)
     const updated: Memo = { ...existing, pinned: pinned ?? !existing.pinned }
     if (!updated.pinned) delete updated.pinned
     this.memos.set(id, updated)
     this.markDirty(monthOf(existing.createdAt))
     return updated
+  }
+
+  /** Keep the record and its media references in the same encrypted shard.
+   * Moving in or out is a single write, even on a flaky connection. */
+  trash(id: string, now = Date.now()): boolean {
+    const memo = this.memos.get(id)
+    if (!memo || memo.deletedAt !== undefined) return false
+    this.memos.set(id, { ...memo, deletedAt: now })
+    this.markDirty(monthOf(memo.createdAt))
+    return true
+  }
+
+  trashed(now = Date.now()) {
+    return [...this.memos.values()].filter((memo): memo is Memo & { deletedAt: number } =>
+      memo.deletedAt !== undefined && memo.deletedAt > now - TRASH_TTL
+    ).sort((a, b) => b.deletedAt - a.deletedAt)
+  }
+
+  restore(id: string, now = Date.now()): boolean {
+    const memo = this.memos.get(id)
+    if (!memo || memo.deletedAt === undefined || memo.deletedAt <= now - TRASH_TTL) return false
+    const { deletedAt, ...active } = memo
+    this.memos.set(id, active)
+    this.markDirty(monthOf(active.createdAt))
+    return true
+  }
+
+  /** Never purge a live note, including from a stale dialog. */
+  purge(id: string): boolean {
+    return this.memos.get(id)?.deletedAt !== undefined && this.remove(id)
   }
 
   /**
@@ -1190,6 +1223,10 @@ export class FlomoVault {
    */
   async flush(): Promise<string[]> {
     if (!this.hasPendingWrites) return []
+    const cutoff = Date.now() - TRASH_TTL
+    for (const memo of this.memos.values()) {
+      if (memo.deletedAt !== undefined && memo.deletedAt <= cutoff) this.purge(memo.id)
+    }
 
     const run = async (): Promise<string[]> => {
       // Recomputed inside the chained run, so a flush queued behind another

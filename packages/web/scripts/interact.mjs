@@ -148,6 +148,18 @@ try {
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
   })()`)
   await expectEditor('[文档](https://example.org/)', 'a pasted URL links selected text')
+  await app.replaceText('.fl-composer textarea', '写作')
+  await app.evaluate('document.activeElement.select()')
+  await press('(')
+  await expectEditor('(写作)', 'paired punctuation wraps the selection')
+  await app.evaluate(`(() => {
+    const el = document.activeElement
+    el.select()
+    const data = new DataTransfer()
+    data.setData('text/html', '<h2>阅读</h2><p><strong>书目</strong>与<a href="https://example.org/">资料</a></p>')
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })()`)
+  await expectEditor('## 阅读\n\n**书目**与[资料](https://example.org/)', 'pasted web content becomes Markdown')
   await app.replaceText('.fl-composer textarea', '# 今天\n散步\n## 路线\n公园\n# 明天\n看书')
   await app.waitFor('!!document.querySelector(".fl-md-row .fl-fold")', 'foldable headings')
   await app.evaluate('document.querySelector(".fl-md-row .fl-fold").click()')
@@ -568,6 +580,26 @@ try {
   await app.clickLabel('展开计划')
   check(await app.evaluate('!!document.querySelector(".fl-memo-edit [data-done=true] .fl-outline-image")'),
     'the saved checkbox and fold state survive returning to the editor')
+  await app.evaluate('document.querySelector(".fl-memo-edit .fl-outline-grip").click()')
+  await app.clickLabel('标色和备注')
+  await app.clickLabel('绿色')
+  await app.replaceText('.fl-annotation textarea', '周末提醒')
+  await app.clickLabel('保存标注')
+  await app.waitFor('document.querySelector(".fl-memo-edit [data-color=mint] .fl-node-note")?.textContent === "周末提醒"',
+    'the annotation on the edited branch')
+  await app.evaluate('document.querySelector(".fl-memo-edit-actions .fl-button-primary").click()')
+  await app.waitFor('document.querySelector(".fl-outline-reader [data-color=mint] .fl-node-note")?.textContent === "周末提醒"',
+    'the saved annotation in the reader')
+  check(true, 'outline annotations look the same after saving')
+  await app.clickInMemo('周末提醒', '删除')
+  await app.clickLabel('确认移入回收站？')
+  await app.waitFor('!document.querySelector(".fl-outline-reader .fl-node-note")', 'the note to leave the feed')
+  await app.clickLabel('回收站')
+  await app.waitFor('document.querySelector(".fl-trash pre")?.textContent.includes("周末提醒")', 'readable trash contents')
+  await app.clickLabel('恢复笔记')
+  await app.clickLabel('关闭回收站')
+  await app.waitFor('document.querySelector(".fl-outline-reader .fl-node-note")?.textContent === "周末提醒"', 'restored outline')
+  check(true, 'the recycle bin restores the original outline and note')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

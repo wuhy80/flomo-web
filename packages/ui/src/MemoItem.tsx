@@ -25,7 +25,7 @@ import { useEditorImages } from './useEditorImages.tsx'
 import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
-import { clockOf, dayOf } from '@flomo/core'
+import { clockOf, dayOf, outlineText } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 import { MarkdownBody } from './MarkdownBody.tsx'
@@ -33,6 +33,7 @@ import { OutlineReader } from './OutlineView.tsx'
 import type { FoldState } from './outline-display.ts'
 
 export interface MemoItemProps {
+  recyclable?: boolean
   drafts?: EditorDrafts
   knownTags?: readonly TagStat[]
   recentMemos?: readonly Memo[]
@@ -105,6 +106,7 @@ function AttachedImage({
 }
 
 export function MemoItem({
+  recyclable,
   drafts,
   knownTags = [],
   recentMemos = [],
@@ -127,6 +129,7 @@ export function MemoItem({
   const editor = useEditorDraft(drafts, slot, memo.content)
   const insertion = useRef<{ before: string; after: string } | null>(null)
   const { value: draft, setValue: setDraft } = editor
+  const count = useMemo(() => outline ? outlineText(draft).length : draft.length, [outline, draft])
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuWrap = useRef<HTMLDivElement>(null)
@@ -264,7 +267,7 @@ export function MemoItem({
               tags={knownTags} memos={recentMemos} submit={commit}
               beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
           </> :
-            <MarkdownEditor header={header} field={editArea} value={draft} tools={tools} commit={commitDraft}
+            <MarkdownEditor header={header} field={editArea} value={draft} tools={tools} commit={commitDraft} dropImage={images.drop}
               drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
               readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick} onTagClick={onTagClick}>
               <textarea
@@ -319,7 +322,7 @@ export function MemoItem({
             />}
             {editor.status && <span className="fl-draft-status" role="status">{editor.status}</span>}
             <span className="fl-edit-count" aria-hidden="true">
-              {draft.length} 字
+              {count} 字{count >= 400 ? ' · 约 ' + Math.ceil(count / 400) + ' 分钟' : ''}
             </span>
             <span className="fl-memo-edit-actions">
               {imageError ? (
@@ -510,10 +513,10 @@ export function MemoItem({
               }
             }}
           >
-            {confirmingDelete ? '确认删除？' : '删除'}
+            {confirmingDelete ? (recyclable ? '确认移入回收站？' : '确认删除？') : '删除'}
           </button>
           <div className="fl-memo-menu-foot">
-            <div>字数统计：{memo.content.length}</div>
+            <div>字数统计：{outlineText(memo.content).length}</div>
             <div>编辑于 {dayOf(memo.updatedAt)}</div>
           </div>
         </div>

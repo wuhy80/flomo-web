@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { diffChars, diffLines } from 'diff'
+import { outlineText } from '@flomo/core'
 import type { EditorDrafts, Revision } from './editor-drafts.ts'
 import { diaryContent } from './editor-drafts.ts'
 import { diaryTagOf } from './views.ts'
@@ -13,16 +15,21 @@ export interface HistoryProps {
 }
 
 function comparison(a: string, b: string) {
-  const left = a.split('\n')
-  const right = b.split('\n')
-  let start = 0
-  let tail = 0
-  const length = Math.min(left.length, right.length)
-  while (start < length && left[start] === right[start]) start++
-  while (tail + start < length && left.at(-1 - tail) === right.at(-1 - tail)) tail++
-  return [left, right].map((lines, index) => <div key={index}>
+  // Align lines first. Bound character comparisons for very large rewrites.
+  const lines = diffLines(a, b, { maxEditLength: 600 }) ?? [
+    { value: a, removed: true, added: false }, { value: b, added: true, removed: false },
+  ]
+  const chunks = lines.flatMap((part, i) => {
+    if (part.added && lines[i - 1]?.removed) return []
+    const next = lines[i + 1]
+    if (!part.removed || !next?.added) return [part]
+    if (part.value.length + next.value.length > 10000) return [part, next]
+    return diffChars(part.value, next.value, { maxEditLength: 240 }) ?? [part, next]
+  })
+  return [false, true].map((index) => <div key={Number(index)}>
     <strong>{index ? '当前内容' : '历史版本'}</strong>
-    <pre>{lines.map((line, i) => <span data-changed={i >= start && i < lines.length - tail} key={i}>{line + '\n'}</span>)}</pre>
+    <pre>{chunks.map((part, i) => (index ? part.removed : part.added) ? null :
+      <span key={i} data-changed={!!(part.added || part.removed)}>{part.value}</span>)}</pre>
   </div>)
 }
 
@@ -31,30 +38,46 @@ export function History({ drafts, id, value, day, restore, busy }: HistoryProps)
   const [items, setItems] = useState<Revision[]>([])
   const [index, setIndex] = useState(0)
   const [confirm, setConfirm] = useState<'restore' | 'clear'>()
+  const [usage, setUsage] = useState('')
+  useEffect(() => drafts.subscribe(() => {
+    if (!dialog.current?.open) return
+    const fresh = drafts.history(id)
+    const chosen = items[index]
+    const found = fresh.findIndex(r => r.time === chosen?.time && r.text === chosen.text)
+    setIndex(Math.max(0, found))
+    setItems(fresh)
+    if (found < 0 || fresh.length !== items.length || fresh.some((r, i) =>
+      r.time !== items[i]?.time || r.text !== items[i]?.text)) setConfirm(undefined)
+    const { used, limit } = drafts.historyUsage()
+    setUsage(`已用 ${Math.ceil(used / 1000)} / ${limit / 1000} KB`)
+  }), [drafts, id, items, index])
   const old = items[index]
   const current = old && day ? diaryContent(value, diaryTagOf(day)) : value
+  const diff = useMemo(() => old && comparison(outlineText(old.text, true), outlineText(current, true)), [old?.text, current])
   return <>
     <button type="button" aria-label="版本历史" title="查看或恢复本机历史版本" onClick={() => {
       setItems(drafts.history(id))
       setConfirm(undefined)
       setIndex(0)
       dialog.current?.showModal()
+      void drafts.refreshHistory()
     }}>历史</button>
     <dialog ref={dialog} className="fl-history" aria-label="版本历史" onClose={() => setItems([])}>
       <header><strong>版本历史</strong>
         <button type="button" aria-label="关闭历史" onClick={() => dialog.current?.close()}>×</button>
       </header>
-      <p>本机加密保存最近 15 个版本，空间不足时会减少。自动保存按分钟合并。</p>
+      <p>本机加密保存，每篇最多 15 版。自动保存按分钟合并。{usage && '所有笔记共用，' + usage + '。'}</p>
+      {drafts.historyWarning && <div role="alert">{drafts.historyWarning}</div>}
       {old ? <>
         <select aria-label="选择版本" value={index} onChange={e => { setIndex(Number(e.target.value)); setConfirm(undefined) }}>
-          {items.map((item, i) => <option key={i} value={i}>{new Date(item.time).toLocaleString()} · {item.text.length} 字</option>)}
+          {items.map((item, i) => <option key={i} value={i}>{new Date(item.time).toLocaleString()} · {outlineText(item.text).length} 字</option>)}
         </select>
-        <div className="fl-version-diff">{comparison(old.text, current)}</div>
+        <div className="fl-version-diff">{diff}</div>
         <footer>
           <button type="button" onClick={() => {
             if (confirm !== 'clear') return setConfirm('clear')
             void drafts.forgetHistory(id)
-            setItems([])
+            setConfirm(undefined)
           }}>{confirm === 'clear' ? '确认清空本篇历史' : '清空本篇历史'}</button>
           <button type="button" disabled={busy || old.text === current} onClick={() => {
             if (confirm !== 'restore') return setConfirm('restore')

@@ -4,6 +4,7 @@ import { readNodeRef } from './node-reference.ts'
 
 /** Rows keep the original Markdown spelling. IDs only live for an editing session. */
 export interface OutlineRow {
+  annotation?: { color: string; note: string }
   id: number
   kind: 'list' | 'text' | 'heading' | 'block'
   indent: string
@@ -67,6 +68,19 @@ export function readOutline(value: string, diaryTag?: string): OutlineDocument {
       row.task = item.task
       const body = listContinuation(lines, i, item.indent, item.text)
       row.text = body.text
+      // Keep metadata on the same physical line, outside the editable title
+      // and any task origin. Unknown spellings stay literal user text.
+      const annotation = /(?:^| )<!--flomo-node:(mint|gold|blue|rose|none):([^<>\s]*)-->$/.exec(row.text)
+      if (annotation) {
+        try {
+          const note = decodeURIComponent(annotation[2]!)
+          if (annotationText({ color: annotation[1]!, note }).trimStart() === annotation[0].trimStart()) {
+            if (annotation.index === 0 && row.lead.endsWith(' ')) row.lead = row.lead.slice(0, -1)
+            row.annotation = { color: annotation[1]!, note }
+            row.text = row.text.slice(0, -annotation[0].length)
+          }
+        } catch { /* Preserve malformed markup. */ }
+      }
       // A carried task's origin is a clickable date, separate from the editable label.
       if (item.task !== null && row.text.endsWith(']')) {
         const last = tokenizeInline(row.text).at(-1)
@@ -82,12 +96,33 @@ export function readOutline(value: string, diaryTag?: string): OutlineDocument {
   return { before, after, rows }
 }
 
+function annotationText({ color, note }: NonNullable<OutlineRow['annotation']>) {
+  const text = note.replace(/[\uD800-\uDFFF]/gu, '\ufffd')
+  return ` <!--flomo-node:${color}:${encodeURIComponent(text).replaceAll('-', '%2D')}-->`
+}
+
+/** A readable projection for search and comparison. Restore from the original source. */
+export function outlineText(source: string, showColor = false): string {
+  if (!source.includes('<!--flomo-node:')) return source
+  const doc = readOutline(source)
+  const labels: Record<string, string> = { mint: '绿色', gold: '黄色', blue: '蓝色', rose: '粉色' }
+  for (const row of doc.rows) {
+    if (!row.annotation) continue
+    const { color, note } = row.annotation
+    if (showColor && labels[color]) row.tail += ' 〔' + labels[color] + '〕'
+    if (note) row.tail += '\n' + row.indent + '  ' + note.replaceAll('\n', '\n' + row.indent + '  ')
+    delete row.annotation
+  }
+  return writeOutline(doc)
+}
+
 export function writeOutline(doc: OutlineDocument): string {
   const lines = [...doc.before]
   for (const row of doc.rows) {
     const body = row.kind === 'list' ? row.text.replaceAll('\n', '  \n' + row.indent + '  ') : row.text
     const space = body && row.task !== null && row.lead.endsWith(']') ? ' ' : ''
-    lines.push(row.indent + row.lead + space + body + row.tail, ...row.blanks)
+    const annotation = row.annotation ? annotationText(row.annotation) : ''
+    lines.push(row.indent + row.lead + space + body + row.tail + annotation, ...row.blanks)
   }
   return [...lines, ...doc.after].join('\n')
 }

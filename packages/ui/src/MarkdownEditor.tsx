@@ -26,6 +26,7 @@ interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'on
   drafts?: EditorDrafts
   suggestions: ReactNode
   editTable: (offset: number, row: number, column: number) => void
+  dropImage: (data: DataTransfer, at?: number) => void
   children: ReactNode
 }
 
@@ -57,13 +58,15 @@ function linePosition(el: HTMLTextAreaElement, at: number) {
   return top
 }
 
-export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, children, ...actions }: Props) {
+export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, dropImage, children, ...actions }: Props) {
   const [preview, setPreview] = useState(false)
+  const [center, setCenter] = useState(() => drafts?.preference<boolean>('typewriter', false) === true)
   const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
   const live = inline && !preview
   const [selection, setSelection] = useState<number>()
   const [notice, setNotice] = useState('')
   const rendered = useRef<HTMLDivElement>(null)
+  const progress = useRef<HTMLProgressElement>(null)
   useEffect(() => {
     const el = field.current
     if (!el) return
@@ -198,10 +201,18 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   const syncScroll = () => {
     const el = field.current
     const view = rendered.current
-    if (!el || !view) return
-    const length = el.scrollHeight - el.clientHeight
-    if (length > 0) view.scrollTop = el.scrollTop / length * (view.scrollHeight - view.clientHeight)
+    if (!el || (!view && !progress.current)) return
+    const panel = markdownScroller(el)
+    const length = panel.scrollHeight - panel.clientHeight
+    const ratio = length > 0 ? Math.min(1, Math.max(0, panel.scrollTop / length)) : 0
+    if (progress.current) {
+      progress.current.hidden = length <= 1
+      progress.current.value = ratio
+      progress.current.title = '阅读进度 ' + Math.round(ratio * 100) + '%'
+    }
+    if (view) view.scrollTop = ratio * (view.scrollHeight - view.clientHeight)
   }
+  useLayoutEffect(() => { syncScroll() }, [value, live, preview, header.writing, center])
   useLayoutEffect(() => {
     const el = field.current
     const parent = el?.closest<HTMLElement>('.fl-md-source')
@@ -289,6 +300,12 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   }
   return <>
     <EditorMode {...header}>
+      {header.writing && live && <button type="button" aria-pressed={center} title="让当前行保持在屏幕中间"
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          setCenter(!center)
+          void drafts?.savePreference('typewriter', !center)
+          field.current?.focus({ preventScroll: true })
+        }}>打字机</button>}
       {value && <button type="button" title="查找与替换 (Ctrl+F)" aria-label="查找本篇" onClick={() => search(false)}>
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 4.5 4.5"/>
@@ -337,6 +354,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         </svg>
       </button>
     </EditorMode>
+    {value.length >= 400 && <progress ref={progress} className="fl-md-progress" aria-label="阅读进度" max={1} />}
     {find && <MarkdownFind value={value} {...find} jump={jump} commit={commit}
       close={() => { setFind(undefined); field.current?.focus({ preventScroll: true }) }} />}
     {notice && <span className="fl-draft-status" role="status">{notice}</span>}
@@ -350,7 +368,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll(); track() } }}>
         <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable}
-          resize={resize} rows={rows} commit={commit}>
+          resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}>
           {children}
         </MarkdownLive>
         {suggestions}

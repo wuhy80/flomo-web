@@ -24,6 +24,7 @@ interface Paging {
 }
 
 export interface FeedProps {
+  recyclable?: boolean
   paging?: Paging
   drafts?: MemoItemProps['drafts']
   recentMemos?: MemoItemProps['recentMemos']
@@ -94,6 +95,7 @@ function PageBar({ paging, total, dates, bottom = false }: {
  * @returns the feed element.
  */
 export function Feed({
+  recyclable,
   paging,
   drafts,
   recentMemos,
@@ -143,6 +145,7 @@ export function Feed({
       {ordered.slice(start, end).map((memo) => (
         <MemoItem
           key={memo.id}
+          recyclable={recyclable}
           drafts={drafts}
           recentMemos={recentMemos}
           knownTags={knownTags}

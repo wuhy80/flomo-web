@@ -59,6 +59,7 @@ export type SessionStatus =
 export interface SessionSnapshot {
   status: SessionStatus
   memos: readonly Memo[]
+  trashed?: readonly (Memo & { deletedAt: number })[]
   tags: readonly TagStat[]
   /**
    * The standalone TODO checklist, in stored order. Empty until the backend has
@@ -236,6 +237,8 @@ export interface FlomoSession {
   edit(id: string, content: string, legacyMode?: Memo['editorMode']): void
   /** Delete a memo. */
   remove(id: string): void
+  restoreMemo?(id: string): boolean
+  purgeMemo?(id: string): boolean
   /** Toggle or set a memo's pinned flag. */
   pin(id: string, pinned?: boolean): void
 

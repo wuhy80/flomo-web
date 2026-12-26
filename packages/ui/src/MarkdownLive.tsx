@@ -3,12 +3,15 @@ import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { MarkdownBody } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import { liveCaret, liveRange } from './markdown-live.ts'
-import { changeBlock, sectionEnd, tableCell } from './markdown-document.ts'
+import { changeBlock, sectionEnd, tableCell, shiftSection } from './markdown-document.ts'
 import type { LiveRow } from './markdown-live.ts'
 import { ImageSizeContext } from './ImageSize.tsx'
+import { moveImage } from './image-size.ts'
 import type { Resize } from './ImageSize.tsx'
 
 interface Props {
+  center: boolean
+  dropImage: (data: DataTransfer, at?: number) => void
   rows: LiveRow[]
   commit: (value: string, caret: number) => void
   enabled: boolean
@@ -39,6 +42,24 @@ const RenderedRow = memo(function RenderedRow({ source, line, indent, number, re
     <MarkdownBody editing activeCell={activeCell} content={source} readImage={readImage} onTaskToggle={() => check(line)} />
   </div>
 })
+
+/** Plain short paragraphs have a known height. Keep one spacer for each run
+ * far from the viewport. Rich blocks keep their own natural size and state. */
+function ParagraphRun({ first, count, children }: { first: number; count: number; children: () => ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
+  useLayoutEffect(() => {
+    const node = ref.current
+    if (!node || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting),
+      { root: node.parentElement, rootMargin: '850px 0px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+  return <div ref={ref} data-line={first} className="fl-md-run" style={visible ? undefined : { height: count + 'lh' }}>
+    {visible ? children() : null}
+  </div>
+}
 
 /** Hit testing uses the rendered text only. The caret itself is always placed
  * in the original source, even for a backward selection or a wrapped line. */
@@ -72,8 +93,23 @@ export function markdownScroller(field: HTMLTextAreaElement) {
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit }: Props) {
+export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, dropImage }: Props) {
   const panel = useRef<HTMLDivElement>(null)
+  const [columns, setColumns] = useState(12)
+  const long = enabled && rows.length > 240
+  useLayoutEffect(() => {
+    const el = panel.current
+    if (!el || !enabled) return
+    const measure = () => {
+      const size = parseFloat(getComputedStyle(el).fontSize)
+      setColumns(Math.max(0, Math.floor((el.clientWidth - 60) / (size * 1.15))))
+      if (center) el.style.setProperty('--typewriter-pad', Math.max(0, el.clientHeight / 2 - 15) + 'px')
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => { observer.disconnect(); el.style.removeProperty('--typewriter-pad') }
+  }, [center, enabled])
   const prefix = useRef<HTMLDivElement>(null)
   const clip = useRef<HTMLDivElement>(null)
   const measure = useRef<HTMLDivElement>(null)
@@ -82,6 +118,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   const [menu, setMenu] = useState<number>()
   const [cell, setCell] = useState<{ block: LiveRow; row: number; column: number }>()
   const moving = useRef<number>()
+  const picture = useRef<{ index: number; source: string }>()
   const drop = useRef<HTMLElement>()
   const clearDrop = () => {
     if (drop.current) delete drop.current.dataset.drop
@@ -158,7 +195,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     if (!active || !cursor.focused || !viewport || !frame || !node) return
     let top = frame.offsetTop
     let bottom = top + frame.offsetHeight
-    if (frame.offsetHeight > viewport.clientHeight) {
+    if (center || frame.offsetHeight > viewport.clientHeight) {
       // For a long paragraph or selection reveal just the moving end.
       const at = (field.current?.selectionDirection === 'backward' ? cursor.from : cursor.to) - start
       const range = node.ownerDocument!.createRange()
@@ -169,9 +206,10 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
       top += rect.top - frame.getBoundingClientRect().top - 4
       bottom = top + rect.height + 8
     }
-    if (top < viewport.scrollTop) viewport.scrollTop = top
+    if (center) viewport.scrollTop = (top + bottom - viewport.clientHeight) / 2
+    else if (top < viewport.scrollTop) viewport.scrollTop = top
     else if (bottom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = bottom - viewport.clientHeight
-  }, [active, cursor, field, start, current])
+  }, [active, cursor, field, start, current, center, columns])
 
   const place = (anchor: number, focus: number) => {
     const el = field.current
@@ -262,7 +300,24 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   }
   // Keep stable sibling keys when a dialog temporarily takes focus. Image
   // elements and their decrypted object URLs must survive the active row moving.
-  const content = enabled ? rows.slice(0, active ? first : rows.length).map(render) : []
+  const content: ReactNode[] = []
+  const ordinary = (r: LiveRow) => !r.indent && !r.prefix && !folded.has(r.line) &&
+    r.source.length <= columns && /^[\p{L}\p{N} ，。？！、：；,.!?…]*$/u.test(r.source)
+  const append = (start: number, end: number) => {
+    for (let i = start; i < end;) {
+      const row = rows[i]!
+      if (!long || !columns || !ordinary(row)) { content.push(render(row)); i++; continue }
+      const begin = i++
+      while (i < end && i - begin < 32 && ordinary(rows[i]!)) i++
+      const stop = i
+      if (stop - begin < 3) {
+        for (let j = begin; j < stop; j++) content.push(render(rows[j]!))
+      } else content.push(<ParagraphRun key={'run' + row.line} first={row.line} count={stop - begin}>
+        {() => rows.slice(begin, stop).map(render)}
+      </ParagraphRun>)
+    }
+  }
+  if (enabled) append(0, active ? first : rows.length)
   content.push(<div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active}>
         {active && <>
           <div ref={prefix} aria-hidden="true" className="fl-md-measure fl-md-prefix">{value.slice(0, start)}</div>
@@ -272,9 +327,14 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         </>}
         {children}
       </div>)
-  if (active) for (let i = last + 1; i < rows.length; i++) content.push(render(rows[i]!))
+  if (active) append(last + 1, rows.length)
+  const level = (delta: 1 | -1) => menu !== undefined && shiftSection(rows, menu, delta)
+  const shift = (delta: 1 | -1) => {
+    const next = level(delta)
+    if (next) { setMenu(undefined); setFolds(new Set()); commit(next.value, next.caret) }
+  }
   return (
-    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'}
+    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-center={center}
       onClick={enabled ? e => {
         const target = e.target as HTMLElement
         const line = Number(target.closest<HTMLElement>('.fl-md-row')?.dataset.line)
@@ -293,14 +353,26 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         setFolds(next)
       } : undefined}
       onDragStart={e => {
-        const grip = (e.target as Element).closest('.fl-grip')
-        if (!grip) return
-        const line = Number(grip.closest<HTMLElement>('.fl-md-row')?.dataset.line)
-        moving.current = rows.findIndex(r => r.line === line)
-        e.dataTransfer.setData('text/plain', rows[moving.current]!.source)
+        const target = e.target as Element
+        const tile = target.closest('.fl-image-size')
+        const node = target.closest<HTMLElement>('.fl-md-row')
+        if (!node || (!tile && !target.closest('.fl-grip'))) return
+        const from = rows.findIndex(r => r.line === Number(node.dataset.line))
+        if (from < 0) return
+        moving.current = from
+        if (tile) {
+          picture.current = { index: Array.from(node.querySelectorAll('.fl-image-size')).indexOf(tile), source: rows[from]!.source }
+          e.dataTransfer.clearData()
+          e.dataTransfer.setData('application/x-flomo-image', String(from))
+        } else e.dataTransfer.setData('text/plain', rows[from]!.source)
         e.dataTransfer.effectAllowed = 'move'
       }}
       onDragOver={e => {
+        if (moving.current === undefined && e.dataTransfer.types.includes('Files')) {
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'copy'
+          return
+        }
         if (moving.current === undefined) return
         e.preventDefault()
         const node = (e.target as Element).closest<HTMLElement>('.fl-md-row, .fl-md-clip')
@@ -311,17 +383,31 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         node.dataset.drop = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
       }}
       onDrop={e => {
+        if (moving.current === undefined && e.dataTransfer.types.includes('Files')) {
+          e.preventDefault()
+          dropImage(e.dataTransfer, point(e.target as Element, e.clientX, e.clientY) ?? field.current?.selectionEnd)
+          return
+        }
         if (moving.current === undefined) return
         e.preventDefault()
         const node = drop.current
         const at = rows.findIndex(r => r.line === Number(node?.dataset.line))
-        if (node && at >= 0) perform(moving.current, at + Number(node.dataset.drop === 'after'), 'move')
+        if (node && at >= 0) {
+          const dest = at + Number(node.dataset.drop === 'after')
+          const image = picture.current
+          if (!image) perform(moving.current, dest, 'move')
+          else if (image.source === rows[moving.current]?.source) {
+            const edit = moveImage(rows, moving.current, image.index, dest)
+            if (edit) { setFolds(new Set()); commit(edit.value, edit.caret) }
+          }
+        }
+        picture.current = undefined
         moving.current = undefined
         clearDrop()
       }}
-      onDragEnd={() => { moving.current = undefined; clearDrop() }}
+      onDragEnd={() => { moving.current = undefined; picture.current = undefined; clearDrop() }}
       onMouseDown={enabled ? (e) => {
-        if ((e.target as Element).closest('.fl-grip, .fl-inline-cell')) return
+        if ((e.target as Element).closest('.fl-grip, .fl-inline-cell, .fl-image-size img')) return
         if (cell) panel.current?.querySelector<HTMLInputElement>('.fl-inline-cell')?.blur()
         if (!(e.target as Element).closest('.fl-block-menu')) setMenu(undefined)
         if ((e.target as Element).closest('button, th, td, .fl-code-head')) e.preventDefault()
@@ -342,6 +428,10 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
       {enabled && menu !== undefined && rows[menu] && <div className="fl-block-menu"
         style={{ top: panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`)?.offsetTop ?? 0 }}>
         <button type="button" onClick={() => perform(menu, menu, 'copy')}>创建副本</button>
+        {/^ {0,3}#{1,6}\s/.test(rows[menu]!.source) && <>
+          <button type="button" disabled={!level(-1)} onClick={() => shift(-1)}>提升整节</button>
+          <button type="button" disabled={!level(1)} onClick={() => shift(1)}>降低整节</button>
+        </>}
         <button type="button" onClick={() => {
           if (window.confirm('删除选中段落及其下级内容？可撤销。')) perform(menu, menu, 'delete')
         }}>删除段落</button>

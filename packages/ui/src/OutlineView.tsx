@@ -83,7 +83,7 @@ export function OutlineReader(props: MarkdownBodyProps & {
     const count = info.end - at - 1
     const closed = count > 0 && folds.has(row.id)
     const toggle = () => changeFolds(closed ? folded.filter(([j]) => j !== at) : [...folded, [at, row.text]])
-    items.push(<div key={row.id} className="fl-outline-row" data-kind={row.kind} data-done={row.task === true}
+    items.push(<div key={row.id} className="fl-outline-row" data-kind={row.kind} data-done={row.task === true} data-color={row.annotation?.color}
       data-root={info.depth === 0} data-level={row.level} data-branch={count > 0} style={rowStyle(info.depth)}>
       <OutlineMarker row={row} count={count} folded={closed} toggle={toggle}
         check={() => props.onTaskToggle?.(lines[at]!)} />
@@ -91,6 +91,7 @@ export function OutlineReader(props: MarkdownBodyProps & {
         <OutlineCaption row={row} actions={props} />
         <OutlineImages row={row} readImage={props.readImage} />
         <OutlineOrigin row={row} open={props.onMemoOpen} />
+        {row.annotation?.note && <div className="fl-node-note">{row.annotation.note}</div>}
       </div>
       {closed && <button type="button" className="fl-outline-count" onClick={toggle}>{count} 项</button>}
     </div>)

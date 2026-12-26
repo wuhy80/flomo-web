@@ -10,6 +10,7 @@
  */
 
 import { tagKey } from './tags.ts'
+import { outlineText } from './outline.ts'
 import { dayOf } from './time.ts'
 import type { Memo } from './types.ts'
 
@@ -60,7 +61,7 @@ export function searchMemos(
   const results = memos.filter((memo) => {
     if (!matchesTag(memo)) return false
     if (query.day && dayOf(memo.createdAt) !== query.day) return false
-    if (needle && !memo.content.toLocaleLowerCase().includes(needle)) return false
+    if (needle && !outlineText(memo.content).toLocaleLowerCase().includes(needle)) return false
     return true
   })
   results.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))

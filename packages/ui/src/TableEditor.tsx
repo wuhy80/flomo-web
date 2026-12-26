@@ -17,6 +17,7 @@ import type { KeyboardEvent } from 'react'
 
 import { parseBlocks, stringifyTable, tableRangeAt } from '@flomo/core'
 import type { TableAlign, TableRange } from '@flomo/core'
+import { sheetRows } from './smart-edit.ts'
 
 /** One editable table as the grid sees it. */
 export interface TableDraft {
@@ -79,6 +80,27 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
   const [head, setHead] = useState<string[]>(draft.head)
   const [rows, setRows] = useState<string[][]>(draft.rows)
   const [align, setAlign] = useState<TableAlign[]>(draft.align)
+  const [widths, setWidths] = useState<number[]>([])
+  const [message, setMessage] = useState('')
+  const pasteGrid = (e: React.ClipboardEvent<HTMLTableElement>) => {
+    const input = e.target
+    if (!(input instanceof HTMLInputElement)) return
+    const grid = sheetRows(e.clipboardData.getData('text/plain'))
+    if (!grid) return
+    e.preventDefault()
+    const top = Number(input.dataset.r) + 1
+    const left = Number(input.dataset.c)
+    const size = Math.max(head.length, left + grid[0]!.length)
+    const old = [head, ...rows]
+    const height = Math.max(old.length, top + grid.length)
+    if (size * height > 10000) { setMessage('表格过大，请分批粘贴。'); return }
+    const result = Array.from({ length: height }, (_, i) =>
+      Array.from({ length: size }, (_, j) => grid[i - top]?.[j - left]?.replace(/\n/g, ' ') ?? old[i]?.[j] ?? ''))
+    setHead(result[0]!)
+    setRows(result.slice(1))
+    setAlign(Array.from({ length: size }, (_, i) => align[i] ?? null))
+    setMessage(`已填入 ${grid.length} 行 × ${grid[0]!.length} 列，确认后写入正文。`)
+  }
   const [ordering, setOrdering] = useState({ column: -1, ascending: false })
   const sort = (column: number) => {
     const ascending = ordering.column !== column || !ordering.ascending
@@ -129,6 +151,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
   const removeColumn = useCallback((column: number): void => {
     if (head.length <= 1) return
     setHead((current) => current.filter((_, at) => at !== column))
+    setWidths(current => current.filter((_, at) => at !== column))
     setAlign((current) => current.filter((_, at) => at !== column))
     setRows((current) => current.map((row) => row.filter((_, at) => at !== column)))
   }, [head.length])
@@ -184,11 +207,26 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
           </button>
         </header>
 
-        <table className="fl-table-grid">
+        <div className="fl-grid-scroll">
+        <table className="fl-table-grid" onPaste={pasteGrid} style={{ minWidth: head.reduce((sum, _, i) => sum + (widths[i] ?? 126), 35) }}>
           <thead>
             <tr>
               {head.map((heading, column) => (
-                <th key={column}>
+                <th key={column} style={{ width: widths[column] }}>
+                  <span className="fl-col-width" title="拖动调整编辑列宽，双击还原" onDoubleClick={() => setWidths([])}
+                    onPointerDown={e => {
+                      e.preventDefault()
+                      const bar = e.currentTarget
+                      const start = e.clientX
+                      const sizes = Array.from(bar.closest('tr')!.querySelectorAll('th:not(.fl-table-gutter)'), th => th.getBoundingClientRect().width)
+                      bar.setPointerCapture(e.pointerId)
+                      bar.onpointermove = event => {
+                        const next = sizes.slice()
+                        next[column] = Math.min(600, Math.max(116, sizes[column]! + event.clientX - start))
+                        setWidths(next)
+                      }
+                      bar.onlostpointercapture = () => { bar.onpointermove = null; bar.onlostpointercapture = null }
+                    }} />
                   <input
                     className="fl-table-cell"
                     autoFocus={cell?.row === 0 && cell.column === column}
@@ -268,6 +306,8 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
             ))}
           </tbody>
         </table>
+        </div>
+        <small role="status">{message || '可从 Excel 粘贴多格数据，拖动表头边线调整编辑列宽。'}</small>
 
         <footer className="fl-table-foot">
           <span className="fl-table-adds">

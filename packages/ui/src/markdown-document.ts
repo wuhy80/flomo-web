@@ -37,6 +37,21 @@ export function sectionEnd(rows: LiveRow[], index: number) {
   return end
 }
 
+export function shiftSection(rows: LiveRow[], index: number, amount: -1 | 1) {
+  if (!/^ {0,3}#{1,6}\s/.test(rows[index]?.source ?? '')) return null
+  const end = sectionEnd(rows, index)
+  const output = rows.map(r => r.source)
+  for (let i = index; i < end; i++) {
+    const src = output[i]!
+    const heading = /^( {0,3})(#{1,6})(?=\s)/.exec(src)
+    if (!heading) continue
+    const level = heading[2]!.length + amount
+    if (level < 1 || level > 6) return null
+    output[i] = heading[1] + '#'.repeat(level) + src.slice(heading[0].length)
+  }
+  return { value: output.join('\n'), caret: rows[index]!.start }
+}
+
 export function changeBlock(rows: LiveRow[], from: number, at: number, action: 'copy' | 'delete' | 'move') {
   if (!rows[from] || at < 0 || at > rows.length) return null
   const end = sectionEnd(rows, from)
