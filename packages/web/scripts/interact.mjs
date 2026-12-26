@@ -105,6 +105,7 @@ try {
   }
   await app.clickLabel('任务清单')
   await expectEditor('- [ ] ', 'a blank line starts a checklist and keeps focus')
+  check(await app.evaluate('!document.querySelector(".fl-mode-switch")'), 'a started Markdown draft cannot change type')
   await app.cdp.send('Input.insertText', { text: '计划' })
   await press('Enter')
   await press('Tab')
@@ -117,6 +118,21 @@ try {
   await press('ArrowDown')
   await press('Enter')
   check(await app.evaluate('document.activeElement.value.startsWith("@[")'), 'Enter accepts the memo reference')
+  await app.clearText('.fl-composer textarea')
+
+  await app.replaceText('.fl-composer textarea', '# 周记\n- [ ] 写总结\n## 下一步\n明天')
+  await app.clickLabel('实时预览')
+  await app.waitFor('document.querySelector(".fl-md-preview h2")?.textContent === "下一步"', 'live headings')
+  await app.evaluate('document.querySelector(".fl-md-preview .fl-task-box").click()')
+  await expectEditor('# 周记\n- [x] 写总结\n## 下一步\n明天', 'checking a preview task changes the correct source line')
+  await app.evaluate(`(() => {
+    const menu = document.querySelector('select[aria-label="跳转到标题"]')
+    menu.selectedIndex = 2
+    menu.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  check(await app.evaluate('document.activeElement.selectionStart === document.activeElement.value.indexOf("##")'),
+    'the contents menu jumps to the heading in the source')
+  await app.clickLabel('实时预览')
   await app.clearText('.fl-composer textarea')
 
   // ── type it the way a person does ──────────────────────────────────────────
@@ -239,6 +255,8 @@ try {
   const EDITED = `${MARKER}-已改`
   await app.clickInMemo(MARKER, '编辑')
   await app.replaceText('.fl-memo-edit textarea', '1. 第一项')
+  check(await app.evaluate('!document.querySelector(".fl-memo-edit .fl-mode-switch") && !!document.querySelector(".fl-memo-edit .fl-mode-icon[aria-label=Markdown]")'),
+    'the saved Markdown note shows a fixed type icon')
   await press('Enter')
   await expectEditor('1. 第一项\n2. ', 'the inline editor continues a numbered list')
   await app.replaceText('.fl-memo-edit textarea', EDITED)
@@ -328,8 +346,17 @@ try {
     'the synced diary reopens with its date and content',
   )
   const outline = '- 计划\n  - [ ] 复盘\n- 生活'
-  await app.replaceText(diary, outline)
+  check(await app.evaluate('!document.querySelector(".fl-composer-tall .fl-mode-switch")'), 'a saved diary has a fixed type')
+  await app.clickLabel('前一天')
   await app.clickLabel('大纲')
+  await app.evaluate(`(() => {
+    const data = new DataTransfer()
+    data.setData('text/plain', ${JSON.stringify(outline)})
+    document.querySelector('.fl-outline-field textarea').dispatchEvent(new ClipboardEvent('paste', {
+      clipboardData: data, bubbles: true, cancelable: true,
+    }))
+  })()`)
+  await app.waitFor('document.querySelectorAll(".fl-outline-row").length === 3', 'outline paste')
   await app.clickLabel('只看一级')
   check(await app.evaluate('document.querySelectorAll(".fl-outline-row").length === 2'), 'folding shows only roots')
   await app.clickLabel('聚焦计划')
@@ -343,10 +370,8 @@ try {
   await press('ArrowDown')
   await expectEditor('生活', 'ArrowDown at the end selects the next visible item')
   await press('Tab')
-  await app.clickLabel('Markdown')
-  check(await app.evaluate('document.querySelector(".fl-composer-tall textarea").value') === '- 计划\n  - [ ] 复盘\n  - 生活',
-    'Tab moves a whole branch and switching modes preserves hidden Markdown')
-  await app.clickLabel('大纲')
+  check(await app.evaluate('!document.querySelector(".fl-mode-switch") && document.querySelectorAll(".fl-outline-row[data-root=false]").length === 2'),
+    'Tab nests a branch and the outline has no mode switch')
   await app.clickLabel('只看一级')
   await app.clickLabel('查找')
   await app.replaceText('.fl-find input', '复盘')
@@ -386,11 +411,10 @@ try {
     'one undo restores the original branch')
   await app.clickLabel('关闭查找')
   await app.clickLabel('后一天')
-  await app.clickLabel('Markdown')
   await app.clickLabel('前一天')
   await app.waitFor('!!document.querySelector(".fl-composer-tall .fl-outline")', 'the first diary to reopen in outline mode')
   await app.clickLabel('后一天')
-  check(await app.evaluate('!!document.querySelector(".fl-composer-tall > textarea")'),
+  check(await app.evaluate('!!document.querySelector(".fl-composer-tall .fl-md-source textarea")'),
     'each diary restores its own editor mode')
   await app.clickLabel('前一天')
   await app.clickLabel('全部展开')
@@ -442,6 +466,8 @@ try {
   await app.waitFor('document.querySelector(".fl-memo-body .fl-task img")?.naturalWidth === 64',
     'the saved task image to render in the feed')
   check(true, 'the nested task still displays the image outside the editor')
+  check(await app.evaluate('!!document.querySelector(".fl-task img").closest(".fl-memo").querySelector(".fl-memo-head .fl-mode-icon[aria-label=大纲]")'),
+    'the outline card has a type icon in its timestamp row')
   check(await app.evaluate(taskLayout) === editingLayout, 'reading and editing share task indentation, type and image width')
   await app.clickLabel('折叠计划')
   check(await app.evaluate('!document.querySelector(".fl-memo-body .fl-task img")'), 'folding a saved branch hides the nested task')

@@ -231,9 +231,9 @@ export interface FlomoSession {
    * The web session returns the created memo immediately. Async hosts publish
    * it through the snapshot when their round trip completes.
    */
-  add(content: string, images?: string[]): Memo | void
+  add(content: string, images?: string[], editorMode?: Memo['editorMode']): Memo | void
   /** Replace a memo's body. */
-  edit(id: string, content: string): void
+  edit(id: string, content: string, legacyMode?: Memo['editorMode']): void
   /** Delete a memo. */
   remove(id: string): void
   /** Toggle or set a memo's pinned flag. */

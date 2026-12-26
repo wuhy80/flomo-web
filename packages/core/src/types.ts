@@ -12,6 +12,8 @@ export interface Memo {
   id: string
   /** Raw markdown-ish body, tags included inline exactly as typed. */
   content: string
+  /** Chosen once. Legacy memos may only have a device-local preference. */
+  editorMode?: 'markdown' | 'outline'
   /** ISO-8601 creation timestamp. */
   createdAt: string
   /** ISO-8601 last-edit timestamp. */

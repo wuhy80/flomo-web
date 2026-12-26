@@ -32,7 +32,9 @@ import { readNodeRef } from '@flomo/core'
 import type { Memo, NodeAddress } from '@flomo/core'
 
 import { Composer } from './Composer.tsx'
-import { memoModeSlot } from './editor-drafts.ts'
+import { memoEditorMode } from './editor-drafts.ts'
+import type { EditorModeName } from './editor-drafts.ts'
+import { ModeChoices } from './EditorMode.tsx'
 import { diaryTemplate, withTemplate } from './outline-settings.ts'
 import { readComposeDeepLink, readMemoDeepLink, readShareTarget } from './deep-link.ts'
 import { loadReviewScope, saveReviewScope } from './review-scope.ts'
@@ -413,7 +415,7 @@ export function FlomoApp({
   // The day's diary lives under one nested tag, so the tag view *is* the diary
   // page: clicking 日记 opens that tag, and the composer at the top — not an
   // inline editor on the card — is where the diary is written or changed. The
-  // first visit of the day creates the single memo; later visits reuse it (the
+  // first save of the day creates the single memo; later visits reuse it (the
   // earliest one if old data left more than one), so the button can never mint
   // a second diary for a day. The saved diary is not repeated as a card under
   // the composer; it is in the editor and in 全部 like any other memo.
@@ -424,17 +426,13 @@ export function FlomoApp({
     return diaryFor(snapshot.memos, view.tag) ?? null
   }, [view, snapshot.memos])
 
+  const [pendingTemplate, setPendingTemplate] = useState<{ slot: string; text: string }>()
   const handleDiary = useCallback(() => {
     const tag = diaryTagOf(dayOf(new Date()))
     const slot = `diary:${diaryDayOf(tag)}`
     if (!session.drafts?.get(slot) && !diaryFor(snapshot.memos, tag)) {
       const template = diaryTemplate(session.drafts, slot.slice(6))
-      const created = session.add(template.automatic ? withTemplate('', slot, template.text) : `#${tag}`)
-      if (created && session.drafts) {
-        void session.drafts.put(slot, {
-          value: created.content, base: '', submitted: { id: created.id, content: created.content },
-        })
-      }
+      if (template.automatic) setPendingTemplate({ slot, text: withTemplate('', slot, template.text) })
     }
     setView({ kind: 'tag', tag })
     setQuery('')
@@ -448,7 +446,7 @@ export function FlomoApp({
    * URL) gets one, with the day tag appended if the writer removed it.
    */
   const handleDiarySave = useCallback(
-    (content: string, base?: string) => {
+    (content: string, mode: EditorModeName, base?: string) => {
       if (view.kind !== 'tag' || diaryDayOf(view.tag) === null) return
       const slot = `diary:${diaryDayOf(view.tag)}`
       // The timer can fire after navigation. Re-read the day at commit time.
@@ -463,24 +461,23 @@ export function FlomoApp({
       const next = carriesTag ? content : isInsideFence(content, content.length)
         ? `#${view.tag}\n${content}`
         : `${content}\n#${view.tag}`
-      if (current && next !== current.content) session.edit(current.id, next)
-      const memo = current ?? session.add(next)
-      if (memo) session.drafts?.submitted(slot, memo.id, next)
+      if (current && next !== current.content) session.edit(current.id, next, mode)
+      const memo = current ?? session.add(next, undefined, mode)
+      if (memo && session.drafts) {
+        if (!current && !session.drafts.get(slot)) {
+          // A scheduled template can be the first edit, before a field is mounted.
+          void session.drafts.put(slot, { value: next, base: '', editorMode: mode, submitted: { id: memo.id, content: next } })
+        } else session.drafts.submitted(slot, memo.id, next)
+      }
       if (session.drafts) void session.save()
     },
     [session, view],
   )
 
   const handleAdd = useCallback(
-    (content: string) => {
-      const memo = session.add(content)
-      if (memo && session.drafts) {
-        const { drafts } = session
-        const slot = memoModeSlot(memo, session.getSnapshot().memos)
-        const outline = drafts.outlineMode(drafts.captureSlot)
-        if (outline !== drafts.outlineMode(slot)) void drafts.rememberMode(slot, outline)
-        drafts.submitted(drafts.captureSlot, memo.id, content)
-      }
+    (content: string, mode: EditorModeName) => {
+      const memo = session.add(content, undefined, mode)
+      if (memo && session.drafts) session.drafts.submitted(session.drafts.captureSlot, memo.id, content)
       // Writing is the common case, so pull the user back to the live feed if
       // they were browsing a tag or a review panel.
       setQuery('')
@@ -560,7 +557,7 @@ export function FlomoApp({
       drafts: session.drafts,
       recentMemos: snapshot.memos,
       knownTags: snapshot.tags,
-      onEdit: (id: string, content: string) => session.edit(id, content),
+      onEdit: (id: string, content: string, mode?: EditorModeName) => session.edit(id, content, mode),
       onRemove: (id: string) => {
         session.drafts?.discard(`memo:${id}`)
         session.drafts?.discard(`pref:outline-mode:memo:${id}`)
@@ -819,7 +816,16 @@ export function FlomoApp({
             </div>
           ) : null}
 
-          {view.kind === 'tag' && isDiaryView ? (
+          {pendingTemplate && pendingTemplate.slot === diarySlot && !diaryViewMemo && !session.drafts?.get(diarySlot) ? (
+            <section className="fl-composer fl-editor-mode" aria-label="新建日记">
+              <span>选择类型后自动套用日记模板</span>
+              <ModeChoices outline={!!session.drafts?.outlineMode(diarySlot)} choose={(mode) => {
+                handleDiarySave(pendingTemplate.text, mode, '')
+                setPendingTemplate(undefined)
+              }} />
+              <button type="button" onClick={() => setPendingTemplate(undefined)}>这次不用模板</button>
+            </section>
+          ) : view.kind === 'tag' && isDiaryView ? (
             <Composer
               // The first autosave creates an id. Keep the editor and caret in place.
               key={view.tag}
@@ -828,6 +834,7 @@ export function FlomoApp({
               onOpen={handleOpen}
               onLinkClick={handleLinkClick}
               draftSlot={diarySlot}
+              savedMode={diaryViewMemo ? memoEditorMode(diaryViewMemo, snapshot.memos, session.drafts) : undefined}
               drafts={session.drafts}
               autosave={session.drafts ? handleDiarySave : undefined}
               saveStatus={session.drafts ? diaryStatus : undefined}
@@ -1081,7 +1088,7 @@ export function FlomoApp({
               memos={snapshot.memos}
               tags={snapshot.tags.map((tag) => tag.tag)}
               onOpenSettings={() => setView({ kind: 'settings' })}
-              onSaveNote={(content) => session.add(content)}
+              onSaveNote={(content) => session.add(content, undefined, 'markdown')}
             />
           ) : null}
 

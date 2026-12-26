@@ -1,18 +1,44 @@
 import { useState } from 'react'
-import type { EditorDrafts } from './editor-drafts.ts'
+import type { ReactNode } from 'react'
+import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { emptyDiary } from './editor-drafts.ts'
 import { presets, templateBook, templateIndex, withTemplate } from './outline-settings.ts'
 
 interface Props {
   outline: boolean
-  change: (enabled: boolean) => void
+  choose?: (mode: EditorModeName) => void
+  children?: ReactNode
   busy?: boolean
   writing?: boolean
   toggleWriting?: () => void
   diary?: { drafts?: EditorDrafts; slot: string; value: string; setValue: (value: string) => void }
 }
 
-export function EditorMode({ outline, change, busy, diary, writing, toggleWriting }: Props) {
+export function ModeIcon({ outline }: { outline: boolean }) {
+  const title = outline ? '大纲' : 'Markdown'
+  return <span className="fl-mode-icon" role="img" aria-label={title} title={title} data-outline={outline}>
+    <svg viewBox="0 0 20 18" width="18" height="16" aria-hidden="true" fill="none" stroke="currentColor"
+      strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+      {outline ? <path d="M3 3h14M3 7v7h3M3 8h3m3 0h8M9 14h8" /> : <>
+        <rect x="1" y="2.5" width="18" height="13" rx="2.5"/>
+        <path d="M4 12V6l2.6 3.6L9 6v6m5-6v6m-2-2 2 2 2-2"/>
+      </>}
+    </svg>
+  </span>
+}
+
+export function ModeChoices({ choose, outline, busy }: Pick<Props, 'choose' | 'outline' | 'busy'>) {
+  return <div className="fl-mode-switch" role="group" aria-label="新建笔记类型" title="开始写作后，笔记类型将固定">
+    {(['markdown', 'outline'] as const).map((mode) => (
+      <button key={mode} type="button" disabled={busy} aria-pressed={outline === (mode === 'outline')}
+        aria-label={mode === 'outline' ? '大纲' : 'Markdown'} onClick={() => choose?.(mode)}>
+        <ModeIcon outline={mode === 'outline'} />{mode === 'outline' ? '大纲' : 'Markdown'}
+      </button>
+    ))}
+  </div>
+}
+
+export function EditorMode({ outline, choose, busy, diary, writing, toggleWriting, children }: Props) {
   const [book, setBook] = useState(() => templateBook(diary?.drafts))
   const [active, setActive] = useState(0)
   const text = book.bodies[active]!
@@ -30,20 +56,12 @@ export function EditorMode({ outline, change, busy, diary, writing, toggleWritin
     if (!diary || !text.trim() || !emptyDiary(diary.slot, diary.value)) return
     diary.setValue(withTemplate(diary.value, diary.slot, text))
     setOpen(false)
-    change(true)
   }
   return (
     <div className="fl-editor-mode">
-      <div className="fl-mode-switch" role="group" aria-label="编辑模式">
-        <button type="button" disabled={busy} aria-pressed={!outline} onClick={() => change(false)}>Markdown</button>
-        <button type="button" disabled={busy} aria-pressed={outline} onClick={() => change(true)}>
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path d="M2 3h12M2 8h2m3 0h7M2 13h2m3 0h7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-          </svg>
-          大纲
-        </button>
-      </div>
-      <div>
+      {choose ? <ModeChoices choose={choose} outline={outline} busy={busy} /> : <ModeIcon outline={outline} />}
+      <div className="fl-editor-actions">
+        {children}
         {diary && !writing && <button type="button" className="fl-template-toggle" aria-expanded={open}
           onClick={() => {
             if (!open) setActive(templateIndex(book, diary.slot.slice(6)))

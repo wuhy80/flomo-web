@@ -12,14 +12,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
-import { EditorMode } from './EditorMode.tsx'
+import { EditorMode, ModeIcon } from './EditorMode.tsx'
+import { MarkdownEditor } from './MarkdownEditor.tsx'
 import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { useEditorDraft } from './useEditorDraft.ts'
-import type { EditorDrafts } from './editor-drafts.ts'
-import { memoModeSlot } from './editor-drafts.ts'
+import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
+import { memoEditorMode } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
@@ -36,7 +37,7 @@ export interface MemoItemProps {
   recentMemos?: readonly Memo[]
   memo: Memo
   /** Commit an edited body. */
-  onEdit: (id: string, content: string) => void
+  onEdit: (id: string, content: string, mode?: EditorModeName) => void
   /** Delete the memo. */
   onRemove: (id: string) => void
   /** Toggle the pinned flag. */
@@ -118,26 +119,16 @@ export function MemoItem({
   onAddImage,
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
-  const [outline, setOutline] = useState(false)
   const [folded, changeFolds] = useState<FoldState>([])
   const slot = `memo:${memo.id}`
-  const modeSlot = useMemo(() => memoModeSlot(memo, recentMemos), [memo, recentMemos])
-  const readAsOutline = drafts?.outlineMode(modeSlot) ?? outline
+  const mode = useMemo(() => memoEditorMode(memo, recentMemos, drafts), [memo, recentMemos, drafts])
+  const outline = mode === 'outline'
   const editor = useEditorDraft(drafts, slot, memo.content)
   const { value: draft, setValue: setDraft } = editor
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuWrap = useRef<HTMLDivElement>(null)
   const editArea = useRef<HTMLTextAreaElement>(null)
-
-  // The edit box grows with its draft, exactly like the capture box does: an
-  // auto-height pass on every draft change, capped by the stylesheet.
-  useEffect(() => {
-    const el = editArea.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${el.scrollHeight}px`
-  }, [draft, editing, outline])
 
   // The more-menu closes on any click outside the card and resets its delete
   // confirmation, so abandoning the menu never leaves an armed delete behind.
@@ -200,14 +191,7 @@ export function MemoItem({
   const beginEdit = () => {
     editor.begin()
     images.clearError()
-    setOutline(readAsOutline)
     setEditing(true)
-  }
-
-  const switchMode = (enabled: boolean) => {
-    suggestions.close()
-    setOutline(enabled)
-    void drafts?.rememberMode(modeSlot, enabled)
   }
 
   const cancel = () => {
@@ -219,7 +203,7 @@ export function MemoItem({
     const next = trimMemo(draft)
     if (!next || busyImage) return
     if (next !== memo.content) {
-      onEdit(memo.id, next)
+      onEdit(memo.id, next, mode)
       drafts?.submitted(slot, memo.id, next)
     } else drafts?.discard(slot)
     setEditing(false)
@@ -240,9 +224,9 @@ export function MemoItem({
       if (flipped === null || flipped === target) return
       lines[line] = flipped
       const next = lines.join('\n')
-      if (next.length > 0) onEdit(memo.id, next)
+      if (next.length > 0) onEdit(memo.id, next, mode)
     },
-    [memo.content, memo.id, onEdit],
+    [memo.content, memo.id, onEdit, mode],
   )
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -260,30 +244,38 @@ export function MemoItem({
     return (
       <article className="fl-memo">
         <div className="fl-memo-edit">
-          <EditorMode outline={outline} change={switchMode} busy={busyImage} />
-          {outline ? <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts}
-            folded={folded} changeFolds={changeFolds}
-            onOpen={onOpen} onLinkClick={onLinkClick} images={images} readImage={readImage}
-            tags={knownTags} memos={recentMemos} submit={commit}
-            beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} /> : <textarea
-            ref={editArea}
-            value={draft}
-            autoFocus
-            onChange={(event) => {
-              setDraft(event.target.value)
-              suggestions.sync()
-            }}
-            onSelect={suggestions.sync}
-            onClick={suggestions.sync}
-            onBlur={suggestions.close}
-            onKeyDown={handleKeyDown}
-            onPaste={(e) => images.paste(e)}
-            aria-label="编辑 MEMO"
-          />}
-          {!outline && suggestions.menu}
+          {outline ? <>
+            <EditorMode outline={outline} />
+            <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts}
+              folded={folded} changeFolds={changeFolds}
+              onOpen={onOpen} onLinkClick={onLinkClick} images={images} readImage={readImage}
+              tags={knownTags} memos={recentMemos} submit={commit}
+              beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
+          </> :
+            <MarkdownEditor header={{ outline, busy: busyImage }} field={editArea} value={draft} tools={tools} commit={commitDraft}
+              readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick} onTagClick={onTagClick}>
+              <textarea
+                ref={editArea}
+                value={draft}
+                autoFocus
+                onChange={(event) => {
+                  setDraft(event.target.value)
+                  suggestions.sync()
+                }}
+                onSelect={suggestions.sync}
+                onClick={suggestions.sync}
+                onBlur={suggestions.close}
+                onKeyDown={handleKeyDown}
+                onPaste={(e) => images.paste(e)}
+                aria-label="编辑 MEMO"
+              />
+              {suggestions.menu}
+            </MarkdownEditor>}
           {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新，保存将使用当前草稿。取消可保留已保存版本。</div>}
           {images.input}
-          <div className="fl-memo-edit-bar">
+          <div className="fl-memo-edit-bar" onMouseDown={(e) => {
+            if ((e.target as Element).closest('button')) e.preventDefault()
+          }}>
             {!outline && <FormatToolsBar
               tools={tools}
               table={{ onClick: tableTool.openTable }}
@@ -512,6 +504,7 @@ export function MemoItem({
       ) : null}
 
       <div className="fl-memo-head">
+        <ModeIcon outline={outline} />
         {/* The full stamp sits on the card itself, the way flomo shows it. With
             no day headings above the feed, the date has to live on each note. */}
         <span className="fl-memo-stamp">
@@ -530,7 +523,7 @@ export function MemoItem({
       <div className="fl-memo-body" onClick={(event) => {
         if (event.detail >= 3 && !(event.target as Element).closest('button, input, a, [role=button]')) beginEdit()
       }}>
-        {readAsOutline
+        {outline
           ? <OutlineReader content={memo.content} folded={folded} changeFolds={changeFolds}
               onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />
           : <MarkdownBody content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}

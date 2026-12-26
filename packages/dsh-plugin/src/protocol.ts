@@ -77,7 +77,7 @@ export type FlomoAction =
   | { kind: 'create'; password: string }
   | { kind: 'recovery'; code: string }
   | { kind: 'lock' }
-  | { kind: 'add'; content: string; images?: string[] }
+  | { kind: 'add'; content: string; images?: string[]; editorMode?: Memo['editorMode'] }
   | { kind: 'edit'; id: string; content: string }
   | { kind: 'remove'; id: string }
   | { kind: 'pin'; id: string; pinned?: boolean }
@@ -134,7 +134,8 @@ export function parseAction(value: unknown): FlomoAction | undefined {
     }
     case 'add': {
       const content = str('content')
-      return content ? { kind: 'add', content } : undefined
+      const mode = str('editorMode')
+      return content ? { kind: 'add', content, ...(mode === 'markdown' || mode === 'outline' ? { editorMode: mode } : {}) } : undefined
     }
     case 'edit': {
       const id = str('id')

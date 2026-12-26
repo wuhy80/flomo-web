@@ -21,10 +21,15 @@ export function useEditorSuggestions(
     const { value, selectionStart: caret } = el
     const memo = memoFragmentAtCaret(value, caret)
     const tag = tagFragmentAtCaret(value, caret)
+    // A heading command can fire input just after its #, before the final
+    // caret position is restored. Don't open the tag menu over the toolbar.
+    const heading = tag && !tag.query && /^ {0,3}#{1,6}[ \t]/.test(
+      value.slice(value.lastIndexOf('\n', caret - 1) + 1, caret + 7),
+    )
     const inAddress = memo && followsEmailName(value, memo.start)
     const next = memo && !inAddress && !memo.query.startsWith('[') && !isInsideFence(value, caret)
       ? { ...memo, kind: '@' as const }
-      : tag ? { ...tag, kind: '#' as const } : null
+      : tag && !heading ? { ...tag, kind: '#' as const } : null
     // Browsers may emit select on keyup even when ArrowDown didn't move the caret.
     if (fragment?.start === next?.start && fragment?.kind === next?.kind && fragment?.query === next?.query) return
     setActive(0)

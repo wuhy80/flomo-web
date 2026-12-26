@@ -456,7 +456,7 @@ export class FlomoHostService {
         return
 
       case 'add':
-        this.requireVault().add(action.content)
+        this.requireVault().add(action.content, undefined, action.editorMode)
         this.scheduleAutoSave()
         return
 

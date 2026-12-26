@@ -11,6 +11,7 @@
  */
 
 import { tagStats } from '@flomo/core'
+import type { Memo } from '@flomo/core'
 import type { FlomoSession, SessionSnapshot, SessionStatus } from '@flomo/ui'
 
 import { API_PREFIX } from '../protocol.ts'
@@ -240,10 +241,10 @@ export class HostFlomoSession implements FlomoSession {
   }
 
   /** {@inheritDoc FlomoSession.add} */
-  add(content: string, images?: string[]): void {
+  add(content: string, images?: string[], editorMode?: Memo['editorMode']): void {
     // The host protocol carries text only for now; image refs ride along so a
     // future host half can pick them up without another interface change.
-    void this.act({ kind: 'add', content, ...(images ? { images } : {}) })
+    void this.act({ kind: 'add', content, ...(images ? { images } : {}), ...(editorMode ? { editorMode } : {}) })
   }
 
   /** {@inheritDoc FlomoSession.addImage} */

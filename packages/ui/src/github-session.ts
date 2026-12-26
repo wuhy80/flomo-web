@@ -499,8 +499,8 @@ export class GitHubVaultSession implements FlomoSession {
   }
 
   /** {@inheritDoc FlomoSession.add} */
-  add(content: string, images?: string[]): Memo {
-    return this.mutate((vault) => vault.add(content, images))
+  add(content: string, images?: string[], editorMode?: Memo['editorMode']): Memo {
+    return this.mutate((vault) => vault.add(content, images, editorMode))
   }
 
   /** {@inheritDoc FlomoSession.addTag} */
@@ -529,8 +529,8 @@ export class GitHubVaultSession implements FlomoSession {
   }
 
   /** {@inheritDoc FlomoSession.edit} */
-  edit(id: string, content: string): void {
-    this.mutate((vault) => vault.edit(id, content))
+  edit(id: string, content: string, legacyMode?: Memo['editorMode']): void {
+    this.mutate((vault) => vault.edit(id, content, legacyMode))
   }
 
   /** {@inheritDoc FlomoSession.remove} */

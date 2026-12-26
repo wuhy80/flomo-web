@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { EditorDrafts } from './editor-drafts.ts'
+import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { emptyDiary } from './editor-drafts.ts'
 import { trimMemo } from './format-tools.ts'
 
@@ -10,6 +10,7 @@ export function useEditorDraft(
   slot: string,
   initial: string,
   autosave?: (text: string, base: string) => void,
+  editorMode?: EditorModeName,
 ) {
   const existing = drafts?.get(slot)
   const restored = existing && !existing.submitted ? existing : undefined
@@ -43,13 +44,13 @@ export function useEditorDraft(
       setStatus('')
       return
     }
-    const entry = { value: text, base: base.current }
+    const entry = { value: text, base: base.current, ...(editorMode ? { editorMode } : {}) }
     setStatus('正在保存草稿…')
     void drafts.put(slot, entry).then((ok) => {
       if (drafts.get(slot) === entry) setStatus(ok ? '草稿已存本机' : '草稿仅保留在当前页面')
     })
     schedule(text, entry.base)
-  }, [drafts, initial, slot, schedule])
+  }, [drafts, initial, slot, schedule, editorMode])
 
   const reset = useCallback(() => {
     drafts?.discard(slot)

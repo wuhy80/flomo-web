@@ -18,6 +18,7 @@ import type { KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode } from './EditorMode.tsx'
+import { MarkdownEditor } from './MarkdownEditor.tsx'
 import { DiaryTools } from './DiaryTools.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import { appendToDay } from './diary-review.ts'
@@ -26,14 +27,11 @@ import { createFormatTools, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { useEditorDraft } from './useEditorDraft.ts'
-import type { EditorDrafts } from './editor-drafts.ts'
+import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
 import type { Memo, TagStat } from '@flomo/core'
-
-/** Largest height the textarea grows to before it starts scrolling. */
-const MAX_HEIGHT = 320
 
 export interface ComposerProps {
   navigation?: DiaryNavigation
@@ -41,10 +39,11 @@ export interface ComposerProps {
   onLinkClick?: (name: string) => void
   drafts?: EditorDrafts
   draftSlot?: string
-  autosave?: (text: string, base: string) => void
+  savedMode?: EditorModeName
+  autosave?: (text: string, mode: EditorModeName, base: string) => void
   saveStatus?: string
   /** Called with the trimmed body on commit; images live in the body itself. */
-  onSubmit: (content: string) => void
+  onSubmit: (content: string, mode: EditorModeName) => void
   /** Uploads one image and resolves to its media ref. */
   onAddImage: (bytes: Uint8Array, mime: string) => Promise<string>
   readImage?: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
@@ -94,6 +93,7 @@ export function Composer({
   onLinkClick,
   drafts,
   draftSlot = 'capture',
+  savedMode,
   autosave,
   saveStatus,
   onSubmit,
@@ -110,19 +110,22 @@ export function Composer({
   tall = false,
   keepValueOnSubmit = false,
 }: ComposerProps): React.ReactElement {
-  const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', autosave)
+  const [choice, setChoice] = useState<EditorModeName>(() =>
+    drafts?.get(draftSlot)?.editorMode ?? (drafts?.outlineMode(draftSlot) ? 'outline' : 'markdown'))
+  const mode = savedMode ?? choice
+  const outline = mode === 'outline'
+  const saveDraft = useMemo(() => autosave
+    ? (text: string, base: string) => autosave(text, mode, base) : undefined, [autosave, mode])
+  const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', saveDraft, mode)
   const { value, setValue, sent } = draft
-  const [outline, setOutline] = useState(() => !!navigation?.target || !!drafts?.outlineMode(draftSlot))
   const [writing, setWriting] = useState(false)
   const day = draftSlot.slice(6)
-  useEffect(() => {
-    if (navigation?.target) setOutline(true)
-  }, [navigation?.target])
-  const switchMode = (enabled: boolean) => {
-    setOutline(enabled)
+  const choose = !savedMode && !value && !draft.conflict ? (next: EditorModeName) => {
+    setChoice(next)
     suggestions.close()
-    void drafts?.rememberMode(draftSlot, enabled)
-  }
+    if (!tall) void drafts?.rememberMode(draftSlot, next === 'outline')
+    requestAnimationFrame(() => textarea.current?.focus())
+  } : undefined
   const textarea = useRef<HTMLTextAreaElement>(null)
   const diaryInsertion = useRef<{ before: string; after: string } | null>(null)
 
@@ -137,9 +140,9 @@ export function Composer({
   const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos)
   const images = useEditorImages(onAddImage, textarea, commitValue)
   const { busy: busyImage, error: imageError } = images
-  const applyDiaryEdit = (next: string, opensOutline = false) => {
+  const applyDiaryEdit = (next: string) => {
     if (next === value) return
-    if (outline || opensOutline) {
+    if (outline) {
       diaryInsertion.current = { before: value, after: next }
       setValue(next)
     } else {
@@ -149,14 +152,6 @@ export function Composer({
   }
   const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
   const tableTool = useTableTool(() => textarea.current, commitValue)
-  const resize = useCallback(() => {
-    const el = textarea.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`
-  }, [])
-
-  useEffect(resize, [value, resize, outline])
 
   // A shared link or annotation appends once to a recovered draft.
   const lastPreset = useRef<string>()
@@ -172,7 +167,7 @@ export function Composer({
     const field = textarea.current
     if (!field) return
     if (autoFocus) field.focus()
-    if (!tall || !drafts) return
+    if (!tall || !drafts || navigation?.target) return
     const saved = drafts.preference<{ caret: number; scroll: number; context: string } | null>('markdown:' + draftSlot, null)
     if (saved && field.value.slice(Math.max(0, saved.caret - 12), saved.caret + 12) === saved.context) {
       field.setSelectionRange(saved.caret, saved.caret)
@@ -190,25 +185,19 @@ export function Composer({
   const submit = useCallback(async () => {
     const text = trimMemo(value)
     if (text.length === 0 || disabled || busyImage) return
-    onSubmit(text)
+    onSubmit(text, mode)
     images.clearError()
+    suggestions.close()
     if (keepValueOnSubmit) {
       // The text *is* the saved document: leave it in place and just keep the
       // caret where it is for the next sentence.
-      requestAnimationFrame(() => {
-        textarea.current?.focus()
-        resize()
-      })
+      requestAnimationFrame(() => textarea.current?.focus())
       return
     }
     sent()
-    suggestions.close()
     // Re-focus after React commits the cleared value, so the caret never jumps.
-    requestAnimationFrame(() => {
-      textarea.current?.focus()
-      resize()
-    })
-  }, [value, disabled, busyImage, onSubmit, resize, keepValueOnSubmit, sent, suggestions.close])
+    requestAnimationFrame(() => textarea.current?.focus())
+  }, [value, mode, disabled, busyImage, onSubmit, keepValueOnSubmit, sent, suggestions.close])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing(event) || suggestions.handleKey(event)) return
@@ -220,6 +209,8 @@ export function Composer({
     handleEditorKey(event, setValue, tools)
   }
   const canSend = value.trim().length > 0 && !disabled && !busyImage
+  const header = { outline, choose, busy: busyImage, writing, toggleWriting: () => setWriting(!writing),
+    diary: tall ? { drafts, slot: draftSlot, value, setValue: applyDiaryEdit } : undefined }
 
   return (
     <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'} data-writing={writing}
@@ -233,41 +224,44 @@ export function Composer({
           applyDiaryEdit(text)
           return true
         }} />}
-      <EditorMode outline={outline} change={switchMode} busy={busyImage} writing={writing}
-        toggleWriting={() => setWriting(!writing)}
-        diary={tall ? { drafts, slot: draftSlot, value, setValue: (next) => applyDiaryEdit(next, true) } : undefined} />
-      {outline ? <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
-        insertion={diaryInsertion} images={images} readImage={readImage}
-        navigation={navigation} onOpen={onOpen} onLinkClick={onLinkClick} writing={writing}
-        tags={knownTags} memos={recentMemos} submit={() => void submit()}
-        beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} /> : <textarea
-        ref={textarea}
-        value={value}
-        onChange={(event) => {
-          setValue(event.target.value)
-          suggestions.sync()
-        }}
-        onKeyDown={handleKeyDown}
-        onCompositionStart={draft.onCompositionStart}
-        onCompositionEnd={draft.onCompositionEnd}
-        onClick={suggestions.sync}
-        onSelect={suggestions.sync}
-        onBlur={(e) => {
-          suggestions.close()
-          if (!tall || !drafts) return
-          const field = e.currentTarget
-          const caret = field.selectionEnd
-          void drafts.savePreference('markdown:' + draftSlot, {
-            caret, scroll: field.scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
-          })
-        }}
-        onPaste={(e) => images.paste(e)}
-        placeholder={placeholder}
-        aria-label="记录一条 MEMO"
-        spellCheck={false}
-      />}
-
-      {!outline && suggestions.menu}
+      {outline ? <>
+        <EditorMode {...header} />
+        <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
+          insertion={diaryInsertion} images={images} readImage={readImage}
+          navigation={navigation} onOpen={onOpen} onLinkClick={onLinkClick} writing={writing}
+          tags={knownTags} memos={recentMemos} submit={() => void submit()}
+          beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} />
+      </> :
+        <MarkdownEditor header={header} field={textarea} value={value} tools={tools} commit={commitValue}
+          navigation={navigation} readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick}>
+          <textarea
+            ref={textarea}
+            value={value}
+            onChange={(event) => {
+              setValue(event.target.value)
+              suggestions.sync()
+            }}
+            onKeyDown={handleKeyDown}
+            onCompositionStart={draft.onCompositionStart}
+            onCompositionEnd={draft.onCompositionEnd}
+            onClick={suggestions.sync}
+            onSelect={suggestions.sync}
+            onBlur={(e) => {
+              suggestions.close()
+              if (!tall || !drafts) return
+              const field = e.currentTarget
+              const caret = field.selectionEnd
+              void drafts.savePreference('markdown:' + draftSlot, {
+                caret, scroll: field.scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
+              })
+            }}
+            onPaste={(e) => images.paste(e)}
+            placeholder={placeholder}
+            aria-label="记录一条 MEMO"
+            spellCheck={false}
+          />
+          {suggestions.menu}
+        </MarkdownEditor>}
       {draft.conflict && (
         <div className="fl-notice" role="alert">
           已保存的日记有更新，已暂停自动同步。手动保存将使用当前草稿。
@@ -282,7 +276,10 @@ export function Composer({
       )}
       {images.input}
 
-      <div className="fl-composer-bar">
+      <div className="fl-composer-bar" onMouseDown={(e) => {
+        // Keep a completion menu from closing on blur and moving the button before mouseup.
+        if ((e.target as Element).closest('button')) e.preventDefault()
+      }}>
         {!outline && <FormatToolsBar
           tools={tools}
           table={{ onClick: tableTool.openTable }}

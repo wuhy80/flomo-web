@@ -80,6 +80,7 @@ function coerceMemo(value: unknown, now: Date, problems: string[]): Memo | null 
     // hand-edited or foreign file must not be able to desynchronise the index
     // from the body it is supposed to describe.
     tags: parseTags(content),
+    ...((record.editorMode === 'markdown' || record.editorMode === 'outline') ? { editorMode: record.editorMode } : {}),
     ...(record['pinned'] === true ? { pinned: true } : {}),
   }
 }

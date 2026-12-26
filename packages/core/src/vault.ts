@@ -634,11 +634,12 @@ export class FlomoVault {
    * @param images - media refs from {@link FlomoVault.addImage}, in order.
    * @returns the stored memo.
    */
-  add(content: string, images?: string[]): Memo {
+  add(content: string, images?: string[], editorMode?: Memo['editorMode']): Memo {
     const now = new Date().toISOString()
     const memo: Memo = {
       id: this.newId(),
       content,
+      ...(editorMode ? { editorMode } : {}),
       createdAt: now,
       updatedAt: now,
       tags: parseTags(content),
@@ -901,11 +902,12 @@ export class FlomoVault {
    * @returns the updated memo.
    * @throws when the id is unknown.
    */
-  edit(id: string, content: string): Memo {
+  edit(id: string, content: string, legacyMode?: Memo['editorMode']): Memo {
     const existing = this.memos.get(id)
     if (!existing) throw new Error(`找不到 memo：${id}`)
     const updated: Memo = {
       ...existing,
+      ...(!existing.editorMode && legacyMode ? { editorMode: legacyMode } : {}),
       content,
       tags: parseTags(content),
       updatedAt: new Date().toISOString(),

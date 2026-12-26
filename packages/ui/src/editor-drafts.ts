@@ -1,8 +1,11 @@
 import type { CacheArea, FlomoVault, Memo } from '@flomo/core'
 import { diaryDayOf, diaryFor, diaryTagOf } from './views.ts'
 
+export type EditorModeName = NonNullable<Memo['editorMode']>
+
 export interface EditorDraft {
   value: string
+  editorMode?: EditorModeName
   /** The version the author started from. Never auto-replace a different version. */
   base: string
   submitted?: { id: string; content: string }
@@ -17,6 +20,11 @@ export function memoModeSlot(memo: Memo, memos: readonly Memo[]) {
     if (day && diaryFor(memos, tag)?.id === memo.id) return 'diary:' + day
   }
   return 'memo:' + memo.id
+}
+
+export function memoEditorMode(memo: Memo, memos: readonly Memo[], drafts?: EditorDrafts): EditorModeName {
+  if (memo.editorMode === 'markdown' || memo.editorMode === 'outline') return memo.editorMode
+  return drafts?.outlineMode(memoModeSlot(memo, memos)) ? 'outline' : 'markdown'
 }
 
 // Capture slots rotate on submit. The next blank box keeps its own last choice.
@@ -81,7 +89,9 @@ export class EditorDrafts {
           if (!day && base === `#${tag}`) base = ''
         }
         // An interrupted submit can be recovered even after closing the tab.
-        this.entries.set(slot, { value: draft.value, base })
+        const { editorMode } = draft
+        this.entries.set(slot, { value: draft.value, base,
+          ...(editorMode === 'markdown' || editorMode === 'outline' ? { editorMode } : {}) })
       } catch {
         // A corrupt backup or an old vault's ciphertext must never prevent unlocking.
       }
