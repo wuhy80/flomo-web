@@ -38,6 +38,8 @@ export type { OutlineDocument, OutlineRow, OutlinePosition, OutlineMove } from '
 export { addChild, selectedBranches, branchMarkdown, moveBranches } from './outline-operations.ts'
 export { nodeRef, readNodeRef, addressOf, findAddress } from './node-reference.ts'
 export type { NodeAddress } from './node-reference.ts'
+export { findInOutline, replaceInOutline } from './outline-search.ts'
+export type { OutlineMatch } from './outline-search.ts'
 
 export { stringifyTable, tableRangeAt } from './tables.ts'
 export type { TableRange } from './tables.ts'

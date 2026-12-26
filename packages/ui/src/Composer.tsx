@@ -125,6 +125,7 @@ export function Composer({
   const [busyImage, setBusyImage] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const diaryInsertion = useRef<{ before: string; after: string } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
   const commitValue = useCallback(
@@ -136,6 +137,16 @@ export function Composer({
     [setValue],
   )
   const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos)
+  const applyDiaryEdit = (next: string, opensOutline = false) => {
+    if (next === value) return
+    if (outline || opensOutline) {
+      diaryInsertion.current = { before: value, after: next }
+      setValue(next)
+    } else {
+      // Route a whole import through a single native text edit for Ctrl/Cmd+Z.
+      commitValue(next, next.length)
+    }
+  }
   const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
   const tableTool = useTableTool(() => textarea.current, commitValue)
   const resize = useCallback(() => {
@@ -330,16 +341,17 @@ export function Composer({
         if (writing && e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented) setWriting(false)
       }}>
       {tall && navigation && !writing && <DiaryTools day={day} text={value} memos={recentMemos} drafts={drafts}
-        navigation={navigation} busy={busyImage} append={(extra) => {
+        navigation={navigation} busy={busyImage} apply={applyDiaryEdit} append={(extra) => {
           const text = appendToDay({ day, text: value }, extra)
           if (text === null) return false
-          setValue(text)
+          applyDiaryEdit(text)
           return true
         }} />}
       <EditorMode outline={outline} change={switchMode} busy={busyImage} writing={writing}
         toggleWriting={() => setWriting(!writing)}
-        diary={tall ? { drafts, slot: draftSlot, value, setValue } : undefined} />
+        diary={tall ? { drafts, slot: draftSlot, value, setValue: (next) => applyDiaryEdit(next, true) } : undefined} />
       {outline ? <OutlineEditor slot={draftSlot} value={value} change={setValue} drafts={drafts}
+        insertion={diaryInsertion}
         navigation={navigation} onOpen={onOpen} onLinkClick={onLinkClick} writing={writing}
         tags={knownTags} memos={recentMemos} submit={() => void submit()}
         beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} /> : <textarea

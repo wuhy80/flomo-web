@@ -199,6 +199,27 @@ export function tokenizeInline(content: string): InlineToken[] {
   return tokens
 }
 
+/** Preserve raw links, code, dates and references when replacing text in bulk.
+ * Use match offsets directly, since serializing a token can normalize its markup. */
+export function protectedInlineSpans(text: string, offset = 0): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  for (const match of text.matchAll(inlinePattern())) {
+    const start = offset + match.index!
+    const end = start + match[0].length
+    const tag = match[15]
+    if (tag !== undefined) {
+      if (tag.startsWith('日记/')) spans.push([start, start + 1 + tag.replace(TRAILING_PUNCTUATION, '').length])
+    } else if (match[1] !== undefined || match[2] !== undefined || match[5] !== undefined ||
+               match[7] !== undefined || match[11] !== undefined || match[14] !== undefined) {
+      spans.push([start, end])
+    } else {
+      const inner = match[3] ?? match[8] ?? match[9] ?? match[10] ?? match[12] ?? match[13]
+      if (inner) spans.push(...protectedInlineSpans(inner, start + match[0].indexOf(inner)))
+    }
+  }
+  return spans
+}
+
 /**
  * Source spans of every tag token in a piece of text.
  *

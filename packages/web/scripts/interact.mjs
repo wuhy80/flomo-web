@@ -366,6 +366,24 @@ try {
   await app.clickLabel('任务')
   check(await app.evaluate('document.querySelector(".fl-day-hit")?.textContent.includes("复盘") === true'),
     'the review includes tasks from the active day')
+  await app.clickLabel('导出筛选结果')
+  check(await app.evaluate('document.querySelector(".fl-day-panel textarea").value.includes("- [ ] 计划 › 复盘")'),
+    'the task export includes its project and checkbox')
+  await app.clickLabel('返回筛选')
+  await app.clickLabel('关闭汇总')
+  await app.clickLabel('查找')
+  await app.replaceText('.fl-find input', '复盘')
+  await app.clickLabel('替换')
+  await app.replaceText('.fl-find input[type=text]', '回顾')
+  await app.clickLabel('全部替换')
+  check(await app.evaluate('document.querySelector(".fl-outline-snippet mark")?.textContent === "复盘"'),
+    'replace all waits for confirmation')
+  await app.clickLabel('确认替换 1 处')
+  check(await app.evaluate('!!document.querySelector("textarea[aria-label=\\"大纲项 回顾\\"]")'),
+    'the confirmed replacement updates the label')
+  await app.clickLabel('撤销')
+  check(await app.evaluate('!!document.querySelector("textarea[aria-label=\\"大纲项 复盘\\"]")'),
+    'one undo restores the original branch')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)
