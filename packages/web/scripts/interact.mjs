@@ -856,6 +856,9 @@ try {
   const editingLayout = await app.evaluate(taskLayout)
   await app.clickLabel('保存日记')
   await app.clickLabel('全部')
+  // The saved diary can be beyond the lazy-load margin on narrow screens.
+  await app.waitFor('!!document.querySelector(".fl-memo-body .fl-task .fl-outline-image")', 'saved image tile')
+  await app.evaluate('document.querySelector(".fl-memo-body .fl-task .fl-outline-image").scrollIntoView({block:"center"})')
   await app.waitFor('document.querySelector(".fl-memo-body .fl-task img")?.naturalWidth === 64',
     'the saved task image to render in the feed')
   check(true, 'the nested task still displays the image outside the editor')

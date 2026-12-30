@@ -181,6 +181,7 @@ export {
   DATA_DIR,
   FlomoVault,
   HEADER_FILE,
+  readVaultFiles,
   VaultExistsError,
   VaultHeaderError,
   WrongPasswordError,
@@ -194,6 +195,8 @@ export type { ExternalMediaStore, R2Config } from './r2.ts'
 
 export type {
   CreatedVault,
+  LoadProgress,
+  VaultFiles,
   ReinitializedVault,
   TagAddResult,
   TagRemoveResult,

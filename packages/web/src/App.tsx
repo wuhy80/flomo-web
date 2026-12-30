@@ -194,9 +194,8 @@ export function App(): React.ReactElement {
   }, [])
 
   const handleDisconnect = useCallback(() => {
-    // Drop the cached ciphertext too: it is harmless, but "clear this device's
-    // credentials" leaving blobs behind would be surprising.
-    session?.clearCache()
+    // The remembered vault key, encrypted drafts and offline copies all belong to this device.
+    session?.resetLocal()
     clearConfig()
     setConfig(null)
     setEditing(false)
@@ -317,7 +316,7 @@ export function App(): React.ReactElement {
               </button>
             </div>
             <p className="fl-recovery-hint">
-              断开只会清除这台设备上保存的 token，仓库里的笔记不受影响。
+              断开会清除本机凭据、当前库的缓存和本机草稿。请先保存草稿，仓库里的笔记不受影响。
             </p>
           </div>
         )

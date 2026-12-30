@@ -25,6 +25,7 @@ interface Paging {
 
 export interface FeedProps {
   heading?: string
+  readOnly?: boolean
   recyclable?: boolean
   paging?: Paging
   drafts?: MemoItemProps['drafts']
@@ -96,6 +97,7 @@ function PageBar({ paging, total, dates, bottom = false }: {
  * @returns the feed element.
  */
 export function Feed({
+  readOnly,
   recyclable,
   paging,
   drafts,
@@ -121,8 +123,8 @@ export function Feed({
   const dates = useMemo(() => count > 1 ? pageDates(ordered, size) : [], [ordered, size, count])
   useEffect(() => {
     // A deletion or a stale bookmark can leave the requested page past the end.
-    if (paging && paging.page !== page) paging.change(page, paging.size, true)
-  }, [paging, page])
+    if (!readOnly && paging && paging.page !== page) paging.change(page, paging.size, true)
+  }, [paging, page, readOnly])
 
   const firstId = ordered[start]?.id
   useEffect(() => {
@@ -160,6 +162,7 @@ export function Feed({
       {ordered.slice(start, end).map((memo) => (
         <MemoItem
           key={memo.id}
+          readOnly={readOnly}
           recyclable={recyclable}
           drafts={drafts}
           recentMemos={recentMemos}

@@ -39,7 +39,7 @@ import {
   seal,
   CHECK_PLAINTEXT,
 } from './crypto.ts'
-import type { GitHubDirEntry } from './github.ts'
+import type { GitHubDirEntry, GitHubFile } from './github.ts'
 import { EXTERNAL_MEDIA_PREFIX, isExternalMediaRef } from './r2.ts'
 import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, collectCompleted, flattenTodos, insertAfterTodoAt, reopenAncestors, TODO_FILE, updateTodoAt } from './todos.ts'
@@ -87,6 +87,60 @@ export interface TextStore {
   /** Media support. Omitted by simple stores; the vault reads media only when asked. */
   readBlob?(path: string): Promise<{ bytes: Uint8Array; sha: string } | null>
   writeBlob?(path: string, bytes: Uint8Array, options: { sha?: string; message: string }): Promise<string>
+}
+
+/** A complete encrypted load. Missing optional documents are recorded explicitly. */
+export interface VaultFiles {
+  months: Record<string, GitHubFile>
+  todo: GitHubFile | null
+  tags: GitHubFile | null
+}
+
+export type LoadProgress = (done: number, total: number, hits: number) => void
+
+/** Bound both the number of live requests and the peak working set during decryption. */
+async function mapMonths<T>(months: string[], task: (month: string) => Promise<T>): Promise<T[]> {
+  let next = 0
+  const results: T[] = []
+  async function worker() {
+    while (next < months.length) {
+      const i = next++
+      try {
+        results[i] = await task(months[i]!)
+      } catch (error) {
+        next = months.length
+        throw error
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, months.length) }, worker))
+  return results
+}
+
+/** Always re-list: a deleted month must disappear even when all other SHAs match. */
+export async function readVaultFiles(
+  store: TextStore, cached?: VaultFiles, progress?: LoadProgress,
+): Promise<VaultFiles> {
+  const [entries, todo, tags] = await Promise.all([
+    store.listDir(DATA_DIR), store.readText(TODO_FILE), store.readText(TAGS_FILE),
+  ])
+  const files = new Map(entries.filter(e => /^\d{4}-\d{2}\.json$/.test(e.name))
+    .map(e => [e.name.slice(0, 7), e]))
+  const months = [...files.keys()].sort().reverse()
+  let done = 0
+  let hits = 0
+  progress?.(0, months.length, 0)
+  const pairs = await mapMonths(months, async month => {
+    const entry = files.get(month)!
+    const previous = cached?.months[month]
+    const hit = !!entry.sha && previous?.sha === entry.sha
+    const file = hit ? previous : await store.readText(entry.path)
+    if (!file) throw new VaultHeaderError(`分片 ${entry.name} 已变更，请重新同步。`)
+    if (hit) hits++
+    progress?.(++done, months.length, hits)
+    return [month, file] as const
+  })
+  return { months: Object.fromEntries(pairs), todo, tags }
 }
 
 /** Raised when a vault already exists where one was about to be created. */
@@ -202,7 +256,7 @@ export class FlomoVault {
   private readonly header: VaultHeader
   private readonly key: CryptoKey
   private readonly rawKey: Uint8Array
-  private readonly memos = new Map<string, Memo>()
+  private memos = new Map<string, Memo>()
   private readonly shardShas = new Map<string, string>()
   // A later edit to the same month must survive an earlier, slower upload.
   private readonly dirty = new Map<string, number>()
@@ -342,8 +396,8 @@ export class FlomoVault {
    * @throws {VaultHeaderError} when the repository holds no usable vault.
    * @throws {WrongPasswordError} when the password is wrong.
    */
-  static async open(store: TextStore, password: string): Promise<FlomoVault> {
-    const file = await store.readText(HEADER_FILE)
+  static async open(store: TextStore, password: string, headerFile?: GitHubFile): Promise<FlomoVault> {
+    const file = headerFile ?? await store.readText(HEADER_FILE)
     if (!file) throw new VaultHeaderError('仓库里没有 vault.json。')
     const header = parseHeader(file.text)
     const raw = await deriveRawKey(password, header.kdf)
@@ -360,8 +414,9 @@ export class FlomoVault {
   static async openWithRecovery(
     store: TextStore,
     recoveryCode: string,
+    headerFile?: GitHubFile,
   ): Promise<FlomoVault> {
-    const file = await store.readText(HEADER_FILE)
+    const file = headerFile ?? await store.readText(HEADER_FILE)
     if (!file) throw new VaultHeaderError('仓库里没有 vault.json。')
     const header = parseHeader(file.text)
     return FlomoVault.finishOpen(store, rawKeyFromRecoveryCode(recoveryCode), header)
@@ -474,64 +529,54 @@ export class FlomoVault {
    * and tag aggregation trivially correct.
    * @returns how many memos were loaded.
    */
-  async loadAll(): Promise<number> {
-    const entries = await this.store.listDir(DATA_DIR)
-    this.memos.clear()
-    this.shardShas.clear()
+  async loadAll(progress?: LoadProgress): Promise<number> {
+    return this.loadFiles(await readVaultFiles(this.store, undefined, progress))
+  }
 
-    const shardFiles = entries
-      .filter((entry) => /^\d{4}-\d{2}\.json$/.test(entry.name))
-      .sort((a, b) => (a.name < b.name ? 1 : -1))
-
-    for (const entry of shardFiles) {
-      const month = entry.name.replace(/\.json$/, '')
-      const file = await this.store.readText(entry.path)
-      if (!file) continue
+  /** Authenticate a complete snapshot before replacing any part of the active view. */
+  async loadFiles(files: VaultFiles, progress?: LoadProgress): Promise<number> {
+    const months = Object.keys(files.months).sort().reverse()
+    let done = 0
+    const shards = await mapMonths(months, async month => {
+      const file = files.months[month]!
       const shard = parseShard(file.text, month)
-      const plain = await openSealed(this.key, { iv: shard.iv, ct: shard.ct })
-      const parsed = JSON.parse(plain) as Memo[]
-      for (const memo of parsed) this.memos.set(memo.id, memo)
-      this.shardShas.set(month, file.sha)
+      const plain = await openSealed(this.key, shard)
+      const memos = JSON.parse(plain) as Memo[]
+      if (!Array.isArray(memos)) throw new VaultHeaderError('分片内容无法识别。')
+      progress?.(++done, months.length, 0)
+      return { month, memos, sha: file.sha }
+    })
+
+    const tasks = files.todo
+      ? parseTodoPlain(await openSealed(this.key, parseTodoDocument(files.todo.text)))
+      : []
+    let tags: string[] = []
+    if (files.tags) {
+      const doc = JSON.parse(files.tags.text)
+      if (doc?.v !== 1 || !isSealed(doc)) throw new VaultHeaderError('tags.json 结构无法识别。')
+      const list: unknown = JSON.parse(await openSealed(this.key, doc))
+      if (Array.isArray(list)) tags = list.filter((item): item is string => typeof item === 'string')
     }
 
-    // The checklist rides along with the same full load: one small document, so
-    // an absent file simply means an empty list.
-    this.todoItems = []
-    this.removedTodos = []
+    const memos = new Map<string, Memo>()
+    for (const shard of shards) {
+      for (const memo of shard.memos) memos.set(memo.id, memo)
+    }
+    this.memos = memos
+    this.shardShas.clear()
+    for (const shard of shards) this.shardShas.set(shard.month, shard.sha)
+    this.todoItems = reopenAncestors(tasks.filter(todo => !todo.removed))
+    this.removedTodos = tasks.filter(todo => todo.removed)
     this.todoHistory = []
-    this.todoSha = null
+    this.todoSha = files.todo?.sha ?? null
     this.todosDirty = false
-    const todoFile = await this.store.readText(TODO_FILE)
-    if (todoFile) {
-      const doc = parseTodoDocument(todoFile.text)
-      const plain = await openSealed(this.key, { iv: doc.iv, ct: doc.ct })
-      const tasks = parseTodoPlain(plain)
-      this.todoItems = reopenAncestors(tasks.filter((todo) => !todo.removed))
-      this.removedTodos = tasks.filter((todo) => todo.removed)
-      this.todoSha = todoFile.sha
-    }
-
-    // The tag vocabulary is an optional sealed document too: a vault that never
-    // used the tag manager has neither the file nor any missing-tag warnings.
-    this.manualTags = []
-    this.tagsSha = null
+    this.manualTags = tags
+    this.tagsSha = files.tags?.sha ?? null
     this.tagsDirty = false
-    const tagsFile = await this.store.readText(TAGS_FILE)
-    if (tagsFile) {
-      const doc = JSON.parse(tagsFile.text) as Partial<{ v: number; iv: string; ct: string }>
-      if (doc.v !== 1 || typeof doc.iv !== 'string' || typeof doc.ct !== 'string') {
-        throw new VaultHeaderError('tags.json 结构无法识别。')
-      }
-      const plain = await openSealed(this.key, { iv: doc.iv, ct: doc.ct })
-      const list = JSON.parse(plain) as unknown
-      if (Array.isArray(list)) {
-        this.manualTags = list.filter((item): item is string => typeof item === 'string')
-      }
-      this.tagsSha = tagsFile.sha
-    }
-
     this.dirty.clear()
-    return this.all().length
+    let count = 0
+    for (const memo of memos.values()) if (memo.deletedAt === undefined) count++
+    return count
   }
 
   /**
@@ -742,27 +787,12 @@ export class FlomoVault {
    * @throws {DecryptError} when the ciphertext does not authenticate.
    */
   async readImage(ref: string): Promise<{ bytes: Uint8Array; mime: string }> {
-    let payload: Uint8Array
-    if (isExternalMediaRef(ref)) {
-      if (this.externalMedia === null) {
-        throw new VaultHeaderError('这张图片存在对象存储里，但本设备还没配置。')
-      }
-      payload = await this.externalMedia.get(ref)
-    } else {
-      if (this.store.readBlob === undefined) {
-        throw new Error('当前存储不支持图片。')
-      }
-      if (!/^[\d-]+\/[\w.-]+$/.test(ref) || ref.includes('..')) {
-        throw new VaultHeaderError(`图片引用不合法：${ref}`)
-      }
-      const file = await this.store.readBlob(`${MEDIA_DIR}/${ref}`)
-      if (file === null) throw new VaultHeaderError('图片不存在，可能已被删除。')
-      payload = file.bytes
-    }
-    return this.openImagePayload(payload)
+    const { bytes } = await this.readStoredPayload(ref)
+    return this.openImagePayload(bytes)
   }
 
-  private async openImagePayload(payload: Uint8Array) {
+  /** Authenticate an encrypted image from the local cache or its backing store. */
+  async openImagePayload(payload: Uint8Array) {
     let parsed: { v?: number; mime?: string; iv?: string; ct?: string }
     try {
       parsed = JSON.parse(new TextDecoder().decode(payload)) as typeof parsed

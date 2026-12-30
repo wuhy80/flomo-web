@@ -23,7 +23,7 @@ export function OutlineMarker({ row, count, folded, toggle, check, zoom }: {
   count: number
   folded: boolean
   toggle: () => void
-  check: () => void
+  check?: () => void
   zoom?: () => void
 }) {
   const label = rowLabel(row)
@@ -38,7 +38,7 @@ export function OutlineMarker({ row, count, folded, toggle, check, zoom }: {
       ? <button className="fl-outline-dot" type="button" onClick={zoom} title="聚焦这一支" aria-label={`聚焦${label}`}>{mark}</button>
       : <span className="fl-outline-dot" aria-hidden="true">{mark}</span>)}
     {row.task !== null && <label className="fl-outline-check" onClick={(e) => e.stopPropagation()}>
-      <input type="checkbox" checked={row.task} aria-label={label}
+      <input type="checkbox" checked={row.task} disabled={!check} aria-label={label}
         title={row.task ? '标记为未完成' : '标记为完成'} onChange={check} />
     </label>}
   </>
@@ -86,7 +86,7 @@ export function OutlineReader(props: MarkdownBodyProps & {
     items.push(<div key={row.id} className="fl-outline-row" data-kind={row.kind} data-done={row.task === true} data-color={row.annotation?.color}
       data-root={info.depth === 0} data-level={row.level} data-branch={count > 0} style={rowStyle(info.depth)}>
       <OutlineMarker row={row} count={count} folded={closed} toggle={toggle}
-        check={() => props.onTaskToggle?.(lines[at]!)} />
+        check={props.onTaskToggle ? () => props.onTaskToggle?.(lines[at]!) : undefined} />
       <div className={row.task === null ? 'fl-outline-content' : 'fl-outline-content fl-task'}>
         <OutlineCaption row={row} actions={props} />
         <OutlineImages row={row} readImage={props.readImage} />

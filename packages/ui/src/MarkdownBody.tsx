@@ -10,12 +10,13 @@
  */
 
 import type * as React from 'react'
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useId, useMemo, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 
 import { calloutHeader, headingLabel, parseBlocks, quoteParts, readNodeRef, tokenizeInline } from '@flomo/core'
 import type { InlineToken, ListItem } from '@flomo/core'
 
+import { useVaultImage } from './useVaultImage.ts'
 import { ImageZoom, useImageZoom } from './ImageLightbox.tsx'
 import { ExportImage } from './export-context.ts'
 import { ImageSize } from './ImageSize.tsx'
@@ -444,30 +445,7 @@ function MediaImage({
   alt: string
   readImage: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
 }): React.ReactElement {
-  const [src, setSrc] = useState<string | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
-
-  useEffect(() => {
-    let revoked: string | null = null
-    let live = true
-    readImage(mediaRef)
-      .then(({ bytes, mime }) => {
-        if (!live) return
-        revoked = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mime }))
-        setSrc(revoked)
-      })
-      .catch((reason: unknown) => {
-        if (!live) return
-        // Keep the session's own words: "存在对象存储里但没配置" and "图片不存在"
-        // need completely different fixes, and a shared "加载失败" hides which one.
-        setFailure(reason instanceof Error ? reason.message : String(reason))
-      })
-    return () => {
-      live = false
-      if (revoked !== null) URL.revokeObjectURL(revoked)
-    }
-  }, [mediaRef, readImage])
-
+  const { src, failure, placeholder } = useVaultImage(mediaRef, readImage)
   if (failure !== null) {
     return (
       <span className="fl-md-img fl-media-failed" title={failure}>
@@ -475,7 +453,7 @@ function MediaImage({
       </span>
     )
   }
-  if (src === null) return <span className="fl-md-img fl-media-loading" aria-label={alt} />
+  if (src === null) return <span ref={placeholder} className="fl-md-img fl-media-loading" aria-label={alt} />
   return <ZoomableImage src={src} alt={alt} />
 }
 

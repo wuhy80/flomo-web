@@ -18,6 +18,8 @@ import {
   dailyReview,
   dayOf,
   exportFilename,
+  flattenTodos,
+  lessonDay,
   memosToJson,
   memosToMarkdown,
   outgoingLinks,
@@ -181,7 +183,14 @@ export function FlomoApp({
     session.drafts?.savedDrafts ?? (() => undefined),
     () => undefined,
   )
-  useTodoReminders(snapshot.todos, snapshot.status === 'unlocked')
+  const preview = !!snapshot.preview
+  useTodoReminders(snapshot.todos, snapshot.status === 'unlocked' && !preview)
+  useEffect(() => {
+    if (!preview || snapshot.syncing || !session.retrySync) return
+    const retry = () => void session.retrySync?.()
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [preview, snapshot.syncing, session])
   const [view, setViewState] = useState<FlomoView>(() => {
     const memoId = typeof location === 'undefined' ? null : readMemoDeepLink(location.hash)
     if (memoId) return { kind: 'focus', id: memoId }
@@ -308,7 +317,6 @@ export function FlomoApp({
     if (typeof location === 'undefined') return null
     return readComposeDeepLink(location.hash) ?? readShareTarget(location.search)
   })
-  const probed = useRef(false)
   const searchInput = useRef<HTMLInputElement>(null)
   const titleMenu = useRef<HTMLDivElement>(null)
 
@@ -333,11 +341,11 @@ export function FlomoApp({
   // Consumed once the capture box has mounted with the preset in hand.
   useEffect(() => {
     if (composePreset === null) return
-    if (snapshot.status === 'unlocked' && showsComposer(view)) {
+    if (!preview && snapshot.status === 'unlocked' && showsComposer(view)) {
       const timer = setTimeout(() => setComposePreset(null), 0)
       return () => clearTimeout(timer)
     }
-  }, [composePreset, snapshot.status, view])
+  }, [composePreset, snapshot.status, view, preview])
 
   // The title dropdown closes on any click outside it and on Escape. Both listen
   // only while the menu is open; the click is heard on `pointerdown` so the menu
@@ -360,12 +368,12 @@ export function FlomoApp({
     }
   }, [menuOpen])
 
-  // Probe the remote exactly once. The ref guard matters because `refresh`
-  // briefly parks the status back on 'probing', which would otherwise re-enter.
+  // StrictMode immediately tears down its first mount. Skip that probe and always
+  // probe a new session when connection settings change.
   useEffect(() => {
-    if (probed.current) return
-    probed.current = true
-    void session.refresh()
+    let cancelled = false
+    queueMicrotask(() => { if (!cancelled) void session.refresh() })
+    return () => { cancelled = true }
   }, [session])
 
   const visible = useMemo(() => {
@@ -571,6 +579,7 @@ export function FlomoApp({
    */
   const memoHandlers = useMemo(
     () => ({
+      readOnly: preview,
       recyclable: !!session.restoreMemo,
       drafts: session.drafts,
       recentMemos: snapshot.memos,
@@ -609,7 +618,7 @@ export function FlomoApp({
       readImage: handleReadImage,
       onAddImage: handleAddImage,
     }),
-    [session, snapshot.memos, snapshot.tags, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
+    [session, preview, snapshot.memos, snapshot.tags, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
   )
 
   const handleShortcut = useCallback(
@@ -643,7 +652,7 @@ export function FlomoApp({
         <div className="fl-main">
           <div className="fl-loading">
             <span className="fl-spinner" />
-            正在连接保险库…
+            <span role="status">{snapshot.progress || '正在连接保险库…'}</span>
           </div>
         </div>
       </div>
@@ -678,6 +687,7 @@ export function FlomoApp({
       <UnlockGate
         hasVault={snapshot.status !== 'empty'}
         status={snapshot.status}
+        progress={snapshot.progress}
         error={snapshot.error}
         recoveryCode={snapshot.recoveryCode}
         brand={brand}
@@ -694,7 +704,10 @@ export function FlomoApp({
   }
 
   const searching = query.trim().length > 0
-  const listStatus = snapshot.saving ? '保存中…' : savedLabel(snapshot.lastSavedAt)
+  const lastSync = snapshot.lastSyncAt ? new Date(snapshot.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : ''
+  const listStatus = snapshot.saving ? '保存中…' : !snapshot.lastSavedAt && lastSync ? '已同步' : savedLabel(snapshot.lastSavedAt)
+  const previewMemos = preview && view.kind === 'learning' ? snapshot.memos.filter(lessonDay)
+    : isDiaryView ? visible : null
   const paging = { page, size: pageSize, change: changePage }
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
   const diaryStatus = snapshot.saving ? '同步中…'
@@ -709,7 +722,7 @@ export function FlomoApp({
       '--flomo-memo-extra-lines': memoEditLayout.extraLines,
     } as React.CSSProperties}>
       <EditorViewport />
-      {trash && <RecycleBin items={snapshot.trashed ?? []} session={session} close={() => setTrash(false)} />}
+      {!preview && trash && <RecycleBin items={snapshot.trashed ?? []} session={session} close={() => setTrash(false)} />}
       <WikiPreview memos={snapshot.memos} />
       <Sidebar
         view={view}
@@ -724,14 +737,14 @@ export function FlomoApp({
         onDiary={handleDiary}
         diaryTag={diaryTag}
         diaryCount={diaryCount}
-        onTrash={session.restoreMemo ? () => setTrash(true) : undefined}
+        onTrash={!preview && session.restoreMemo ? () => setTrash(true) : undefined}
         brand={brand}
         showSettings={showSettings}
       />
 
       {/* Same width on every view (set by .fl-main), so switching between the
           memo feed and TODO never shifts the sidebar or reflows the page. */}
-      <ExtractBranch.Provider value={text => { session.add(text, undefined, 'outline'); void session.save() }}>
+      <ExtractBranch.Provider value={preview ? null : text => { session.add(text, undefined, 'outline'); void session.save() }}>
       <main className="fl-main">
         <div className="fl-column">
           <div className="fl-column-head">
@@ -768,7 +781,7 @@ export function FlomoApp({
                       {item.label}
                     </button>
                   ))}
-                  {session.restoreMemo && <button type="button" role="menuitem" className="fl-title-menu-item"
+                  {!preview && session.restoreMemo && <button type="button" role="menuitem" className="fl-title-menu-item"
                     onClick={() => { setMenuOpen(false); setTrash(true) }}>回收站</button>}
                 </div>
               ) : null}
@@ -795,6 +808,30 @@ export function FlomoApp({
             ) : null}
           </div>
 
+          {preview ? <>
+            <div className="fl-notice" role="status" style={{ flexWrap: 'wrap' }}>
+              <span>
+                {snapshot.syncing ? snapshot.progress : snapshot.authFailed ? '令牌已失效' :
+                  `${snapshot.offline ? '离线中' : '同步失败'} · ${snapshot.syncIssue || '无法核对云端版本'}`}
+                <br />本机只读 · 同步完成后可编辑{lastSync && ' · 上次同步 ' + lastSync}
+              </span>
+              {!snapshot.syncing && <span className="fl-notice-actions">
+                {snapshot.authFailed && onEditConnection &&
+                  <button className="fl-button" type="button" onClick={onEditConnection}>修改连接</button>}
+                <button className="fl-button" type="button" onClick={() => void session.retrySync?.()}>重新同步</button>
+              </span>}
+            </div>
+            {view.kind === 'todo' ? <div className="fl-card-lg">
+              {flattenTodos(snapshot.todos).map(({ todo, depth }) =>
+                <p key={todo.id} style={{ paddingLeft: depth * 16, overflowWrap: 'anywhere' }}>
+                  {todo.completedAt ? '☑' : '☐'} {todo.content} {todo.due}
+                </p>)}
+              {!snapshot.todos.length && '暂无待办'}
+            </div> : previewMemos ? <Feed memos={previewMemos} paging={paging}
+              emptyText="本机暂无记录。" {...memoHandlers} /> :
+              ['drafts', 'journal', 'insight', 'settings', 'random'].includes(view.kind) &&
+                <div className="fl-empty">同步完成后可使用此功能。现在可以在「全部笔记」中搜索。</div>}
+          </> : <>
           {session.drafts && <TabNotice drafts={session.drafts} />}
           {snapshot.offline ? (
             <div className="fl-notice">
@@ -981,11 +1018,13 @@ export function FlomoApp({
             />
           ) : null}
 
+          </>}
+
           {!isDiaryView &&
           (view.kind === 'all' || view.kind === 'tag' || view.kind === 'day') ? (
             <Feed
               memos={visible}
-              paging={{ ...paging, status: listStatus }}
+              paging={{ ...paging, status: preview ? '本机只读' : listStatus }}
               emptyText={
                 searching || view.kind === 'tag'
                   ? '没有匹配的记录。'
@@ -1164,6 +1203,7 @@ export function FlomoApp({
             />
           ) : null}
 
+          {!preview && <>
           {(view.kind === 'learning' || session.drafts?.preference('daily-learning-inbox', '')) && (
             <DeferredLearning active={view.kind === 'learning'} session={session} memos={snapshot.memos} open={handleOpen} />
           )}
@@ -1220,6 +1260,12 @@ export function FlomoApp({
                     连续 <strong>{stats.streak}</strong> 天
                   </span>
                 </div>
+                {snapshot.startup && <details className="fl-review-note" style={{ marginTop: 14 }}>
+                  <summary style={{ cursor: 'pointer' }}>上次同步 {lastSync} · 启动详情</summary>
+                  <p>解锁到可阅读 {snapshot.startup.readyMs} 毫秒 · 同步完成 {snapshot.startup.syncMs} 毫秒</p>
+                  <p>共 {snapshot.startup.months} 个月，本机复用 {snapshot.startup.hits} 个月，
+                    下载 {snapshot.startup.months - snapshot.startup.hits} 个月</p>
+                </details>}
                 <p className="fl-review-note" style={{ marginTop: 14 }}>
                   笔记以 AES-256-GCM 加密后存放，密码不会离开本机。请务必另存好恢复码 ——
                   忘记密码时它是唯一的入口。
@@ -1384,6 +1430,7 @@ export function FlomoApp({
               ) : null}
             </>
           ) : null}
+          </>}
         </div>
       </main>
       </ExtractBranch.Provider>

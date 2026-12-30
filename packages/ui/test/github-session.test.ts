@@ -175,6 +175,9 @@ class FakeGitHub {
   readonly files = new Map<string, string>()
   /** Paths written, in order, so a test can count them. */
   readonly writes: string[] = []
+  readonly reads: string[] = []
+  offline = false
+  pause?: Promise<void>
   /** When true, every write answers 500. */
   failWrites = false
   /** When true, every request answers 401, the way GitHub rejects a dead token. */
@@ -184,6 +187,8 @@ class FakeGitHub {
 
   /** A `fetch` bound to this server. */
   readonly fetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+    if (this.pause) await this.pause
+    if (this.offline) throw new TypeError('fetch failed')
     if (this.failAuth) {
       return new Response(JSON.stringify({ message: 'Bad credentials' }), {
         status: 401,
@@ -197,6 +202,7 @@ class FakeGitHub {
     const method = (init?.method ?? 'GET').toUpperCase()
 
     if (method === 'GET') {
+      this.reads.push(path)
       const content = this.files.get(path)
       if (content !== undefined) {
         return json({ content, sha: this.shas.get(path) ?? 'sha-0', path })
@@ -663,6 +669,183 @@ describe('locking, unlocking and subscriptions', () => {
     // read model rather than leave it on screen.
     assert.equal(session.getSnapshot().recoveryCode, null)
     session.dispose()
+  })
+})
+
+describe('incremental loading', () => {
+  function reader(cache: MemoryCacheArea, branch?: string) {
+    const session = new GitHubVaultSession({
+      owner: 'me', repo: 'flomo-data', token: 'demo', autoSaveMs: 60_000, cache, branch,
+    })
+    liveSessions.push(session)
+    return session
+  }
+
+  it('reads the header once, reuses authenticated months and updates only after a full sync', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession()
+    const memo = session.add('加密的测试笔记')
+    session.addTodo('初始任务')
+    await session.save()
+    const first = reader(cache)
+    api.reads.length = 0
+    await first.refresh()
+    await first.unlock('pw')
+    assert.equal(api.reads.filter(p => p === 'vault.json').length, 1)
+    assert.equal(first.getSnapshot().startup?.hits, 0)
+    assert.equal(first.getSnapshot().startup?.months, 1)
+    assert.ok(!cache.keys().some(key => cache.getItem(key)?.includes('加密的测试笔记')))
+    await first.drafts.put('memo:' + memo.id, { value: '本机草稿', base: memo.content })
+    first.dispose()
+
+    session.edit(memo.id, '另一台设备更新')
+    session.addTag('新建标签')
+    await session.save()
+    let release!: () => void
+    api.pause = new Promise(resolve => { release = resolve })
+    const next = reader(cache)
+    await next.refresh()
+    const preview = new Promise<void>(resolve => {
+      const stop = next.subscribe(() => {
+        if (next.getSnapshot().preview) { stop(); resolve() }
+      })
+    })
+    const opening = next.unlock('pw')
+    await preview
+    assert.equal(next.getSnapshot().memos[0]?.content, '加密的测试笔记')
+    assert.equal(next.getSnapshot().syncing, true)
+    assert.throws(() => next.edit(memo.id, '禁止覆盖'))
+    release()
+    await opening
+    assert.equal(next.getSnapshot().memos[0]?.content, '另一台设备更新')
+    assert.equal(next.getSnapshot().preview, false)
+    assert.equal(next.getSnapshot().tags[0]?.tag, '新建标签')
+    assert.equal(next.getSnapshot().todos[0]?.content, '初始任务')
+    assert.equal(next.drafts.get('memo:' + memo.id)?.value, '本机草稿')
+    next.edit(memo.id, '同步后的编辑')
+    await next.save()
+    assert.equal(next.getSnapshot().error, null)
+
+    const warm = reader(cache)
+    api.reads.length = 0
+    await warm.refresh()
+    await warm.unlock('pw')
+    assert.deepEqual(api.reads, ['vault.json', 'data', 'todo.json', 'tags.json'])
+    assert.equal(warm.getSnapshot().startup?.hits, 1)
+    assert.equal(warm.getSnapshot().memos[0]?.content, '同步后的编辑')
+    warm.edit(memo.id, '当前未保存的版本')
+    await warm.refresh()
+    assert.equal(warm.getSnapshot().memos[0]?.content, '当前未保存的版本')
+    assert.equal(cache.keys().some(key => cache.getItem(key)?.includes('本机草稿')), false)
+  })
+
+  it('keeps a complete read-only copy offline, surfaces auth failures and retries without losing data', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const memo = session.add('离线可读')
+    await session.save()
+    const other = reader(cache)
+    api.offline = true
+    await other.refresh()
+    await other.unlock('wrong')
+    assert.equal(other.getSnapshot().status, 'locked')
+    assert.equal(other.getSnapshot().memos.length, 0)
+    await other.unlockWithRecovery(session.getSnapshot().recoveryCode!)
+    assert.equal(other.getSnapshot().offline, true)
+    assert.equal(other.getSnapshot().memos[0]?.content, '离线可读')
+    assert.throws(() => other.add('不应写入'))
+    const branch = reader(cache, 'default')
+    await branch.refresh()
+    assert.equal(branch.getSnapshot().status, 'error')
+    api.offline = false
+    api.failAuth = true
+    await other.retrySync()
+    assert.equal(other.getSnapshot().authFailed, true)
+    assert.equal(other.getSnapshot().preview, true)
+    api.failAuth = false
+    session.edit(memo.id, '重新联网')
+    await session.save()
+    await other.retrySync()
+    assert.equal(other.getSnapshot().offline, false)
+    assert.equal(other.getSnapshot().memos[0]?.content, '重新联网')
+    assert.equal(other.getSnapshot().preview, false)
+  })
+
+  it('repairs corrupted ciphertext and rejects writes after another device resets the vault', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    session.add('之前的版本')
+    await session.save()
+    const key = cache.keys().find(k => k.startsWith('flomo-sim:cache:v2:'))!
+    const snapshot = JSON.parse(cache.getItem(key)!)
+    snapshot.files.months[Object.keys(snapshot.files.months)[0]!].text = 'broken'
+    cache.setItem(key, JSON.stringify(snapshot))
+    const other = reader(cache)
+    await other.refresh()
+    await other.unlock('pw')
+    assert.equal(other.getSnapshot().memos[0]?.content, '之前的版本')
+    assert.equal(other.getSnapshot().startup?.hits, 0)
+    const stale = reader(cache)
+    await stale.refresh()
+    await session.reinitialize('password2')
+    await stale.unlock('pw')
+    assert.equal(stale.getSnapshot().status, 'locked')
+    assert.equal(stale.getSnapshot().memos.length, 0)
+    assert.throws(() => stale.add('禁止跨库写入'))
+    await stale.unlock('password2')
+    assert.equal(stale.getSnapshot().status, 'unlocked')
+    assert.equal(stale.getSnapshot().memos.length, 0)
+    assert.ok(api.writes.length > 0)
+  })
+
+  it('keeps the last complete snapshot on partial failure, then removes a remotely deleted month', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const note = session.add('完整副本')
+    session.addTodo('完整待办')
+    await session.save()
+    const other = reader(cache)
+    await other.refresh()
+    const key = cache.keys().find(k => k.startsWith('flomo-sim:cache:v2:'))!
+    const before = cache.getItem(key)
+    const path = api.writes.find(p => p.startsWith('data/'))!
+    // A device updates a shard but the fetch for its contents is incomplete.
+    const writer = reader(new MemoryCacheArea())
+    await writer.unlock('pw')
+    writer.edit(note.id, '新版本')
+    writer.addTodo('新待办')
+    await writer.save()
+    api.files.set(path, btoa('truncated'))
+    await other.unlock('pw')
+    assert.equal(other.getSnapshot().memos[0]?.content, '完整副本')
+    assert.equal(other.getSnapshot().todos.length, 1)
+    assert.equal(other.getSnapshot().preview, true)
+    assert.equal(other.getSnapshot().syncing, false)
+    assert.equal(cache.getItem(key), before)
+    api.files.delete(path)
+    await other.retrySync()
+    assert.equal(other.getSnapshot().memos.length, 0)
+    assert.equal(other.getSnapshot().todos.length, 2)
+    assert.equal(other.getSnapshot().preview, false)
+    assert.deepEqual(JSON.parse(cache.getItem(key)!).files.months, {})
+  })
+
+  it('does not repopulate the cache or reopen a disposed session after a pending fetch', async () => {
+    const cache = new MemoryCacheArea()
+    const { api, session } = await unlockedSession(60_000, cache)
+    session.add('待断开')
+    await session.save()
+    let release!: () => void
+    api.pause = new Promise(resolve => { release = resolve })
+    const pending = reader(cache)
+    await pending.refresh()
+    const opening = pending.unlock('pw')
+    pending.clearCache()
+    pending.dispose()
+    release()
+    await opening
+    assert.equal(cache.size, 0)
+    assert.equal(pending.getSnapshot().memos.length, 0)
   })
 })
 

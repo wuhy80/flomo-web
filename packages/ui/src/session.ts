@@ -60,6 +60,13 @@ export type SessionStatus =
 /** An immutable view of everything the UI renders from. */
 export interface SessionSnapshot {
   status: SessionStatus
+  /** A decrypted local preview allows reading and search while editing is paused. */
+  preview?: boolean
+  syncing?: boolean
+  syncIssue?: string
+  progress?: string
+  lastSyncAt?: number | null
+  startup?: { readyMs: number; syncMs: number; months: number; hits: number }
   memos: readonly Memo[]
   trashed?: readonly (Memo & { deletedAt: number })[]
   tags: readonly TagStat[]
@@ -229,6 +236,7 @@ export interface FlomoSession {
   dismissRecovery(): void
   /** Re-probe the remote, e.g. after fixing credentials. */
   refresh(): Promise<void>
+  retrySync?(): Promise<void>
 
   /**
    * Record a memo.

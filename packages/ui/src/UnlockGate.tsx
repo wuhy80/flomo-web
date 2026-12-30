@@ -44,6 +44,7 @@ export interface UnlockGateProps {
   /** Whether a vault already exists remotely. */
   hasVault: boolean
   status: SessionStatus
+  progress?: string
   error: string | null
   /** Set immediately after creating a vault; the user must save it. */
   recoveryCode: string | null
@@ -79,6 +80,7 @@ export interface UnlockGateProps {
 export function UnlockGate({
   hasVault,
   status,
+  progress,
   error,
   recoveryCode,
   brand = 'flomo',
@@ -302,7 +304,7 @@ export function UnlockGate({
             {busy ? (
               <>
                 <span className="fl-spinner" />
-                正在派生密钥…
+                {progress || '正在派生密钥…'}
               </>
             ) : mode === 'create' ? (
               '创建'
@@ -346,7 +348,7 @@ export function UnlockGate({
             <div className="fl-gate-local">
               <p className="fl-gate-local-title">连不上，或密码始终不对？</p>
               <p className="fl-recovery-hint" style={{ marginTop: 0 }}>
-                下面两项都只影响这台浏览器，仓库里的笔记不会因此消失。
+                清除连接会移除本机免密记录、当前库的缓存和草稿。重新初始化会归档仓库里的旧数据。
               </p>
               {onResetConnection !== undefined ? (
                 <button

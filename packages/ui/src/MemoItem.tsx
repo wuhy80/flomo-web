@@ -29,11 +29,13 @@ import { clockOf, dayOf, outlineText } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 import { MarkdownBody, ZoomableImage } from './MarkdownBody.tsx'
+import { useVaultImage } from './useVaultImage.ts'
 import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineReader } from './OutlineView.tsx'
 import type { FoldState } from './outline-display.ts'
 
 export interface MemoItemProps {
+  readOnly?: boolean
   recyclable?: boolean
   drafts?: EditorDrafts
   knownTags?: readonly TagStat[]
@@ -80,33 +82,14 @@ function AttachedImage({
   mediaRef: string
   readImage: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
 }): React.ReactElement {
-  const [src, setSrc] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let revoked: string | null = null
-    let live = true
-    readImage(mediaRef)
-      .then(({ bytes, mime }) => {
-        if (!live) return
-        revoked = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mime }))
-        setSrc(revoked)
-      })
-      .catch(() => {
-        if (live) setFailed(true)
-      })
-    return () => {
-      live = false
-      if (revoked !== null) URL.revokeObjectURL(revoked)
-    }
-  }, [mediaRef, readImage])
-
-  if (failed) return <span className="fl-memo-image fl-memo-image-failed">图片加载失败</span>
-  if (src === null) return <span className="fl-memo-image fl-memo-image-loading" />
+  const { src, failure, placeholder } = useVaultImage(mediaRef, readImage)
+  if (failure) return <span className="fl-memo-image fl-memo-image-failed" title={failure}>图片加载失败</span>
+  if (src === null) return <span ref={placeholder} className="fl-memo-image fl-memo-image-loading" />
   return <ZoomableImage className="fl-memo-image" src={src} alt="笔记附件" />
 }
 
 export function MemoItem({
+  readOnly,
   recyclable,
   drafts,
   knownTags = [],
@@ -379,7 +362,7 @@ export function MemoItem({
 
   return (
     <article className="fl-memo" data-memo-id={memo.id} ref={menuWrap}>
-      <button
+      {!readOnly && <button
         type="button"
         className="fl-more"
         ref={more}
@@ -397,9 +380,9 @@ export function MemoItem({
             <circle cx="12.5" cy="8" r="1.4" />
           </g>
         </svg>
-      </button>
+      </button>}
 
-      {menuOpen ? (
+      {!readOnly && menuOpen ? (
         <div className="fl-memo-menu" role="menu" aria-label="笔记操作">
           <button
             type="button"
@@ -580,13 +563,13 @@ export function MemoItem({
           consecutive clicks. Tags, links and task boxes stop their own clicks,
           so pressing them never stacks toward an edit. */}
       <div className="fl-memo-body" onClick={(event) => {
-        if (event.detail >= 3 && !(event.target as Element).closest('button, input, a, [role=button]')) beginEdit()
+        if (!readOnly && event.detail >= 3 && !(event.target as Element).closest('button, input, a, [role=button]')) beginEdit()
       }}>
         {outline
           ? <OutlineReader compactCode content={memo.content} folded={folded} changeFolds={changeFolds}
-              onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />
+              onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />
           : <MarkdownBody compactCode content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
-              onMemoOpen={onOpen} onTaskToggle={toggleTask} readImage={readImage} />}
+              onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />}
       </div>
 
       {memo.images !== undefined && memo.images.length > 0 ? (

@@ -144,6 +144,7 @@ function bootstrap(data) {
       headers: { 'content-type': 'application/json' },
     });
 
+  window.__flomoReads = [];
   window.fetch = async (input, init) => {
     const url = String((input && input.url) || input);
     const path = url.slice(url.indexOf(prefix) + prefix.length).split('?')[0];
@@ -164,29 +165,33 @@ function bootstrap(data) {
 
     if (method === 'PUT') {
       if (window.__failFixtureWrites) return reply({ message: 'Simulated write failure' }, 503);
-      window.__flomoWrites.push({ path, body: init && init.body ? String(init.body) : '' });
+      const sha = 'sha-written-' + window.__flomoWrites.length;
+      window.__flomoWrites.push({ path, sha, body: init && init.body ? String(init.body) : '' });
       localStorage.setItem('__flomoFixtureWrites', JSON.stringify(window.__flomoWrites));
-      return reply({ content: { sha: 'sha-written' } });
+      return reply({ content: { sha } });
     }
 
+    window.__flomoReads.push(path);
     // Media round-trips: a GET under media/ answers the bytes the test PUT.
     if (path.startsWith('media/')) {
-      const written = window.__flomoWrites.find((w) => w.path === path);
+      const written = window.__flomoWrites.findLast((w) => w.path === path);
       if (written === undefined) return new Response('not found', { status: 404 });
-      return reply({ content: String(JSON.parse(written.body).content), sha: 'sha-written' });
+      return reply({ content: String(JSON.parse(written.body).content), sha: written.sha });
     }
 
     if (path === 'vault.json') return reply(VAULT);
     if (path === 'data') {
-      return reply(SHARDS.map((s) => ({
-        type: 'file', name: s.name, path: s.path, sha: s.sha,
+      const files = new Map(SHARDS.map(s => [s.path, s.sha]));
+      for (const w of window.__flomoWrites) if (w.path.startsWith('data/')) files.set(w.path, w.sha);
+      return reply([...files].map(([path, sha]) => ({
+        type: 'file', name: path.slice(5), path, sha,
       })));
     }
     // A shard that was PUT earlier replays the recorded content, so reloads see
     // what the app just saved — the way real GitHub would.
     const written = (window.__flomoWrites ?? []).filter((w) => w.path === path).at(-1);
     if (written !== undefined) {
-      return reply({ content: String(JSON.parse(written.body).content), sha: 'sha-written' });
+      return reply({ content: String(JSON.parse(written.body).content), sha: written.sha });
     }
     const shard = SHARDS.find((s) => s.path === path);
     if (shard) return reply({ content: shard.content, sha: shard.sha });
@@ -362,6 +367,8 @@ export async function openApp(url, options = {}) {
           // Once per browser session: reloads must keep what the session saved.
           if (sessionStorage.getItem('__flomoSessionBoot') === null) {
             localStorage.removeItem('__flomoFixtureWrites')
+            localStorage.removeItem('flomo-sim:trust:v1')
+            indexedDB.deleteDatabase('flomo-sim-ciphertext')
             localStorage.removeItem('flomo-sim:feed-page-size:v1')
             // A new fixture has a new vault key. Don't simulate a concurrent
             // writer with unreadable drafts from a previous browser run.
@@ -375,6 +382,7 @@ export async function openApp(url, options = {}) {
     })
   }
 
+  if (options.init) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: options.init })
   await cdp.send('Page.navigate', { url })
   await waitFor('document.querySelector(".fl-root") !== null', 'the app to mount')
 
