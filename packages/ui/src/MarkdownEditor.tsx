@@ -289,7 +289,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     const resize = () => {
       const scroll = el.scrollTop
       el.style.height = 'auto'
-      el.style.height = el.scrollHeight + 'px'
+      el.style.height = 'calc(' + el.scrollHeight + 'px + var(--flomo-source-room, 0px))'
       el.scrollTop = scroll
       syncScroll()
     }

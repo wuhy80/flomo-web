@@ -603,7 +603,29 @@ try {
   // The only UI path that rewrites data that already exists, which makes it the
   // riskiest one here: a bug does not add a note, it replaces one.
   const EDITED = `${MARKER}-已改`
+  await app.clickLabel('设置')
+  await app.waitFor('!!document.querySelector(".fl-edit-settings")', 'memo height settings')
+  await app.evaluate('document.querySelector(".fl-edit-settings button").click()')
+  await app.clickLabel('全部')
   await app.clickInMemo(MARKER, '编辑')
+  const editorRows = () => app.evaluate(`(() => {
+    const panel = document.querySelector('.fl-memo-edit .fl-md-live, .fl-memo-edit .fl-md-plain textarea')
+    const css = getComputedStyle(panel)
+    return Math.round((panel.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / parseFloat(css.lineHeight))
+  })()`)
+  check(await editorRows() === 4, 'a single-line memo opens with three extra lines')
+  await app.replaceText('.fl-memo-edit textarea', Array(24).fill('正文').join('\n'))
+  check(await editorRows() === 27, 'a 24-line note still gets all three spare lines')
+  await app.replaceText('.fl-memo-edit textarea', Array(50).fill('正文').join('\n'))
+  check(await editorRows() === 28 && await app.evaluate(`(() => {
+    const panel = document.querySelector('.fl-memo-edit .fl-md-live')
+    return panel.scrollHeight > panel.clientHeight
+  })()`), 'long memos scroll at the configured height')
+  const toggleLive = () => app.evaluate('document.querySelector(\'.fl-memo-edit [aria-label="原位预览"]\').click()')
+  await toggleLive()
+  await app.replaceText('.fl-memo-edit textarea', '一\n二')
+  check(await editorRows() === 5, 'full source shrinks with the draft and keeps the same spare lines')
+  await toggleLive()
   await app.replaceText('.fl-memo-edit textarea', '1. 第一项')
   check(await app.evaluate('!document.querySelector(".fl-memo-edit .fl-mode-switch") && !!document.querySelector(".fl-memo-edit .fl-mode-icon[aria-label=Markdown]")'),
     'the saved Markdown note shows a fixed type icon')
@@ -625,6 +647,19 @@ try {
     !bodies.some((body) => String(body).includes(MARKER) && !String(body).includes(EDITED)),
     'and the old body is gone rather than duplicated',
   )
+
+  await app.clickLabel('设置')
+  await app.replaceText('.fl-edit-settings label:first-child input', '12')
+  await app.replaceText('.fl-edit-settings label:last-child input', '2')
+  await app.clickLabel('全部')
+  await app.clickInMemo(EDITED, '编辑')
+  check(await editorRows() === 3, 'custom trailing space applies on the next edit')
+  await app.replaceText('.fl-memo-edit textarea', Array(26).fill('正文').join('\n'))
+  check(await editorRows() === 14, 'custom content and spare line limits apply together')
+  await app.evaluate('document.querySelector(".fl-memo-edit-actions .fl-button-ghost").click()')
+  await app.clickLabel('设置')
+  await app.evaluate('document.querySelector(".fl-edit-settings button").click()')
+  await app.clickLabel('全部')
 
   // ── pinning reorders the feed ──────────────────────────────────────────────
   // Note that the newly captured memo is not necessarily first: the fixture carries

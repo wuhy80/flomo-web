@@ -1257,13 +1257,15 @@ del { color: var(--flomo-text-faint); }
   color: var(--flomo-text-faint);
 }
 
-.fl-memo-edit { display: flex; flex-direction: column; gap: 8px; }
+.fl-memo-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  --flomo-memo-rows: calc(var(--flomo-memo-max-lines, 25) + var(--flomo-memo-extra-lines, 3));
+}
 
 .fl-memo-edit textarea {
   width: 100%;
-  /* Matches the capture box: a paragraph tall at rest, grown to fit the draft
-     by the component (capped there), so long notes edit without scrolling a
-     postage stamp. */
   min-height: 150px;
   max-height: 480px;
   border: 1px solid var(--flomo-border-strong);
@@ -1453,7 +1455,25 @@ del { color: var(--flomo-text-faint); }
 .fl-composer-tall .fl-md-live, .fl-composer[data-writing=true] .fl-md-live { height: 70vh; max-height: 70vh; }
 .fl-memo-edit .fl-md-live {
   border: 1px solid var(--flomo-border-strong); border-radius: var(--flomo-radius-sm);
-  padding: 8px 10px; max-height: 480px;
+  padding: 8px 10px;
+}
+.fl-memo-edit .fl-md-live:has(.fl-md-row) { padding-left: 24px; }
+/* Use the rendered line height, including soft wraps. The 18px covers padding and borders. */
+.fl-root .fl-memo-edit :is(.fl-md-live, .fl-md-plain textarea) {
+  min-height: 0;
+  max-height: calc(var(--flomo-memo-rows) * 1lh + 18px);
+}
+.fl-memo-edit .fl-md-live::after {
+  content: '';
+  display: block;
+  height: calc(var(--flomo-memo-extra-lines, 3) * 1lh);
+}
+.fl-memo-edit .fl-md-plain textarea {
+  /* scrollHeight includes padding but excludes the two 1px borders. */
+  --flomo-source-room: calc(var(--flomo-memo-extra-lines, 3) * 1lh + 2px);
+}
+.fl-root .fl-memo-edit[data-keyboard=true] :is(.fl-md-live, .fl-md-plain textarea) {
+  max-height: min(var(--flomo-work-height), calc(var(--flomo-memo-rows) * 1lh + 18px));
 }
 .fl-memo-edit .fl-md-live:focus-within { border-color: var(--flomo-green); }
 .fl-md-live .fl-md-clip { position: relative; overflow: clip; }
@@ -1529,7 +1549,7 @@ del { color: var(--flomo-text-faint); }
   }
 }
 @container (max-width: 619px) {
-  .fl-root .fl-md-workspace[data-preview=true] .fl-md-plain textarea { min-height: 28vh; max-height: 36vh; }
+  .fl-composer .fl-md-workspace[data-preview=true] .fl-md-plain textarea { min-height: 28vh; max-height: 36vh; }
   .fl-md-preview { min-height: 100px; font-size: 16px; }
 }
 .fl-template {
@@ -1597,6 +1617,15 @@ del { color: var(--flomo-text-faint); }
   scrollbar-width: thin;
   padding: 2px 0;
   scroll-padding-block: 20px;
+}
+.fl-memo-edit .fl-outline-body {
+  min-height: 0;
+  max-height: calc(var(--flomo-memo-rows) * var(--fl-row-height) + 4px);
+}
+.fl-memo-edit .fl-outline-body::after {
+  content: '';
+  display: block;
+  height: calc(var(--flomo-memo-extra-lines, 3) * var(--fl-row-height));
 }
 .fl-composer-tall .fl-outline-body { height: 60vh; max-height: 60vh; }
 .fl-composer-tall .fl-outline-toc { max-height: 60vh; }
@@ -4559,6 +4588,20 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 .fl-key-grid button:is(:hover, [aria-pressed=true]) { color: var(--flomo-green); border-color: currentColor; }
 .fl-key-settings [role=status] { font-size: 13px; color: var(--flomo-text-soft); }
 .fl-key-settings [role=status]:not(:empty) { margin-top: 10px; }
+
+.fl-edit-settings { margin-top: 16px; }
+.fl-edit-settings-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 0 16px;
+}
+.fl-edit-settings-fields input[aria-invalid=true] { border-color: var(--flomo-danger); }
+.fl-edit-settings-footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+  color: var(--flomo-text-soft); font-size: 12.5px;
+}
+.fl-edit-settings-footer span { flex: 1 1 210px; }
+.fl-edit-settings-footer button { margin-left: auto; }
 
 /* The settings category switch: quiet pill tabs, the active one lifted. */
 .fl-settings-tabs {

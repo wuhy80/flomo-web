@@ -292,6 +292,7 @@ export function MemoItem({
               readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick} onTagClick={onTagClick}>
               <textarea
                 ref={editArea}
+                rows={1}
                 value={draft}
                 autoFocus
                 onCompositionStart={editor.onCompositionStart}

@@ -55,6 +55,8 @@ import { MarkdownKeySettings } from './MarkdownKeySettings.tsx'
 import { TagManager } from './TagManager.tsx'
 import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
+import { loadMemoEditLayout } from './memo-edit-layout.ts'
+import { MemoEditSettings } from './MemoEditSettings.tsx'
 import { UnlockGate } from './UnlockGate.tsx'
 import { injectFlomoStyles } from './styles.ts'
 import { GITHUB_TOKEN_URL, describeTokenExpiry } from './token-status.ts'
@@ -274,6 +276,7 @@ export function FlomoApp({
   // has actually mounted with it, then dropped — so a later remount of the
   // composer never resurrects text the user may already have sent or edited.
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig())
+  const [memoEditLayout, setMemoEditLayout] = useState(loadMemoEditLayout)
   /** Which settings tab is showing; only ever set by clicking a tab button. */
   const [settingsTab, setSettingsTab] = useState<'general' | 'media' | 'tags'>('general')
   const hasTagManager = session.addTag !== undefined && session.removeTag !== undefined
@@ -692,7 +695,10 @@ export function FlomoApp({
     : diaryViewMemo ? '已同步' : '新日记'
 
   return (
-    <div className="fl-root">
+    <div className="fl-root" style={{
+      '--flomo-memo-max-lines': memoEditLayout.maxLines,
+      '--flomo-memo-extra-lines': memoEditLayout.extraLines,
+    } as React.CSSProperties}>
       <EditorViewport />
       {trash && <RecycleBin items={snapshot.trashed ?? []} session={session} close={() => setTrash(false)} />}
       <WikiPreview memos={snapshot.memos} />
@@ -1256,6 +1262,7 @@ export function FlomoApp({
                   <pre className="fl-import-report">{importMessage}</pre>
                 ) : null}
               </div>
+              <MemoEditSettings layout={memoEditLayout} onChange={setMemoEditLayout} />
               {session.drafts && <MarkdownKeySettings drafts={session.drafts} />}
               <VaultBackup session={session} />
               {renderSettingsExtra?.()}
