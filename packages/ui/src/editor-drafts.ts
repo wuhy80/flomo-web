@@ -7,9 +7,19 @@ export type EditorModeName = NonNullable<Memo['editorMode']>
 export interface EditorDraft {
   value: string
   editorMode?: EditorModeName
+  /** Only drafts explicitly moved out of the composer have a save date. */
+  savedAt?: number
   /** The version the author started from. Never auto-replace a different version. */
   base: string
   submitted?: { id: string; content: string }
+}
+
+export const SAVED_DRAFT_LIMIT = 7
+export interface SavedDraft extends EditorDraft { slot: string; savedAt: number }
+const savedPrefix = 'saved:'
+
+function validSaveTime(time: unknown): time is number {
+  return typeof time === 'number' && Number.isFinite(new Date(time).getTime())
 }
 
 export const DIARY_SAVE_MS = 2000
@@ -60,6 +70,7 @@ export class EditorDrafts {
   private readonly prefix: string
   private vault?: Pick<FlomoVault, 'sealDraft' | 'openDraft'>
   private capture = 'capture'
+  private savedList: readonly SavedDraft[] = []
   private historyQueue: Promise<boolean> = Promise.resolve(true)
   private channel?: BroadcastChannel
   private listeners = new Set<() => void>()
@@ -67,6 +78,8 @@ export class EditorDrafts {
   private staleSlots = new Set<string>()
   historyWarning = ''
   tabNotice = ''
+
+  savedDrafts = () => this.savedList
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -83,7 +96,8 @@ export class EditorDrafts {
     if (event.key === this.prefix + historySlot) void this.refreshHistory()
     else if (event.key?.startsWith(this.prefix)) {
       const slot = event.key.slice(this.prefix.length)
-      if (this.timers.has(slot)) this.changedElsewhere(slot)
+      if (slot.startsWith(savedPrefix)) void this.refreshSavedDraft(slot)
+      else if (this.timers.has(slot)) this.changedElsewhere(slot)
     }
   }
 
@@ -151,12 +165,97 @@ export class EditorDrafts {
         // An interrupted submit can be recovered even after closing the tab.
         const { editorMode } = draft
         this.entries.set(slot, { value: draft.value, base,
+          ...(slot.startsWith(savedPrefix) && validSaveTime(draft.savedAt) ? { savedAt: draft.savedAt } : {}),
           ...(editorMode === 'markdown' || editorMode === 'outline' ? { editorMode } : {}) })
       } catch {
         // A corrupt backup or an old vault's ciphertext must never prevent unlocking.
       }
     }
     this.capture = this.nextCapture() ?? 'capture'
+    this.updateSavedList()
+  }
+
+  /** Never evict the recovery copy of a note still waiting for its first sync. */
+  private updateSavedList() {
+    const list: SavedDraft[] = []
+    for (const [slot, draft] of this.entries) {
+      if (slot.startsWith(savedPrefix) && draft.savedAt !== undefined && this.stored.has(slot)) {
+        list.push({ ...draft, savedAt: draft.savedAt, slot })
+      }
+    }
+    list.sort((a, b) => b.savedAt - a.savedAt || b.slot.localeCompare(a.slot))
+    for (const old of list.splice(SAVED_DRAFT_LIMIT)) if (!old.submitted) this.discard(old.slot)
+    this.savedList = list
+    this.emit()
+  }
+
+  private async refreshSavedDraft(slot: string) {
+    const { area, vault, generation } = this
+    if (!area || !vault) return
+    const key = this.prefix + slot
+    const data = area.getItem(key)
+    if (data === null) {
+      this.discard(slot)
+    } else {
+      try {
+        const draft: EditorDraft = JSON.parse(await vault.openDraft(key, data))
+        if (generation !== this.generation || area.getItem(key) !== data ||
+          typeof draft.value !== 'string' || !validSaveTime(draft.savedAt)) return
+        // Another tab owns this upload. Only its save may clear the backup.
+        if (draft.submitted) {
+          this.entries.delete(slot)
+          this.stored.delete(slot)
+        } else {
+          this.entries.set(slot, draft)
+          this.stored.set(slot, data)
+        }
+      } catch { return }
+    }
+    this.updateSavedList()
+  }
+
+  /** Only move the text once the encrypted copy has been verified. A keystroke
+   * during encryption must never disappear when the older write completes. */
+  private async moveDraft(slot: string, target: string, savedAt?: number) {
+    const source = this.get(slot)
+    if (!source?.value.trim() || source.submitted || this.get(target) || this.changedElsewhere(slot)) return false
+    const copy = { value: source.value, editorMode: source.editorMode, base: '', savedAt }
+    const unchanged = () => this.get(slot) === source && !this.changedElsewhere(slot)
+    if (!await this.put(target, copy, unchanged)) {
+      if (this.get(target) === copy) this.discard(target)
+      return false
+    }
+    this.discard(slot)
+    this.updateSavedList()
+    return true
+  }
+
+  async saveCapture(slot: string) {
+    if (slot !== this.capture) return false
+    const savedAt = Math.max(Date.now(), (this.savedList[0]?.savedAt ?? 0) + 1)
+    return this.moveDraft(slot, savedPrefix + crypto.randomUUID(), savedAt)
+  }
+
+  async resumeDraft(slot: string) {
+    if (!this.savedList.some(item => item.slot === slot)) return false
+    return this.moveDraft(slot, this.capture)
+  }
+
+  deleteDraft(slot: string) {
+    if (!this.savedList.some(item => item.slot === slot && !item.submitted) || this.changedElsewhere(slot)) return false
+    this.discard(slot)
+    this.updateSavedList()
+    return true
+  }
+
+  convertDraft(slot: string, add: (value: string, mode?: EditorModeName) => Memo | void) {
+    const draft = this.get(slot)
+    if (!this.savedList.some(item => item.slot === slot) || !draft || draft.submitted || this.changedElsewhere(slot)) return
+    const memo = add(draft.value, draft.editorMode)
+    if (!memo) return
+    this.submitted(slot, memo.id, memo.content)
+    this.updateSavedList()
+    return memo
   }
 
   private nextCapture(): string | undefined {
@@ -303,14 +402,14 @@ export class EditorDrafts {
   }
 
   /** Encryption can finish out of order. Only the latest revision may touch storage. */
-  async put(slot: string, draft: EditorDraft): Promise<boolean> {
+  async put(slot: string, draft: EditorDraft, canWrite?: () => boolean): Promise<boolean> {
     this.cancel(slot)
     this.entries.set(slot, draft)
     const key = this.prefix + slot
     if (!this.area || !this.vault) return false
     try {
       const data = await this.vault.sealDraft(key, JSON.stringify(draft))
-      if (this.get(slot) !== draft) return false
+      if (this.get(slot) !== draft || (canWrite && !canWrite())) return false
       if (this.changedElsewhere(slot)) return false
       this.area.setItem(key, data)
       if (this.area.getItem(key) !== data) return false
@@ -344,9 +443,11 @@ export class EditorDrafts {
   }
 
   saved(): void {
+    const pending = this.savedList.some(item => item.submitted)
     for (const [slot, draft] of this.entries) {
       if (draft.submitted) this.discard(slot)
     }
+    if (pending) this.updateSavedList()
   }
 
   discard(slot: string): void {
@@ -367,6 +468,7 @@ export class EditorDrafts {
     this.tabNotice = this.historyWarning = ''
     for (const slot of this.timers.keys()) this.cancel(slot)
     this.entries.clear()
+    this.savedList = []
     this.staleSlots.clear()
     this.stored.clear()
     this.capture = 'capture'

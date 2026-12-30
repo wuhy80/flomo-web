@@ -1835,6 +1835,26 @@ del { color: var(--flomo-text-faint); }
   .fl-outline-row .fl-outline-count { margin-inline: 2px; }
 }
 
+.fl-drafts .fl-notice { flex-wrap: wrap; gap: 4px 12px; }
+.fl-draft-summary, .fl-draft-card header, .fl-draft-card footer {
+  display: flex; align-items: center; gap: 8px; color: var(--flomo-text-soft); font-size: 13px;
+}
+.fl-draft-summary { justify-content: space-between; margin-bottom: 16px; line-height: 1.6; }
+.fl-draft-summary strong { flex: none; font-variant-numeric: tabular-nums; color: var(--flomo-green); }
+.fl-draft-card {
+  padding: 14px 16px; margin-bottom: 12px; border: 1px solid var(--flomo-border-strong);
+  border-radius: 12px; background: var(--flomo-bg);
+}
+.fl-draft-card .fl-memo-body { margin-block: 10px 14px; max-height: 40vh; overflow: auto; }
+.fl-draft-card footer { flex-wrap: wrap; justify-content: flex-end; }
+.fl-draft-card footer > :first-child { margin-right: auto; }
+.fl-draft-card footer .fl-button, .fl-button.fl-save-draft { padding: 6px 10px; }
+.fl-draft-link {
+  flex: none; padding: 6px 0; background: none; border: 0; color: var(--flomo-green);
+  font: inherit; font-size: 13px; cursor: pointer;
+}
+.fl-draft-link:hover { text-decoration: underline; }
+
 .fl-draft-status {
   color: var(--flomo-text-soft);
   font-size: 12px;

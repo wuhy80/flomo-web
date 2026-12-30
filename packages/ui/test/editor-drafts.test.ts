@@ -8,6 +8,107 @@ import { diaryTemplate, withTemplate } from '../src/outline-settings.ts'
 
 const entry = { value: '最新内容 #私密', base: '原来的文字' }
 
+describe('saved drafts', () => {
+  async function setup() {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const area = new MemoryCacheArea()
+    const drafts = new EditorDrafts(area, 'notes@main')
+    await drafts.load(vault, [])
+    const store = async (n: number) => {
+      const slot = drafts.captureSlot
+      await drafts.put(slot, { value: '私密草稿' + n, base: '', editorMode: 'markdown' })
+      return drafts.saveCapture(slot)
+    }
+    return { area, vault, drafts, store }
+  }
+
+  it('retains seven encrypted entries newest first across reloads, without touching automatic backups', async () => {
+    const { area, vault, drafts, store } = await setup()
+    await drafts.put('diary:2026-12-25', entry)
+    await drafts.put('memo:test', entry)
+    await drafts.savePreference('template', '保留模板')
+    for (let i = 1; i <= 8; i++) assert.ok(await store(i))
+    assert.equal(drafts.get(drafts.captureSlot), undefined)
+    assert.equal(area.keys().filter(key => key.includes(':saved:')).length, 7)
+    assert.ok(area.keys().every(key => !area.getItem(key)?.includes('私密草稿')))
+    await drafts.load(vault, [])
+    assert.deepEqual(drafts.savedDrafts().map(d => d.value), [8, 7, 6, 5, 4, 3, 2].map(i => '私密草稿' + i))
+    assert.deepEqual(drafts.get('diary:2026-12-25'), entry)
+    assert.deepEqual(drafts.get('memo:test'), entry)
+    assert.equal(drafts.preference('template', ''), '保留模板')
+    assert.equal(vault.all().length, 0)
+  })
+
+  it('keeps both the capture and all seven drafts when the browser refuses a write', async () => {
+    const { area, vault, drafts, store } = await setup()
+    for (let i = 1; i <= 7; i++) await store(i)
+    const write = area.setItem.bind(area)
+    area.setItem = (key, data) => { if (!key.includes(':saved:')) write(key, data) }
+    assert.equal(await store(8), false)
+    await drafts.load(vault, [])
+    assert.equal(drafts.get(drafts.captureSlot)?.value, '私密草稿8')
+    assert.equal(drafts.savedDrafts().length, 7)
+    assert.equal(drafts.savedDrafts().at(-1)?.value, '私密草稿1')
+  })
+
+  it('resumes in the original mode, preserves occupied inputs and removes only the selected draft', async () => {
+    const { drafts, vault, store } = await setup()
+    await store(1)
+    await drafts.put('capture', { value: '- 任务', base: '', editorMode: 'outline' })
+    await drafts.saveCapture('capture')
+    const [second, first] = drafts.savedDrafts()
+    await drafts.put('capture', entry)
+    assert.equal(await drafts.resumeDraft(second!.slot), false)
+    assert.equal(drafts.get('capture'), entry)
+    drafts.discard('capture')
+    assert.ok(await drafts.resumeDraft(second!.slot))
+    assert.equal(drafts.savedDrafts().length, 1)
+    assert.ok(drafts.deleteDraft(first!.slot))
+    await drafts.load(vault, [])
+    assert.deepEqual(drafts.get('capture'), { value: '- 任务', base: '', editorMode: 'outline' })
+    assert.equal(drafts.savedDrafts().length, 0)
+  })
+
+  it('converts once, retains an unacknowledged draft and removes it on successful sync', async () => {
+    const { drafts, vault, area, store } = await setup()
+    await store(1)
+    const { slot } = drafts.savedDrafts()[0]!
+    drafts.convertDraft(slot, () => undefined)
+    assert.equal(drafts.savedDrafts().length, 1)
+    const memo = drafts.convertDraft(slot, (text, mode) => vault.add(text, undefined, mode))
+    assert.ok(memo)
+    assert.equal(memo.editorMode, 'markdown')
+    assert.equal(memo.content, '私密草稿1')
+    assert.equal(drafts.savedDrafts()[0]?.submitted?.id, memo.id)
+    drafts.convertDraft(slot, () => assert.fail('duplicate conversion'))
+    assert.equal(drafts.deleteDraft(slot), false)
+    const reopened = new EditorDrafts(area, 'notes@main')
+    await reopened.load(vault, [])
+    assert.equal(reopened.savedDrafts()[0]?.value, memo.content)
+    drafts.saved()
+    assert.equal(drafts.savedDrafts().length, 0)
+    assert.equal(area.size, 0)
+    assert.equal(vault.all().length, 1)
+  })
+
+  it('does not clear new typing or publish a stale draft from another tab', async () => {
+    const { drafts, vault, area, store } = await setup()
+    await store(1)
+    const { slot } = drafts.savedDrafts()[0]!
+    const tab = new EditorDrafts(area, 'notes@main')
+    await tab.load(vault, [])
+    assert.ok(tab.deleteDraft(slot))
+    drafts.convertDraft(slot, () => assert.fail('the draft has been removed'))
+    await drafts.put('capture', entry)
+    const saving = drafts.saveCapture('capture')
+    await drafts.put('capture', { ...entry, value: '刚输入的内容' })
+    assert.equal(await saving, false)
+    await drafts.load(vault, [])
+    assert.equal(drafts.savedDrafts().length, 0)
+    assert.equal(drafts.get('capture')?.value, '刚输入的内容')
+  })
+})
+
 describe('encrypted editor drafts', () => {
   it('remembers Markdown and outline independently after reload, including the old diary default', async () => {
     const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)

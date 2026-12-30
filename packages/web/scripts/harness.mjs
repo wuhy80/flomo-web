@@ -163,6 +163,7 @@ function bootstrap(data) {
     }
 
     if (method === 'PUT') {
+      if (window.__failFixtureWrites) return reply({ message: 'Simulated write failure' }, 503);
       window.__flomoWrites.push({ path, body: init && init.body ? String(init.body) : '' });
       localStorage.setItem('__flomoFixtureWrites', JSON.stringify(window.__flomoWrites));
       return reply({ content: { sha: 'sha-written' } });

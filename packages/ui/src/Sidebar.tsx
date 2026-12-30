@@ -46,6 +46,7 @@ export interface SidebarProps {
    * feature show it.
    */
   todoCount?: number
+  draftCount?: number
   /** Brand text shown at the top. */
   brand?: string
   /** Hide the settings row when the host owns configuration instead. */
@@ -86,6 +87,7 @@ export function Sidebar({
   diaryTag,
   diaryCount,
   todoCount,
+  draftCount,
   brand = 'flomo',
   showSettings = true,
 }: SidebarProps): React.ReactElement {
@@ -305,6 +307,11 @@ export function Sidebar({
         <NavLabel icon="▦" text="全部" />
         <span className="fl-nav-count">{memos.length}</span>
       </button>
+
+      {draftCount !== undefined && <button {...rowProps({ kind: 'drafts' })}>
+        <NavLabel icon="✎" text="草稿" />
+        <span className="fl-nav-count">{draftCount}</span>
+      </button>}
 
       {onDiary !== undefined ? (
         <button

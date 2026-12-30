@@ -28,7 +28,7 @@ import { createFormatTools, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { useEditorDraft } from './useEditorDraft.ts'
-import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
+import { SAVED_DRAFT_LIMIT, type EditorDrafts, type EditorModeName } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
 import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
@@ -42,6 +42,7 @@ export interface ComposerProps {
   onLinkClick?: (name: string) => void
   drafts?: EditorDrafts
   draftSlot?: string
+  onOpenDrafts?: () => void
   savedMode?: EditorModeName
   autosave?: (text: string, mode: EditorModeName, base: string) => void
   saveStatus?: string
@@ -97,6 +98,7 @@ export function Composer({
   onLinkClick,
   drafts,
   draftSlot = 'capture',
+  onOpenDrafts,
   savedMode,
   autosave,
   saveStatus,
@@ -123,6 +125,9 @@ export function Composer({
   const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', saveDraft, mode)
   const { value, setValue, sent } = draft
   const [writing, setWriting] = useState(false)
+  const [storing, setStoring] = useState(false)
+  const [stored, setStored] = useState<boolean>()
+  useEffect(() => { if (value) setStored(undefined) }, [value])
   const day = draftSlot.slice(6)
   const choose = !savedMode && !value && !draft.conflict ? (next: EditorModeName) => {
     setChoice(next)
@@ -190,7 +195,7 @@ export function Composer({
 
   const submit = useCallback(async () => {
     const text = trimMemo(value)
-    if (text.length === 0 || disabled || busyImage) return
+    if (text.length === 0 || disabled || busyImage || storing) return
     onSubmit(text, mode)
     images.clearError()
     suggestions.close()
@@ -203,7 +208,7 @@ export function Composer({
     sent()
     // Re-focus after React commits the cleared value, so the caret never jumps.
     requestAnimationFrame(() => textarea.current?.focus())
-  }, [value, mode, disabled, busyImage, onSubmit, keepValueOnSubmit, sent, suggestions.close])
+  }, [value, mode, disabled, busyImage, storing, onSubmit, keepValueOnSubmit, sent, suggestions.close])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing(event) || suggestions.handleKey(event)) return
@@ -214,7 +219,22 @@ export function Composer({
     }
     handleEditorKey(event, setValue, tools, { drafts })
   }
-  const canSend = value.trim().length > 0 && !disabled && !busyImage
+  const canSend = value.trim().length > 0 && !disabled && !busyImage && !storing
+  const draftsFull = onOpenDrafts && drafts?.savedDrafts().length === SAVED_DRAFT_LIMIT
+  const status = draftsFull && canSend ? '存为草稿将删除最早一条' : draft.status || saveStatus
+  const saveForLater = async () => {
+    if (!drafts || !canSend) return
+    setStoring(true)
+    const ok = await drafts.saveCapture(draftSlot)
+    setStoring(false)
+    setStored(ok)
+    if (ok) {
+      sent()
+      suggestions.close()
+      images.clearError()
+      requestAnimationFrame(() => textarea.current?.focus())
+    }
+  }
   const count = useMemo(() => outline ? outlineText(value).length : value.length, [outline, value])
   const header = { outline, choose, busy: busyImage, writing, toggleWriting: () => setWriting(!writing),
     history: historyId && drafts ? { id: historyId, drafts, value, day, restore: applyDiaryEdit } : undefined,
@@ -315,8 +335,12 @@ export function Composer({
           }
         />}
         <div className="fl-composer-side">
-          {(draft.status || saveStatus) && (
-            <span className="fl-draft-status" role="status">{draft.status || saveStatus}</span>
+          {stored === true && !value && <button type="button" className="fl-draft-link" onClick={onOpenDrafts}>
+            已存为草稿 · 查看
+          </button>}
+          {stored === false && value && <span role="alert" className="fl-attach-error">未能存为草稿，输入已保留</span>}
+          {status && stored !== false && (
+            <span className="fl-draft-status" role="status">{status}</span>
           )}
           {imageError ? (
             <span className="fl-attach-error" role="alert">
@@ -328,6 +352,11 @@ export function Composer({
               {count} 字{count >= 400 ? ' · 约 ' + Math.ceil(count / 400) + ' 分钟' : ''}
             </span>
           ) : null}
+          {drafts && onOpenDrafts && <button type="button" className="fl-button fl-save-draft"
+            disabled={!canSend} onClick={() => void saveForLater()}
+            title={`加密保存在此浏览器，保留最近 ${SAVED_DRAFT_LIMIT} 条草稿`}>
+            {storing ? '保存中…' : '存为草稿'}
+          </button>}
           <button
             type="button"
             className="fl-send"

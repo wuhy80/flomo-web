@@ -499,7 +499,7 @@ try {
   await expectEditor(`**${typed}**`, 'Ctrl+B formats the selection')
   await press('b', 2)
   await expectEditor(typed, 'a second Ctrl+B restores the selected text')
-  await app.waitFor('document.querySelector(".fl-draft-status")?.textContent === "草稿已存本机"', 'encrypted backup')
+  await app.waitFor('document.querySelector(".fl-draft-status")?.textContent === "输入已自动备份"', 'encrypted backup')
   check(
     await app.evaluate(`!JSON.stringify(localStorage).includes(${JSON.stringify(MARKER)})`),
     'local drafts do not expose the memo in the clear',
@@ -989,6 +989,45 @@ try {
   await app.waitFor('window.__flomoWrites.some(w => w.path === "todo.json")', 'encrypted task save')
   check(await app.evaluate('window.__flomoWrites.filter(w => w.path === "todo.json").every(w => { const doc = JSON.parse(atob(JSON.parse(w.body).content)); return doc.v === 1 && !!doc.ct && !!doc.iv })'),
     'the task document uses the encrypted envelope')
+
+  // Explicit drafts live outside the automatic recovery slot and the synced feed.
+  await app.clickLabel('全部')
+  await app.waitFor('!!document.querySelector(".fl-save-draft")', 'draft action')
+  await app.clearText('.fl-composer textarea')
+  check(await app.evaluate('document.querySelector(".fl-save-draft").disabled'), 'empty drafts cannot be saved')
+  for (let i = 1; i <= 8; i++) {
+    await app.replaceText('.fl-composer textarea', '暂存标记' + i + ' #想法')
+    if (i === 8) check(await app.evaluate('document.querySelector(".fl-draft-status")?.textContent.includes("删除最早")'),
+      'the composer warns before the eighth draft replaces the oldest')
+    await app.clickLabel('存为草稿')
+    await app.waitFor('document.querySelector(".fl-composer textarea").value === ""', 'capture moved into drafts')
+  }
+  check(await app.evaluate('!JSON.stringify(localStorage).includes("暂存标记") && Object.keys(localStorage).filter(k => k.includes(":saved:")).length === 7'),
+    'only seven encrypted saved drafts remain in the browser')
+  await app.clickLabel('草稿')
+  const savedBodies = '[...document.querySelectorAll(".fl-draft-card .fl-memo-body")].map(el => el.textContent)'
+  check(await app.evaluate(savedBodies + '.map(t => t.slice(4, 5)).join("")') === '8765432',
+    'the draft menu shows the seven most recent entries in order')
+  check(await app.evaluate('document.querySelector(".fl-drafts").getBoundingClientRect().right <= innerWidth && [...document.querySelectorAll(".fl-draft-card")].every(el => el.scrollWidth <= el.clientWidth + 1)'),
+    'draft actions fit the viewport')
+  await app.clickLabel('继续编辑')
+  check(await app.evaluate('document.querySelector(".fl-composer textarea").value') === '暂存标记8 #想法',
+    'resuming a draft moves its content back into the composer')
+  await app.clickLabel('存为草稿')
+  await app.clickLabel('已存为草稿')
+  await app.evaluate('window.__failFixtureWrites = true')
+  await app.clickLabel('转为笔记')
+  await app.waitFor('document.querySelector(".fl-drafts")?.innerText.includes("重试同步")', 'draft retry after failed upload')
+  check(await app.evaluate(savedBodies + '.length') === 7, 'a failed upload leaves its draft visible')
+  await app.evaluate('window.__failFixtureWrites = false')
+  await app.clickLabel('重试同步')
+  await app.waitFor(savedBodies + '.length === 6', 'confirmed draft to clear')
+  await app.clickLabel('查看笔记')
+  await app.waitFor('document.querySelector(".fl-memo-body")?.innerText.includes("暂存标记8")', 'converted note')
+  await app.clickLabel('全部')
+  await app.replaceText('.fl-search input', '暂存标记')
+  await app.waitFor('document.querySelectorAll(".fl-memo").length === 1', 'only the converted draft in the feed')
+  check((await app.memos())[0]?.includes('暂存标记8'), 'retrying a draft adds exactly one note')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

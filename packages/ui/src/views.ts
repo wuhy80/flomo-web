@@ -81,6 +81,7 @@ export type FlomoView =
   | { kind: 'todo' }
   /** The full reverse-chronological feed. */
   | { kind: 'all' }
+  | { kind: 'drafts' }
   /** The feed filtered to one tag. */
   | { kind: 'tag'; tag: string }
   /** The feed filtered to one calendar day. */
@@ -128,6 +129,8 @@ export function viewTitle(view: FlomoView): string {
       return 'TODO'
     case 'all':
       return '全部笔记'
+    case 'drafts':
+      return '草稿'
     case 'tag':
       return `#${view.tag}`
     case 'day':
@@ -185,6 +188,7 @@ export function encodeViewParam(view: FlomoView): string | null {
     case 'journal':
     case 'todo':
     case 'all':
+    case 'drafts':
     case 'review':
     case 'insight':
     case 'heatmap':
@@ -232,6 +236,7 @@ export function decodeViewParam(value: string | null): FlomoView | null {
     case 'journal':
     case 'todo':
     case 'all':
+    case 'drafts':
     case 'review':
     case 'insight':
     case 'heatmap':

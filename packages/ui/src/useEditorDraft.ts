@@ -12,10 +12,11 @@ export function useEditorDraft(
   autosave?: (text: string, base: string) => void,
   editorMode?: EditorModeName,
 ) {
+  const capture = slot === drafts?.captureSlot
   const existing = drafts?.get(slot)
   const restored = existing && !existing.submitted ? existing : undefined
   const [value, display] = useState(restored?.value ?? initial)
-  const [status, setStatus] = useState(restored ? '已恢复草稿' : '')
+  const [status, setStatus] = useState(restored ? (capture ? '已恢复输入' : '已恢复草稿') : '')
   const base = useRef(restored?.base ?? initial)
   const ime = useRef(false)
   const conflict = !!restored && restored.base !== initial && restored.value !== initial
@@ -45,12 +46,14 @@ export function useEditorDraft(
       return
     }
     const entry = { value: text, base: base.current, ...(editorMode ? { editorMode } : {}) }
-    setStatus('正在保存草稿…')
+    setStatus(capture ? '正在备份输入…' : '正在保存草稿…')
     void drafts.put(slot, entry).then((ok) => {
-      if (drafts.get(slot) === entry) setStatus(ok ? '草稿已存本机' : '草稿仅保留在当前页面')
+      if (drafts.get(slot) !== entry) return
+      if (capture) setStatus(ok ? '输入已自动备份' : '输入仅保留在当前页面')
+      else setStatus(ok ? '草稿已存本机' : '草稿仅保留在当前页面')
     })
     schedule(text, entry.base)
-  }, [drafts, initial, slot, schedule, editorMode])
+  }, [drafts, initial, slot, schedule, editorMode, capture])
 
   const reset = useCallback(() => {
     drafts?.discard(slot)

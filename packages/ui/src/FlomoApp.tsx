@@ -9,7 +9,7 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import {
   activeTodoCount,
@@ -32,6 +32,7 @@ import { JournalView, journalState, RandomView } from './JournalView.tsx'
 import { VaultBackup } from './ArchiveTools.tsx'
 
 import { Composer } from './Composer.tsx'
+import { DraftView } from './DraftView.tsx'
 import { EditorViewport } from './EditorViewport.tsx'
 import { ExtractBranch } from './OutlineEditor.tsx'
 import { RecycleBin, TabNotice } from './RecycleBin.tsx'
@@ -140,9 +141,10 @@ function savedLabel(iso: string | null): string {
 }
 
 /** The views the column title's dropdown offers, in flomo's order. */
-const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'review' | 'journal' | 'learning' | 'random' | 'settings'; label: string }> = [
+const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'drafts' | 'review' | 'journal' | 'learning' | 'random' | 'settings'; label: string }> = [
   { kind: 'todo', label: 'TODO' },
   { kind: 'all', label: '全部笔记' },
+  { kind: 'drafts', label: '草稿' },
   { kind: 'journal', label: '日记回顾' },
   { kind: 'review', label: '每日回顾' },
   { kind: 'learning', label: '每日认知' },
@@ -174,6 +176,11 @@ export function FlomoApp({
   injectStyles = true,
 }: FlomoAppProps): React.ReactElement {
   const snapshot = useFlomoSession(session)
+  const savedDrafts = useSyncExternalStore(
+    session.drafts?.subscribe ?? (() => () => {}),
+    session.drafts?.savedDrafts ?? (() => undefined),
+    () => undefined,
+  )
   useTodoReminders(snapshot.todos, snapshot.status === 'unlocked')
   const [view, setViewState] = useState<FlomoView>(() => {
     const memoId = typeof location === 'undefined' ? null : readMemoDeepLink(location.hash)
@@ -709,6 +716,7 @@ export function FlomoApp({
         memos={snapshot.memos}
         tags={snapshot.tags}
         todoCount={activeTodoCount(snapshot.todos)}
+        draftCount={savedDrafts?.length}
         onSelect={(next) => {
           setView(next)
           setQuery('')
@@ -744,7 +752,7 @@ export function FlomoApp({
               </h1>
               {menuOpen ? (
                 <div className="fl-title-menu" role="menu" aria-label="切换视图">
-                  {VIEW_MENU.map((item) => (
+                  {VIEW_MENU.filter(item => item.kind !== 'drafts' || session.drafts).map((item) => (
                     <button
                       key={item.kind}
                       type="button"
@@ -911,6 +919,7 @@ export function FlomoApp({
               onLinkClick={handleLinkClick}
               draftSlot={session.drafts?.captureSlot}
               onSubmit={handleAdd}
+              onOpenDrafts={() => { setView({ kind: 'drafts' }); setQuery('') }}
               drafts={session.drafts}
               onAddImage={handleAddImage}
               readImage={handleReadImage}
@@ -933,6 +942,12 @@ export function FlomoApp({
               <span>{listStatus}</span>
             </div>
           ) : null}
+
+          {view.kind === 'drafts' && session.drafts && <DraftView
+            drafts={session.drafts} items={savedDrafts ?? []} session={session}
+            onOpen={handleOpen} readImage={handleReadImage}
+            onCompose={() => { setQuery(''); setView({ kind: 'all' }); setComposeToken(token => token + 1) }}
+          />}
 
           {view.kind === 'todo' ? (
             /* Bound conditionally on purpose: a backend without todo support
