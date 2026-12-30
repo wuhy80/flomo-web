@@ -427,6 +427,69 @@ try {
   await app.clickLabel('替换表格')
   check(await app.evaluate('document.activeElement.value.includes("阅读") && document.activeElement.value.endsWith("\\n明天")'),
     'editing a table preserves surrounding source')
+  await app.evaluate('document.execCommand("undo")')
+  await expectEditor('| 日期 | 活动 |\n| --- | --- |\n| 周四 | 散步 |\n明天', 'one undo restores the previous table')
+
+  // Closing a browser dialog may reset focus to the beginning of the source.
+  // Both cancelling and applying must use the selection we opened with.
+  await app.replaceText('.fl-composer textarea', '前文选区后文')
+  await app.evaluate('document.activeElement.setSelectionRange(2, 4)')
+  await app.clickLabel('插入或编辑表格')
+  await press('Escape')
+  check(await app.evaluate('document.activeElement.value?.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd) === "选区"'),
+    'cancelling a table restores the original selection')
+  await app.clickLabel('插入或编辑表格')
+  await app.replaceText('.fl-table-cell:focus', '标题')
+  await press('Enter', 2)
+  check(await app.evaluate('document.activeElement.value?.startsWith("前文\\n| 标题") && document.activeElement.value.endsWith("|\\n后文")'),
+    'Ctrl+Enter inserts a table at the original selection and keeps surrounding text')
+
+  // Open a cell beyond both edges of the visible grid. The table, not the
+  // surrounding dialog, should scroll as the keyboard moves around it.
+  const wideTable = [
+    Array.from({ length: 12 }, (_, i) => '列' + (i + 1)),
+    Array(12).fill('---'),
+    ...Array.from({ length: 36 }, (_, i) => Array.from({ length: 12 }, (_, j) => (i + 1) + '-' + (j + 1))),
+  ].map(row => '| ' + row.join(' | ') + ' |').join('\n') + '\n尾行'
+  await app.replaceText('.fl-composer textarea', wideTable)
+  await app.waitFor('document.querySelector(".fl-md-live tr:last-child td:last-child")?.textContent === "36-12"', 'a wide table')
+  await app.evaluate('document.querySelector(".fl-md-live tr:last-child td:last-child").click()')
+  await app.waitFor('document.activeElement.value === "36-12"', 'the last cell to receive focus')
+  const visibleGrid = () => app.evaluate(`(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect()
+    const grid = rect('.fl-grid-scroll')
+    const header = rect('.fl-table-grid thead')
+    const cell = document.activeElement.getBoundingClientRect()
+    const footer = rect('.fl-table-foot')
+    const actions = rect('.fl-table-actions')
+    return Math.abs(header.top - grid.top) < 2 && cell.top >= header.bottom - 1 && cell.bottom <= grid.bottom + 1
+      && cell.left >= grid.left - 1 && cell.right <= grid.right + 1 && footer.top >= grid.bottom
+      && footer.bottom <= innerHeight && actions.right <= innerWidth && actions.left >= rect('.fl-table-adds').right
+  })()`)
+  check(await visibleGrid(), 'the header, focused cell and actions stay visible after scrolling both axes')
+  const tableSize = () => app.evaluate(`(() => {
+    const box = document.querySelector('.fl-table-modal').getBoundingClientRect()
+    return [box.width, box.height]
+  })()`)
+  const [tableWidth, tableHeight] = await tableSize()
+  await app.replaceText('.fl-table-cell:focus', '未保存的修改')
+  if (width <= 720 || height <= 480) {
+    check(tableWidth === width && tableHeight === height, 'the table uses the entire mobile viewport')
+  } else {
+    check(tableWidth > Math.min(900, width * 0.9), 'wide tables use the available desktop space')
+    await app.clickLabel('最大化')
+    const [fullWidth, fullHeight] = await tableSize()
+    check(fullWidth === width && fullHeight === height && await visibleGrid(), 'maximizing fits the viewport')
+    await app.clickLabel('还原')
+    check((await tableSize())[0] === tableWidth && await visibleGrid(), 'restoring keeps the edited cell visible')
+    await expectEditor('未保存的修改', 'resizing preserves focus and the draft value')
+  }
+  await press('Enter')
+  await app.waitFor('document.activeElement.getAttribute("aria-label") === "第 37 行第 12 列"', 'a new row at the bottom')
+  check(await visibleGrid(), 'the new row scrolls into view above the fixed actions')
+  await press('Escape')
+  check(await app.evaluate('document.activeElement.value') === wideTable, 'Escape returns focus to the unchanged source')
+
   const pictureUrl = new URL('apple-touch-icon.png', url).href
   const pictures = ['图一', '图二', '图三'].map(alt => '![' + alt + '](' + pictureUrl + ')').join('\n')
   const photos = '相册\n' + pictures + '\n末行'

@@ -827,8 +827,6 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 .fl-trash small { color: var(--flomo-text-soft); }
 .fl-root .fl-trash .fl-trash-remove { color: var(--flomo-danger); background: transparent; }
 .fl-trash input { width: 100%; margin-bottom: 10px; }
-.fl-grid-scroll { overflow: auto; max-height: 55dvh; }
-.fl-table-grid th { position: relative; }
 .fl-col-width { position: absolute; top: 0; right: -4px; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; z-index: 2; }
 .fl-col-width:hover { background: var(--flomo-green-soft); }
 .fl-root .fl-block-menu { flex-wrap: wrap; max-width: calc(100% - 26px); }
@@ -904,7 +902,6 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 .fl-md-progress:not([hidden]) { display: block; width: 100%; height: 3px; border: none; margin-bottom: 3px; accent-color: var(--flomo-green); }
 .fl-md-progress::-webkit-progress-bar { background: var(--flomo-border); }
 .fl-md-progress::-webkit-progress-value { background: var(--flomo-green); }
-.fl-table-modal > small { display: block; color: var(--flomo-text-soft); margin-top: 8px; }
 .fl-md-run .fl-md-row { line-height: inherit; }
 .fl-outline-head select, .fl-annotation textarea { font: inherit; color: inherit; padding: 5px; background: var(--flomo-bg); border: 1px solid var(--flomo-border); border-radius: 6px; }
 .fl-annotation { flex-basis: 100%; padding: 6px; }
@@ -3782,51 +3779,113 @@ button.fl-heatmap-cell:hover { filter: brightness(0.9); }
 
 /* ── table grid editor ──────────────────────────────────────────────────── */
 
-/* The table dialog is sized to its grid, not to the stats board the shared
-   modal classes were drawn for. */
-.fl-table-modal {
-  width: min(640px, 100%);
-  padding: 16px 16px 14px;
+/* Only the grid scrolls. Keep the header and actions above the soft keyboard. */
+dialog.fl-modal-overlay[data-table] {
+  margin: 0;
+  border: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: min(4dvh, 36px) min(3vw, 48px);
+  color: inherit;
+  background: transparent;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  container-type: size;
 }
+dialog.fl-modal-overlay[data-table]:not([open]) { display: none; }
+dialog.fl-modal-overlay[data-table]::backdrop { background: rgb(16 24 21 / 35%); }
 
+.fl-table-modal {
+  width: min(var(--table-width), 100%);
+  min-width: 0;
+  padding: 16px 20px;
+  overflow: hidden;
+  box-shadow: 0 16px 64px #12291e24;
+}
+.fl-table-modal .fl-modal-head {
+  justify-content: flex-start;
+  gap: 12px;
+  flex: none;
+  color: var(--flomo-text-soft);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.fl-table-modal .fl-modal-title { color: var(--flomo-text); }
+.fl-table-modal .fl-modal-head .fl-button {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  color: var(--flomo-text);
+}
+.fl-table-modal .fl-modal-close {
+  position: static;
+  line-height: 1;
+  font-size: 22px;
+  padding: 5px 9px;
+}
+.fl-table-modal > small {
+  flex: none;
+  font-size: 12px;
+  color: var(--flomo-text-soft);
+  margin-top: 10px;
+}
+.fl-grid-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--flomo-border-strong);
+  border-radius: var(--flomo-radius-sm);
+}
 .fl-table-grid {
   width: 100%;
-  border-collapse: collapse;
+  border-spacing: 0;
+  border-collapse: separate;
   table-layout: fixed;
 }
+.fl-table-grid thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  box-shadow: 0 1px 0 var(--flomo-border-strong);
+}
+.fl-table-grid th { position: relative; }
 
 .fl-table-grid th,
 .fl-table-grid td {
-  border: 1px solid var(--flomo-border-strong);
+  border: 0;
   padding: 0;
   vertical-align: top;
 }
-
+.fl-table-grid :is(td, th) + :is(td, th) { border-left: 1px solid var(--flomo-border-strong); }
+.fl-table-grid tbody tr + tr td { border-top: 1px solid var(--flomo-border-strong); }
 .fl-table-grid thead th { background: var(--flomo-bg-sunken); }
+.fl-table-grid tbody tr:focus-within { background: var(--flomo-bg-sunken); }
 
 .fl-table-cell {
   display: block;
   width: 100%;
-  min-height: 34px;
+  min-height: 38px;
   border: 0;
   background: transparent;
   font: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
   color: inherit;
-  padding: 8px 9px;
+  padding: 8px 10px;
   outline: 0;
 }
 
-/* The focused cell lights up inside its own borders; a heavy caret ring would
-   fight the grid lines already around it. */
-.fl-table-cell:focus { background: var(--flomo-green-soft); }
+.fl-table-cell:focus { background: var(--flomo-green-soft); box-shadow: inset 0 0 0 1.5px var(--flomo-green); }
 
 .fl-table-coltools {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 2px;
-  padding: 0 3px 3px 5px;
+  padding: 0 5px 5px;
 }
 
 .fl-table-coltools select {
@@ -3865,6 +3924,8 @@ button.fl-heatmap-cell:hover { filter: brightness(0.9); }
 .fl-table-gutter .fl-table-x { padding: 8px 6px; }
 
 .fl-table-foot {
+  flex: none;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3888,6 +3949,46 @@ button.fl-heatmap-cell:hover { filter: brightness(0.9); }
 .fl-table-add:hover { border-color: var(--flomo-green); color: var(--flomo-green); background: var(--flomo-green-soft); }
 
 .fl-table-actions { display: flex; gap: 8px; }
+.fl-table-foot button { min-height: 36px; }
+dialog.fl-modal-overlay[data-table=expanded] { padding: 0; }
+[data-table=expanded] .fl-table-modal { width: 100%; height: 100%; border-radius: 0; }
+[data-table=expanded] .fl-grid-scroll { flex: 1; }
+
+@media (max-width: 720px), (max-height: 480px) {
+  dialog.fl-modal-overlay[data-table] { padding: 0; }
+  .fl-table-modal {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+  .fl-table-modal .fl-modal-head { margin-bottom: 8px; }
+  .fl-table-modal .fl-modal-head .fl-button, .fl-table-modal > small[data-hint=true] { display: none; }
+  .fl-table-modal .fl-modal-close { margin-left: auto; }
+  .fl-grid-scroll { flex: 1; }
+  .fl-table-cell { min-height: 42px; font-size: 16px; }
+  .fl-table-coltools { padding: 0 4px 4px; }
+  .fl-table-coltools select { font-size: 14px; height: 30px; }
+  .fl-table-x { min-width: 30px; min-height: 30px; font-size: 16px; }
+  .fl-table-foot { margin-top: 8px; gap: 4px; }
+  .fl-table-foot button { min-height: 40px; padding: 6px 8px; font-size: 14px; }
+  .fl-table-adds, .fl-table-actions { gap: 4px; }
+}
+@media (max-width: 359px) {
+  .fl-table-foot button { padding-inline: 5px; font-size: 13px; }
+}
+@container (max-height: 320px) {
+  .fl-table-modal { padding-block: 4px; }
+  .fl-table-modal .fl-modal-head { margin-bottom: 4px; }
+  .fl-table-modal > small[data-hint=true] { display: none; }
+  .fl-table-foot { margin-top: 4px; }
+  .fl-table-foot button, .fl-table-cell { min-height: 32px; padding-block: 3px; }
+  .fl-table-coltools { padding-block: 0; }
+}
+@container (max-height: 210px) {
+  .fl-table-grid thead { position: static; }
+}
 
 /* The 月/年 pill: a quiet grey track with the active side lifted onto white. */
 .fl-seg {

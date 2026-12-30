@@ -11,7 +11,7 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import { parseBlocks, stringifyTable, tableRangeAt } from '@flomo/core'
@@ -70,6 +70,28 @@ const ALIGN_OPTIONS: Array<{ value: TableAlign; label: string }> = [
   { value: 'right', label: '右' },
 ]
 
+/** Keep keyboard navigation inside the scrollable grid, clear of the sticky header. */
+function revealCell(input: HTMLInputElement) {
+  const grid = input.closest<HTMLElement>('.fl-grid-scroll')!
+  const bounds = grid.getBoundingClientRect()
+  const rect = input.getBoundingClientRect()
+  const header = grid.querySelector('thead')!.getBoundingClientRect()
+  const top = bounds.top + grid.clientTop
+  const left = bounds.left + grid.clientLeft
+  const visibleTop = input.dataset.r === '-1' ? top : Math.max(top, header.bottom)
+  if (rect.top < visibleTop) grid.scrollTop += rect.top - visibleTop
+  else if (rect.bottom > top + grid.clientHeight) grid.scrollTop += rect.bottom - top - grid.clientHeight
+  if (rect.left < left) grid.scrollLeft += rect.left - left
+  else if (rect.right > left + grid.clientWidth) grid.scrollLeft += rect.right - left - grid.clientWidth
+}
+
+function focusCell(dialog: HTMLElement, row: number, column: number) {
+  const input = dialog.querySelector<HTMLInputElement>('input[data-r="' + row + '"][data-c="' + column + '"]')
+  if (!input) return
+  input.focus({ preventScroll: true })
+  input.select()
+}
+
 /**
  * The grid dialog itself.
  * @param props - the draft grid, an apply callback and a close callback.
@@ -81,6 +103,47 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
   const [align, setAlign] = useState<TableAlign[]>(draft.align)
   const [widths, setWidths] = useState<number[]>([])
   const [message, setMessage] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const overlay = useRef<HTMLDialogElement>(null)
+  const active = useRef<HTMLInputElement | null>(null)
+  const initial = useRef(cell)
+  useLayoutEffect(() => {
+    const dialog = overlay.current!
+    const viewport = window.visualViewport
+    const resize = () => {
+      // Mobile browsers can shrink only the visual viewport for the keyboard.
+      const fit = viewport?.scale === 1
+      dialog.style.height = fit ? viewport.height + 'px' : ''
+      dialog.style.top = fit ? viewport.offsetTop + 'px' : ''
+      if (active.current && document.activeElement === active.current) revealCell(active.current)
+    }
+    resize()
+    dialog.showModal()
+    focusCell(dialog, (initial.current?.row ?? 0) - 1, initial.current?.column ?? 0)
+    viewport?.addEventListener('resize', resize)
+    viewport?.addEventListener('scroll', resize)
+    return () => {
+      viewport?.removeEventListener('resize', resize)
+      viewport?.removeEventListener('scroll', resize)
+      dialog.close()
+    }
+  }, [])
+
+  const toggleSize = () => {
+    setExpanded(value => !value)
+    const input = active.current
+    if (input) requestAnimationFrame(() => {
+      if (!input.isConnected) return
+      input.focus({ preventScroll: true })
+      revealCell(input)
+    })
+  }
+  const focusAdded = useCallback((row: number, column: number) => {
+    requestAnimationFrame(() => {
+      if (overlay.current) focusCell(overlay.current, row, column)
+    })
+  }, [])
+
   const pasteGrid = (e: React.ClipboardEvent<HTMLTableElement>) => {
     const input = e.target
     if (!(input instanceof HTMLInputElement)) return
@@ -113,7 +176,15 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
     setOrdering({ column, ascending })
   }
 
+  // Release the modal before the host focuses the textarea and records the
+  // replacement in its native undo history.
+  const cancel = useCallback(() => {
+    overlay.current?.close()
+    onClose()
+  }, [onClose])
+
   const apply = useCallback((): void => {
+    overlay.current?.close()
     onApply(stringifyTable(head, rows, align))
   }, [head, rows, align, onApply])
 
@@ -159,10 +230,11 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
   // controls. At the grid edges, leave Tab to the browser to avoid trapping focus.
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>): void => {
+      event.stopPropagation()
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        cancel()
         return
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -189,38 +261,45 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
       const column = index % head.length
       if (index < 0 || (tab && row >= rows.length)) return
       event.preventDefault()
-      const focus = () => {
-        const target = dialog.querySelector<HTMLInputElement>('input[data-r="' + row + '"][data-c="' + column + '"]')
-        target?.focus()
-        target?.select()
-      }
-      if (row < rows.length) focus()
+      if (row < rows.length) focusCell(dialog, row, column)
       else {
         addRow()
-        requestAnimationFrame(focus)
+        focusAdded(row, column)
       }
     },
-    [apply, onClose, addRow, head.length, rows.length],
+    [apply, cancel, addRow, focusAdded, head.length, rows.length],
   )
 
   return (
-    <div className="fl-modal-overlay" onClick={onClose}>
-      <div
-        className="fl-modal fl-table-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="表格编辑"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={onKeyDown}
-      >
+    <dialog ref={overlay} className="fl-modal-overlay" data-table={expanded ? 'expanded' : 'normal'}
+      aria-label="表格编辑" onCancel={event => { event.preventDefault(); cancel() }}
+      onClick={event => {
+        event.stopPropagation()
+        if (event.target === event.currentTarget) cancel()
+      }}>
+      <div className="fl-modal fl-table-modal" onKeyDown={onKeyDown}
+        style={{ '--table-width': Math.min(1440, Math.max(860, 80 + head.length * 170)) + 'px' } as React.CSSProperties}>
         <header className="fl-modal-head">
-          <span className="fl-modal-title">表格</span>
-          <button type="button" className="fl-modal-close" aria-label="关闭" onClick={onClose}>
+          <span className="fl-modal-title">{replacing ? '编辑表格' : '插入表格'}</span>
+          <span>{rows.length} 行 × {head.length} 列</span>
+          <button type="button" className="fl-button fl-button-ghost" onClick={toggleSize}
+            title={expanded ? '还原窗口' : '最大化表格'}>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d={expanded ? 'M1 5h4V1m6 0v4h4m0 6h-4v4m-6 0v-4H1' : 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4'} />
+            </svg>
+            {expanded ? '还原' : '最大化'}
+          </button>
+          <button type="button" className="fl-modal-close" aria-label="关闭" onClick={cancel}>
             ×
           </button>
         </header>
 
-        <div className="fl-grid-scroll">
+        <div className="fl-grid-scroll" onFocus={event => {
+          if (event.target instanceof HTMLInputElement) {
+            active.current = event.target
+            revealCell(event.target)
+          }
+        }}>
         <table className="fl-table-grid" onPaste={pasteGrid} style={{ minWidth: head.reduce((sum, _, i) => sum + (widths[i] ?? 126), 35) }}>
           <thead>
             <tr>
@@ -242,7 +321,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
                     }} />
                   <input
                     className="fl-table-cell"
-                    autoFocus={cell ? cell.row === 0 && cell.column === column : column === 0}
+                    title={heading}
                     data-r={-1} data-c={column}
                     value={heading}
                     placeholder={`列${column + 1}`}
@@ -294,7 +373,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
                   <td key={column}>
                     <input
                       className="fl-table-cell"
-                      autoFocus={cell?.row === rowIndex + 1 && cell.column === column}
+                      title={row[column]}
                       value={row[column] ?? ''}
                       data-table-cell=""
                       data-r={rowIndex}
@@ -320,19 +399,19 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
           </tbody>
         </table>
         </div>
-        <small role="status">{message || 'Tab 横移，Enter 下移，按住 Shift 可反向。F2 聚焦行列操作。可粘贴 Excel 数据或拖动表头调整列宽。'}</small>
+        <small role="status" data-hint={!message}>{message || 'Tab 横移 · Enter 下移 · Shift 反向 · F2 行列操作 · 拖动表头边缘调整列宽 · 支持粘贴 Excel 数据'}</small>
 
         <footer className="fl-table-foot">
           <span className="fl-table-adds">
-            <button type="button" className="fl-table-add" onClick={addColumn}>
+            <button type="button" className="fl-table-add" onClick={() => { addColumn(); focusAdded(-1, head.length) }}>
               ＋ 加一列
             </button>
-            <button type="button" className="fl-table-add" onClick={addRow}>
+            <button type="button" className="fl-table-add" onClick={() => { addRow(); focusAdded(rows.length, 0) }}>
               ＋ 加一行
             </button>
           </span>
           <span className="fl-table-actions">
-            <button type="button" className="fl-button fl-button-ghost" onClick={onClose}>
+            <button type="button" className="fl-button fl-button-ghost" onClick={cancel}>
               取消
             </button>
             <button type="button" className="fl-button fl-button-primary" onClick={apply}>
@@ -341,7 +420,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
           </span>
         </footer>
       </div>
-    </div>
+    </dialog>
   )
 }
 
@@ -373,7 +452,10 @@ export function useTableTool(
   applyTable: (markdown: string) => void
   closeTable: () => void
 } {
-  const [dialog, setDialog] = useState<TableToolDialog | null>(null)
+  // Closing a native dialog can reset the underlying textarea's selection
+  // before the apply/cancel handler reads it.
+  type SourceSelection = Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'scrollTop'>
+  const [dialog, setDialog] = useState<(TableToolDialog & SourceSelection) | null>(null)
 
   const open = useCallback((offset?: number, cell?: TableEditorProps['cell']): void => {
     const el = getEl()
@@ -386,18 +468,30 @@ export function useTableTool(
       el.setSelectionRange(caret, caret)
       return
     }
-    if (range === null) setDialog({ draft: blankTableDraft(), range: null })
-    else setDialog({ draft: tableDraftAt(value, range), range, cell })
+    const { selectionStart, selectionEnd, selectionDirection, scrollTop } = el
+    setDialog({
+      draft: range === null ? blankTableDraft() : tableDraftAt(value, range),
+      range, cell, selectionStart, selectionEnd, selectionDirection, scrollTop,
+    })
   }, [getEl])
 
+  const restoreSource = useCallback(() => {
+    const el = getEl()
+    if (!el || !dialog) return null
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(dialog.selectionStart, dialog.selectionEnd, dialog.selectionDirection)
+    el.scrollTop = dialog.scrollTop
+    return el
+  }, [dialog, getEl])
+
   const closeTable = useCallback((): void => {
+    restoreSource()
     setDialog(null)
-    getEl()?.focus({ preventScroll: true })
-  }, [getEl])
+  }, [restoreSource])
 
   const applyTable = useCallback(
     (markdown: string): void => {
-      const el = getEl()
+      const el = restoreSource()
       if (!el || dialog === null) return
       const value = el.value
       if (dialog.range !== null) {
@@ -417,8 +511,7 @@ export function useTableTool(
         // a newline is added between the table and whatever prose surrounds
         // the caret, or the header row would glue itself to that prose and the
         // source would stop parsing as a table at all.
-        const start = el.selectionStart ?? 0
-        const end = el.selectionEnd ?? start
+        const { selectionStart: start, selectionEnd: end } = dialog
         const before = value.slice(0, start)
         const after = value.slice(end)
         const lead = before.length > 0 && !before.endsWith('\n') ? '\n' : ''
@@ -427,7 +520,7 @@ export function useTableTool(
       }
       setDialog(null)
     },
-    [dialog, getEl, commit],
+    [dialog, restoreSource, commit],
   )
 
   return { dialog, openTable: () => open(), editCell: (at, row, column) => open(at, { row, column }), applyTable, closeTable }
