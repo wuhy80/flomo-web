@@ -8,11 +8,13 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode, ModeIcon } from './EditorMode.tsx'
+import { cardCaret } from './MarkdownLive.tsx'
+import { liveRows } from './markdown-live.ts'
 import { MarkdownEditor } from './MarkdownEditor.tsx'
 import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
@@ -28,8 +30,9 @@ import { TableEditor, useTableTool } from './TableEditor.tsx'
 import { clockOf, dayOf, outlineText } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
-import { MarkdownBody, ZoomableImage } from './MarkdownBody.tsx'
+import { MarkdownBody, WikiContext, ZoomableImage } from './MarkdownBody.tsx'
 import { useVaultImage } from './useVaultImage.ts'
+
 import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineReader } from './OutlineView.tsx'
 import type { FoldState } from './outline-display.ts'
@@ -192,11 +195,24 @@ export function MemoItem({
   const tools = useMemo(() => createFormatTools(() => editArea.current, commitDraft), [commitDraft])
   const tableTool = useTableTool(() => editArea.current, commitDraft)
 
-  const images = useEditorImages(onAddImage, editArea, commitDraft)
+  const images = useEditorImages(onAddImage, editArea, commitDraft, drafts)
   const { busy: busyImage, error: imageError } = images
   const suggestions = useEditorSuggestions(editArea, commitDraft, knownTags, recentMemos, {
-    table: tableTool.openTable, image: images.available && !busyImage ? () => images.pick() : undefined,
+    drafts, table: tableTool.openTable, image: images.available && !busyImage ? () => images.pick() : undefined,
   })
+
+  const pendingEdit = useRef<{ caret: number; cell?: [number, number] }>()
+  useLayoutEffect(() => {
+    const target = pendingEdit.current
+    const el = editArea.current
+    if (!editing || !target || !el) return
+    pendingEdit.current = undefined
+    // An unsent or conflicted draft may differ from the saved text we hit.
+    if (el.value !== memo.content) return
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(target.caret, target.caret)
+    if (target.cell) tableTool.editCell(target.caret, ...target.cell)
+  }, [editing, memo.content, tableTool])
 
   const beginEdit = () => {
     editor.begin()
@@ -271,7 +287,7 @@ export function MemoItem({
               beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
           </> :
             <MarkdownEditor header={header} field={editArea} value={draft} tools={tools} commit={commitDraft} dropImage={images.drop}
-              drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
+              drafts={drafts} memos={recentMemos} memoId={memo.id} suggestions={suggestions.menu} openTable={tableTool.openTable} pickImage={images.available && !busyImage ? () => images.pick() : undefined} editTable={tableTool.editCell}
               readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick} onTagClick={onTagClick}>
               <textarea
                 ref={editArea}
@@ -349,7 +365,7 @@ export function MemoItem({
         </div>
         {tableTool.dialog !== null ? (
           <TableEditor
-            draft={tableTool.dialog.draft}
+            readImage={readImage} draft={tableTool.dialog.draft}
             cell={tableTool.dialog.cell}
             replacing={tableTool.dialog.range !== null}
             onApply={tableTool.applyTable}
@@ -558,18 +574,32 @@ export function MemoItem({
         ) : null}
       </div>
 
-      {/* Triple-click opens the editor: double-click was one click too easy to
-          spend by accident, and `detail` is the browser's own count of
-          consecutive clicks. Tags, links and task boxes stop their own clicks,
-          so pressing them never stacks toward an edit. */}
       <div className="fl-memo-body" onClick={(event) => {
-        if (!readOnly && event.detail >= 3 && !(event.target as Element).closest('button, input, a, [role=button]')) beginEdit()
+        const target = event.target as Element
+        if (readOnly || target.closest('button, input, a, img, dialog, [role=button], .fl-code-head, .fl-embed')) return
+        if (outline || drafts?.preference<boolean>('direct-edit', true) === false) {
+          if (event.detail >= 3) beginEdit()
+          return
+        }
+        if (event.detail !== 1 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+          window.getSelection()?.isCollapsed === false) return
+        const block = target.closest<HTMLElement>('[data-source-line]')
+        if (!block) return
+        const rows = liveRows(memo.content)
+        const cell = target.closest<HTMLTableCellElement>('th, td')
+        const caret = cell ? rows.find(row => row.line === Number(block.dataset.sourceLine))?.start :
+          cardCaret(block, rows, event.clientX, event.clientY)
+        if (caret === undefined) return
+        pendingEdit.current = { caret, cell: cell ? [(cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex] : undefined }
+        beginEdit()
       }}>
         {outline
           ? <OutlineReader compactCode content={memo.content} folded={folded} changeFolds={changeFolds}
               onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />
-          : <MarkdownBody compactCode content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
-              onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />}
+          : <WikiContext.Provider value={{ memos: recentMemos, memoId: memo.id, open: onLinkClick }}>
+              <MarkdownBody compactCode sourcePositions content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
+                onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />
+            </WikiContext.Provider>}
       </div>
 
       {memo.images !== undefined && memo.images.length > 0 ? (

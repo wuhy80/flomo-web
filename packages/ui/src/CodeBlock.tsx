@@ -20,7 +20,8 @@ function colored(nodes: Tree['children']): ReactNode {
 
 /** Always show the original text immediately. Highlighting is a separate
  * on-demand bundle, so an offline first view can still read and copy code. */
-export const CodeBlock = memo(function CodeBlock({ code, language, compact }: {
+export const CodeBlock = memo(function CodeBlock({ code, language, compact, line }: {
+  line?: number
   code: string; language: string; compact?: boolean
 }) {
   const exporting = useContext(ExportImage)
@@ -64,7 +65,7 @@ export const CodeBlock = memo(function CodeBlock({ code, language, compact }: {
     return () => clearTimeout(id)
   }, [notice])
   const label = language.split(/\s+/)[0] || tree?.data?.language || 'text'
-  return <div className="fl-code-wrap" aria-busy={!!exporting && highlightable && !processed || undefined}>
+  return <div className="fl-code-wrap" data-source-line={line} aria-busy={!!exporting && highlightable && !processed || undefined}>
     <div className="fl-code-head" onMouseDown={(e) => e.preventDefault()}>
       <span>{label}</span>
       {visual && (failed ? <small>无法预览，已保留源码</small> :

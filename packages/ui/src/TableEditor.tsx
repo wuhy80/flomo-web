@@ -1,4 +1,4 @@
-/**
+﻿/**
  * The table grid dialog, and the tool that opens it from a textarea.
  *
  * The field stays the single source of truth — no markdown is edited anywhere
@@ -11,12 +11,16 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import { parseBlocks, stringifyTable, tableRangeAt } from '@flomo/core'
 import type { TableAlign, TableRange } from '@flomo/core'
-import { sheetRows } from './smart-edit.ts'
+import { address, bounds, hasFormula, letter, tableResults, type Cell } from './table-grid.ts'
+import { clipboardGrid, gridHistory, moveGrid, putGrid, regionText, series, setRegion, type Grid } from './table-grid-edit.ts'
+import { TABLE_GRID_CSS } from './table-grid-style.ts'
+import { ShareFragment } from './ShareFragment.tsx'
+import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 
 /** One editable table as the grid sees it. */
 export interface TableDraft {
@@ -52,6 +56,7 @@ export function tableDraftAt(content: string, range: TableRange): TableDraft {
 
 /** Props of {@link TableEditor}: the grid to start from, and where results go. */
 export interface TableEditorProps {
+  readImage?: MarkdownBodyProps['readImage']
   cell?: { row: number; column: number }
   /** The grid the dialog opens with. Copied into local state on mount. */
   draft: TableDraft
@@ -70,65 +75,207 @@ const ALIGN_OPTIONS: Array<{ value: TableAlign; label: string }> = [
   { value: 'right', label: '右' },
 ]
 
-/** Keep keyboard navigation inside the scrollable grid, clear of the sticky header. */
+
+const origin = { row: 0, column: 0 }
+const sameCell = (a: Cell | undefined, b: Cell) => a?.row === b.row && a.column === b.column
 function revealCell(input: HTMLInputElement) {
-  const grid = input.closest<HTMLElement>('.fl-grid-scroll')!
+  const grid = input.closest<HTMLElement>('.fl-grid-scroll')
+  if (!grid) return
   const bounds = grid.getBoundingClientRect()
   const rect = input.getBoundingClientRect()
-  const header = grid.querySelector('thead')!.getBoundingClientRect()
+  const header = grid.querySelector('thead')?.getBoundingClientRect()
   const top = bounds.top + grid.clientTop
   const left = bounds.left + grid.clientLeft
-  const visibleTop = input.dataset.r === '-1' ? top : Math.max(top, header.bottom)
+  const visibleTop = input.dataset.r === '-1' || !header ? top : Math.max(top, header.bottom)
   if (rect.top < visibleTop) grid.scrollTop += rect.top - visibleTop
   else if (rect.bottom > top + grid.clientHeight) grid.scrollTop += rect.bottom - top - grid.clientHeight
   if (rect.left < left) grid.scrollLeft += rect.left - left
   else if (rect.right > left + grid.clientWidth) grid.scrollLeft += rect.right - left - grid.clientWidth
 }
+const clamp = (cell: Cell, grid: Grid) => ({
+  row: Math.max(0, Math.min(grid.cells.length - 1, cell.row)),
+  column: Math.max(0, Math.min(grid.align.length - 1, cell.column)),
+})
 
-function focusCell(dialog: HTMLElement, row: number, column: number) {
-  const input = dialog.querySelector<HTMLInputElement>('input[data-r="' + row + '"][data-c="' + column + '"]')
-  if (!input) return
-  input.focus({ preventScroll: true })
-  input.select()
-}
-
-/**
- * The grid dialog itself.
- * @param props - the draft grid, an apply callback and a close callback.
- * @returns the dialog element.
- */
-export function TableEditor({ draft, onApply, onClose, replacing = false, cell }: TableEditorProps): React.ReactElement {
-  const [head, setHead] = useState<string[]>(draft.head)
-  const [rows, setRows] = useState<string[][]>(draft.rows)
-  const [align, setAlign] = useState<TableAlign[]>(draft.align)
-  const [widths, setWidths] = useState<number[]>([])
+export function TableEditor({ draft, onApply, onClose, replacing = false, cell = origin, readImage }: TableEditorProps): React.ReactElement {
+  const [history, dispatch] = useReducer(gridHistory, {
+    now: { grid: { cells: [draft.head, ...draft.rows], align: draft.align, widths: [] }, cursor: cell },
+    past: [], future: [],
+  })
+  const grid = history.now.grid
+  const { cells, widths, align } = grid
+  const head = cells[0]!
+  const [rows, results, formulas] = useMemo(() => {
+    const body = cells.slice(1)
+    return [body, tableResults(cells[0]!, body), hasFormula(body)] as const
+  }, [cells])
+  const table = useRef<HTMLTableElement>(null)
   const [message, setMessage] = useState('')
+  const [ordering, setOrdering] = useState({ column: -1, ascending: false })
   const [expanded, setExpanded] = useState(false)
   const overlay = useRef<HTMLDialogElement>(null)
   const active = useRef<HTMLInputElement | null>(null)
   const initial = useRef(cell)
+  const [multi, setMulti] = useState(false)
+  const [editing, setEditing] = useState<Cell>()
+  const [start, setStart] = useState(cell)
+  const [end, setEnd] = useState(cell)
+  const range = bounds(start, end)
+  const multiple = !sameCell(start, end)
+  const single = (at: Cell) => { setStart(at); setEnd(at); setMulti(false) }
+  const focus = (at: Cell, next = grid) => {
+    const cursor = clamp(at, next)
+    single(cursor)
+    const selectInput = () => {
+      const input = table.current?.querySelector<HTMLInputElement>(
+        'input[data-r="' + (cursor.row - 1) + '"][data-c="' + cursor.column + '"]')
+      input?.focus({ preventScroll: true })
+      input?.select()
+      if (input) revealCell(input)
+    }
+    // Keyboard navigation must move focus before the next key event.
+    // Adding or restoring a cell needs the next grid to mount first.
+    if (next === grid) selectInput()
+    else requestAnimationFrame(selectInput)
+  }
+  const markdown = useMemo(() => stringifyTable(head, rows, align), [head, rows, align])
+  const apply = () => {
+    if (overlay.current?.open) overlay.current.close()
+    onApply(markdown)
+  }
+  const change = (next: Grid, cursor: Cell = start, typing = false) => {
+    dispatch({ type: 'edit', grid: next, cursor, typing })
+    setMessage('')
+    setOrdering({ column: -1, ascending: false })
+  }
+  const restore = (type: 'undo' | 'redo') => {
+    const target = (type === 'undo' ? history.past : history.future).at(-1)
+    if (!target) return
+    dispatch({ type })
+    focus(type === 'undo' ? target.cursor : history.now.cursor, target.grid)
+    setOrdering({ column: -1, ascending: false })
+    setMessage(type === 'undo' ? '已撤销。' : '已重做。')
+  }
+  const setColumnAlign = (column: number, value: TableAlign) =>
+    change({ ...grid, align: align.map((a, i) => i === column ? value : a) })
+  const add = (axis: keyof Cell) => {
+    const column = axis === 'column'
+    const next = putGrid(grid, column ? 0 : cells.length, column ? head.length : 0, [['']])
+    if (!next) return setMessage('表格超过 10,000 个单元格，请拆分后再编辑。')
+    change(next)
+    focus(column ? { row: start.row, column: head.length } : { row: cells.length, column: start.column }, next)
+  }
+  const move = (axis: keyof Cell, from: number, to?: number) => {
+    const next = moveGrid(grid, axis, from, to)
+    if (next === grid) return
+    change(next)
+    focus({ ...start, [axis]: to ?? from }, next)
+    if (formulas) setMessage('已更新公式引用。如出现 #REF!，请检查被删除的行列或撤销。')
+  }
+
+  const sort = (column: number) => {
+    if (formulas) return
+    const ascending = ordering.column !== column || !ordering.ascending
+    const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+    const sorted = rows.slice().sort((a, b) => {
+      const x = a[column]?.trim() ?? ''
+      const y = b[column]?.trim() ?? ''
+      if (!x || !y) return Number(!x) - Number(!y)
+      return collator.compare(x, y) * (ascending ? 1 : -1)
+    })
+    change({ ...grid, cells: [head, ...sorted] })
+    single(start)
+    setOrdering({ column, ascending })
+  }
+
+  const clear = () => {
+    change(setRegion(grid, range, () => ''))
+    setMessage('已清空 ' + address(range) + '。')
+  }
+  const pasteGrid = (e: React.ClipboardEvent<HTMLTableElement>) => {
+    if (!(e.target instanceof HTMLInputElement)) return
+    const text = e.clipboardData.getData('text/plain')
+    if (!text) return
+    const data = clipboardGrid(text)
+    if (!data && !multiple && !/[\t\n]/.test(text.trimEnd())) return
+    e.preventDefault()
+    if (!data && /[\t\n]/.test(text.trimEnd())) return setMessage('无法读取表格，请检查行列或分批粘贴。')
+    const { top, left } = range
+    const next = data ? putGrid(grid, top, left, data) : setRegion(grid, range, () => text.trimEnd())
+    if (!next) return setMessage('表格过大，请分批粘贴。')
+    change(next)
+    if (data) {
+      setStart({ row: top, column: left })
+      setEnd({ row: top + data.length - 1, column: left + data[0]!.length - 1 })
+      setMessage(`已填入 ${data.length} 行 × ${data[0]!.length} 列，确认后写入正文。`)
+    }
+  }
+  const copyGrid = (e: React.ClipboardEvent<HTMLTableElement>) => {
+    if (!(e.target instanceof HTMLInputElement)) return
+    if (!multiple && e.target.selectionStart !== e.target.selectionEnd) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', regionText(cells, range))
+    if (e.type === 'cut') clear()
+    else setMessage('已复制 ' + address(range) + '。')
+  }
+  const extend = (bottom: number) => {
+    if (bottom <= range.top) return
+    const area = { ...range, bottom }
+    change(setRegion(grid, area, (r, c) => r === range.top ? cells[r]![c]! : series(cells[range.top]![c]!, r - range.top)))
+    setEnd({ row: bottom, column: range.right })
+    setStart({ row: range.top, column: range.left })
+    setMessage('已向下填充 ' + address(area) + '。')
+  }
+  const aggregate = (fn: string) => {
+    if (!fn) return
+    const { top, bottom, left, right } = range
+    // A single cell aggregates what is above it. For a range, append the
+    // formulas below, without overwriting an existing data row.
+    if (!multiple && (top < 2 || cells[top]![left]!.trim())) {
+      return setMessage('请选中数据范围，或点数据下方的空白格再选择公式。')
+    }
+    const target = multiple && cells[bottom + 1]?.slice(left, right + 1).some(Boolean) ? cells.length : multiple ? bottom + 1 : top
+    const entries = Array.from({ length: right - left + 1 }, (_, i) => {
+      const region = { left: left + i, right: left + i, top: multiple ? top : 1, bottom: multiple ? bottom : top - 1 }
+      return '=' + fn + '(' + address(region) + ')'
+    })
+    const next = putGrid(grid, target, left, [entries])
+    if (!next) return setMessage('表格过大，请拆分后再操作。')
+    change(next)
+    if (document.activeElement instanceof HTMLElement && table.current?.contains(document.activeElement)) document.activeElement.blur()
+    single({ row: target, column: left })
+    setMessage('已插入 ' + (entries.length > 2 ? entries.length + ' 个公式' : entries.join('、')) + '。点结果可修改公式。')
+  }
+  const [drop, setDrop] = useState<{ axis: keyof Cell; index: number }>()
   useLayoutEffect(() => {
-    const dialog = overlay.current!
+    const dialog = overlay.current
+    if (!dialog) return
     const viewport = window.visualViewport
     const resize = () => {
-      // Mobile browsers can shrink only the visual viewport for the keyboard.
       const fit = viewport?.scale === 1
       dialog.style.height = fit ? viewport.height + 'px' : ''
       dialog.style.top = fit ? viewport.offsetTop + 'px' : ''
       if (active.current && document.activeElement === active.current) revealCell(active.current)
     }
     resize()
-    dialog.showModal()
-    focusCell(dialog, (initial.current?.row ?? 0) - 1, initial.current?.column ?? 0)
+    if (!dialog.open) dialog.showModal()
+    const input = dialog.querySelector<HTMLInputElement>(
+      'input[data-r="' + ((initial.current?.row ?? 0) - 1) + '"][data-c="' + (initial.current?.column ?? 0) + '"]')
+    input?.focus({ preventScroll: true })
+    input?.select()
+    if (input) revealCell(input)
     viewport?.addEventListener('resize', resize)
     viewport?.addEventListener('scroll', resize)
     return () => {
       viewport?.removeEventListener('resize', resize)
       viewport?.removeEventListener('scroll', resize)
-      dialog.close()
+      if (dialog.open) dialog.close()
     }
   }, [])
-
+  const cancel = () => {
+    if (overlay.current?.open) overlay.current.close()
+    onClose()
+  }
   const toggleSize = () => {
     setExpanded(value => !value)
     const input = active.current
@@ -138,199 +285,204 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
       revealCell(input)
     })
   }
-  const focusAdded = useCallback((row: number, column: number) => {
-    requestAnimationFrame(() => {
-      if (overlay.current) focusCell(overlay.current, row, column)
-    })
-  }, [])
-
-  const pasteGrid = (e: React.ClipboardEvent<HTMLTableElement>) => {
-    const input = e.target
-    if (!(input instanceof HTMLInputElement)) return
-    const grid = sheetRows(e.clipboardData.getData('text/plain'))
-    if (!grid) return
-    e.preventDefault()
-    const top = Number(input.dataset.r) + 1
-    const left = Number(input.dataset.c)
-    const size = Math.max(head.length, left + grid[0]!.length)
-    const old = [head, ...rows]
-    const height = Math.max(old.length, top + grid.length)
-    if (size * height > 10000) { setMessage('表格过大，请分批粘贴。'); return }
-    const result = Array.from({ length: height }, (_, i) =>
-      Array.from({ length: size }, (_, j) => grid[i - top]?.[j - left]?.replace(/\n/g, ' ') ?? old[i]?.[j] ?? ''))
-    setHead(result[0]!)
-    setRows(result.slice(1))
-    setAlign(Array.from({ length: size }, (_, i) => align[i] ?? null))
-    setMessage(`已填入 ${grid.length} 行 × ${grid[0]!.length} 列，确认后写入正文。`)
+  const drag = (event: React.PointerEvent, action: keyof Cell | 'fill', from: number) => {
+    event.preventDefault()
+    const el = event.currentTarget as HTMLElement
+    const axis = action === 'fill' ? 'row' : action
+    el.setPointerCapture(event.pointerId)
+    let target = from
+    el.onpointermove = e => {
+      const under = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-' + axis + ']')
+      if (!under || !table.current?.contains(under)) return
+      const index = Number(under.dataset[axis])
+      if (index === target || (axis === 'row' && index < 1)) return
+      target = index
+      setDrop({ axis, index })
+    }
+    el.onpointerup = () => {
+      if (action === 'fill') { if (target > from) extend(target) }
+      else move(action, from, target)
+    }
+    el.onlostpointercapture = () => {
+      setDrop(undefined)
+      el.onpointerup = el.onpointermove = el.onlostpointercapture = null
+    }
   }
-  const [ordering, setOrdering] = useState({ column: -1, ascending: false })
-  const sort = (column: number) => {
-    const ascending = ordering.column !== column || !ordering.ascending
-    const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
-    setRows(rows => rows.slice().sort((a, b) => {
-      const x = a[column]?.trim() ?? ''
-      const y = b[column]?.trim() ?? ''
-      if (!x || !y) return Number(!x) - Number(!y)
-      return collator.compare(x, y) * (ascending ? 1 : -1)
-    }))
-    setOrdering({ column, ascending })
-  }
-
-  // Release the modal before the host focuses the textarea and records the
-  // replacement in its native undo history.
-  const cancel = useCallback(() => {
-    overlay.current?.close()
-    onClose()
-  }, [onClose])
-
-  const apply = useCallback((): void => {
-    overlay.current?.close()
-    onApply(stringifyTable(head, rows, align))
-  }, [head, rows, align, onApply])
-
-  const setCell = useCallback((rowIndex: number, column: number, value: string): void => {
-    setRows((current) =>
-      current.map((row, index) =>
-        index === rowIndex ? row.map((cell, at) => (at === column ? value : cell)) : row,
-      ),
-    )
-  }, [])
-
-  const setHeadCell = useCallback((column: number, value: string): void => {
-    setHead((current) => current.map((cell, at) => (at === column ? value : cell)))
-  }, [])
-
-  const setColumnAlign = useCallback((column: number, value: TableAlign): void => {
-    setAlign((current) => current.map((one, at) => (at === column ? value : one)))
-  }, [])
-
-  const addRow = useCallback((): void => {
-    setRows((current) => [...current, head.map(() => '')])
-  }, [head])
-
-  const removeRow = useCallback((rowIndex: number): void => {
-    setRows((current) => current.filter((_, index) => index !== rowIndex))
-  }, [])
-
-  const addColumn = useCallback((): void => {
-    setHead((current) => [...current, ''])
-    setAlign((current) => [...current, null])
-    setRows((current) => current.map((row) => [...row, '']))
-  }, [])
-
-  const removeColumn = useCallback((column: number): void => {
-    if (head.length <= 1) return
-    setHead((current) => current.filter((_, at) => at !== column))
-    setWidths(current => current.filter((_, at) => at !== column))
-    setAlign((current) => current.filter((_, at) => at !== column))
-    setRows((current) => current.map((row) => row.filter((_, at) => at !== column)))
-  }, [head.length])
-
-  // Move between cells without tabbing through sort, alignment and delete
-  // controls. At the grid edges, leave Tab to the browser to avoid trapping focus.
-  const onKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>): void => {
-      event.stopPropagation()
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        cancel()
-        return
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        event.preventDefault()
-        apply()
-        return
-      }
-      if (event.altKey || event.metaKey || event.ctrlKey || !['Tab', 'Enter', 'F2'].includes(event.key)) return
-      const input = event.target
-      if (!(input instanceof HTMLInputElement) || input.dataset.r === undefined || input.dataset.c === undefined) return
-      // Tab skips the auxiliary controls. Keep them keyboard-accessible
-      // from any cell without requiring a trip through the entire grid.
-      if (event.key === 'F2') {
-        event.preventDefault()
-        const tools = input.closest('th') ?? input.closest('tr')
-        tools?.querySelector<HTMLButtonElement>('button')?.focus()
-        return
-      }
-      const dialog = event.currentTarget
-      const step = event.shiftKey ? -1 : 1
-      const tab = event.key === 'Tab'
-      const index = (Number(input.dataset.r) + 1) * head.length + Number(input.dataset.c) + step * (tab ? 1 : head.length)
-      const row = Math.floor(index / head.length) - 1
-      const column = index % head.length
-      if (index < 0 || (tab && row >= rows.length)) return
-      event.preventDefault()
-      if (row < rows.length) focusCell(dialog, row, column)
-      else {
-        addRow()
-        focusAdded(row, column)
-      }
+  const handle = (axis: keyof Cell, index: number) => <span data-axis={axis}
+    title={axis === 'row' ? '拖动调整行序' : '拖动调整列序'}
+    onPointerDown={e => drag(e, axis, index)}>{axis === 'row' ? index + 1 : letter(index)}</span>
+  const selection = (at: Cell) => ({
+    'data-column': at.column,
+    'data-region': at.row >= range.top && at.row <= range.bottom && at.column >= range.left && at.column <= range.right,
+    'data-drop': drop?.axis === 'column' && drop.index === at.column,
+    onMouseDown: (e: React.MouseEvent) => {
+      if (!(e.target instanceof HTMLInputElement) || e.button !== 0) return
+      setMessage('')
+      if (e.shiftKey || multi) {
+        e.preventDefault()
+        table.current?.querySelector<HTMLInputElement>('input[data-r="' + (start.row - 1) + '"][data-c="' + start.column + '"]')?.focus()
+        setEnd(at)
+      } else single(at)
     },
-    [apply, cancel, addRow, focusAdded, head.length, rows.length],
-  )
+    onMouseEnter: (e: React.MouseEvent) => {
+      if (e.buttons === 1 && !drop && table.current?.contains(document.activeElement)) setEnd(at)
+    },
+  })
+  const inputProps = (at: Cell) => {
+    const { row, column } = at
+    const source = cells[row]![column]!
+    const shown = row ? results[row - 1]![column]! : source
+    const computed = shown !== source && !sameCell(editing, at)
+    return {
+      className: 'fl-table-cell',
+      autoFocus: sameCell(at, cell),
+      'data-r': row - 1,
+      'data-c': column,
+      'data-computed': computed,
+      value: computed ? shown : source,
+      title: shown !== source ? source : undefined,
+      onFocus: () => { setEditing(at); if (!sameCell(at, start)) single(at) },
+      onBlur: () => { setEditing(undefined); dispatch({ type: 'leave' }) },
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+        single(at)
+        change(setRegion(grid, bounds(at, at), () => e.target.value), at, true)
+      },
+    }
+  }
 
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    event.stopPropagation()
+    const ctrl = event.metaKey || event.ctrlKey
+    if (ctrl && ['z', 'y'].includes(event.key.toLowerCase())) {
+      event.preventDefault()
+      restore(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo')
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      if (multiple || multi) single(start)
+      else cancel()
+      return
+    }
+    if (ctrl && event.key === 'Enter') {
+      event.preventDefault()
+      apply()
+      return
+    }
+    const input = event.target
+    if (!(input instanceof HTMLInputElement) || input.dataset.r === undefined || input.dataset.c === undefined) return
+    if (multiple && ['Delete', 'Backspace'].includes(event.key)) {
+      event.preventDefault()
+      clear()
+      return
+    }
+    if (event.shiftKey && event.key.startsWith('Arrow') && !ctrl && !event.altKey) {
+      event.preventDefault()
+      const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
+      const axis = event.key === 'ArrowUp' || event.key === 'ArrowDown' ? 'row' : 'column'
+      const cursor = clamp({ ...end, [axis]: end[axis] + step }, grid)
+      setEnd(cursor)
+      table.current?.querySelector<HTMLInputElement>('input[data-r="' + (cursor.row - 1) + '"][data-c="' + cursor.column + '"]')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      return
+    }
+    if (event.altKey || ctrl || !['Tab', 'Enter', 'F2'].includes(event.key)) return
+    if (event.key === 'F2') {
+      event.preventDefault()
+      const tools = input.closest('th') ?? input.closest('tr')
+      tools?.querySelector<HTMLElement>('button:not(:disabled),select')?.focus()
+      return
+    }
+    const step = event.shiftKey ? -1 : 1
+    const tab = event.key === 'Tab'
+    const index = (Number(input.dataset.r) + 1) * head.length + Number(input.dataset.c) + step * (tab ? 1 : head.length)
+    const row = Math.floor(index / head.length)
+    if (index < 0 || (tab && row >= cells.length)) return
+    event.preventDefault()
+    if (row < cells.length) focus({ row, column: index % head.length })
+    else add('row')
+  }
   return (
-    <dialog ref={overlay} className="fl-modal-overlay" data-table={expanded ? 'expanded' : 'normal'}
-      aria-label="表格编辑" onCancel={event => { event.preventDefault(); cancel() }}
-      onClick={event => {
-        event.stopPropagation()
-        if (event.target === event.currentTarget) cancel()
-      }}>
-      <div className="fl-modal fl-table-modal" onKeyDown={onKeyDown}
+    <dialog ref={overlay} className="fl-modal-overlay" data-table={expanded ? 'expanded' : 'normal'} aria-label="表格编辑"
+      onCancel={event => { event.preventDefault(); cancel() }}
+      onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) cancel() }}>
+      <div className="fl-modal fl-table-modal" data-expanded={expanded}
+        onClick={e => e.stopPropagation()} onKeyDown={onKeyDown}
         style={{ '--table-width': Math.min(1440, Math.max(860, 80 + head.length * 170)) + 'px' } as React.CSSProperties}>
+        <style>{TABLE_GRID_CSS}</style>
         <header className="fl-modal-head">
           <span className="fl-modal-title">{replacing ? '编辑表格' : '插入表格'}</span>
           <span>{rows.length} 行 × {head.length} 列</span>
-          <button type="button" className="fl-button fl-button-ghost" onClick={toggleSize}
-            title={expanded ? '还原窗口' : '最大化表格'}>
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-              <path d={expanded ? 'M1 5h4V1m6 0v4h4m0 6h-4v4m-6 0v-4H1' : 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4'} />
-            </svg>
-            {expanded ? '还原' : '最大化'}
-          </button>
-          <button type="button" className="fl-modal-close" aria-label="关闭" onClick={cancel}>
-            ×
-          </button>
+          <small>{address(range)}</small>
+          <div data-grid-toolbar="">
+            <button type="button" disabled={!history.past.length} onClick={() => restore('undo')}>撤销</button>
+            <button type="button" disabled={!history.future.length} onClick={() => restore('redo')}>重做</button>
+            <button type="button" aria-pressed={expanded} onClick={toggleSize} title={expanded ? '还原窗口' : '最大化表格'}>{expanded ? '还原' : '最大化'}</button>
+          </div>
+          <button type="button" className="fl-modal-close" aria-label="关闭" onClick={cancel}>×</button>
         </header>
-
+        <div data-grid-toolbar="" role="group" aria-label="选区操作">
+          <button type="button" aria-pressed={multi} onClick={() => {
+            if (multi) single(start)
+            else setMulti(true)
+            setMessage('')
+          }}>多选</button>
+          <button type="button" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(regionText(cells, range))
+              setMessage('已复制 ' + address(range) + '。')
+            } catch { setMessage('无法访问剪贴板，请使用系统复制快捷键。') }
+          }}>复制</button>
+          <button type="button" onClick={clear}>清空</button>
+          <button type="button" onClick={() => extend(range.bottom)} disabled={range.bottom <= range.top}
+            title="从选区首行向下填充数字、日期、星期、月份或复制内容">向下填充</button>
+          <select aria-label="插入公式" value="" onChange={e => aggregate(e.target.value)}>
+            <option disabled value="">公式</option>
+            <option value="SUM">求和</option><option value="COUNT">计数</option>
+            <option value="AVERAGE">平均值</option><option value="MIN">最小值</option><option value="MAX">最大值</option>
+          </select>
+          <ShareFragment content={markdown} label="表格分享为图片" readImage={readImage} compact />
+        </div>
         <div className="fl-grid-scroll" onFocus={event => {
           if (event.target instanceof HTMLInputElement) {
             active.current = event.target
             revealCell(event.target)
           }
         }}>
-        <table className="fl-table-grid" onPaste={pasteGrid} style={{ minWidth: head.reduce((sum, _, i) => sum + (widths[i] ?? 126), 35) }}>
+        <table ref={table} className="fl-table-grid" onPaste={pasteGrid} onCopy={copyGrid} onCut={copyGrid}
+          style={{ minWidth: head.reduce((sum, _, i) => sum + (widths[i] ?? 126), 64) }}>
           <thead>
-            <tr>
-              {head.map((heading, column) => (
-                <th key={column} style={{ width: widths[column] }}>
-                  <span className="fl-col-width" title="拖动调整编辑列宽，双击还原" onDoubleClick={() => setWidths([])}
+            <tr data-row={0}>
+              <th className="fl-table-gutter" aria-hidden="true"><span data-axis="">1</span></th>
+              {head.map((_, column) => (
+                <th key={column} {...selection({ row: 0, column })} style={{ width: widths[column] }}>
+                  {handle('column', column)}
+                  <span className="fl-col-width" title="拖动调整编辑列宽，双击还原" onDoubleClick={() => change({ ...grid, widths: [] })}
                     onPointerDown={e => {
                       e.preventDefault()
                       const bar = e.currentTarget
                       const start = e.clientX
                       const sizes = Array.from(bar.closest('tr')!.querySelectorAll('th:not(.fl-table-gutter)'), th => th.getBoundingClientRect().width)
                       bar.setPointerCapture(e.pointerId)
+                      let next = sizes
+                      const th = bar.closest('th')!
+                      const original = th.style.width
                       bar.onpointermove = event => {
-                        const next = sizes.slice()
+                        next = sizes.slice()
                         next[column] = Math.min(600, Math.max(116, sizes[column]! + event.clientX - start))
-                        setWidths(next)
+                        th.style.width = next[column] + 'px'
                       }
-                      bar.onlostpointercapture = () => { bar.onpointermove = null; bar.onlostpointercapture = null }
+                      bar.onlostpointercapture = () => {
+                        bar.onpointermove = bar.onlostpointercapture = null
+                        th.style.width = original
+                        if (next !== sizes) change({ ...grid, widths: next })
+                      }
                     }} />
-                  <input
-                    className="fl-table-cell"
-                    title={heading}
-                    data-r={-1} data-c={column}
-                    value={heading}
-                    placeholder={`列${column + 1}`}
-                    aria-label={`第 ${column + 1} 列表头`}
-                    onChange={(event) => setHeadCell(column, event.target.value)}
-                  />
+                  <input {...inputProps({ row: 0, column })} placeholder={'列' + (column + 1)} aria-label={'第 ' + (column + 1) + ' 列表头'} />
                   <span className="fl-table-coltools">
                     <button type="button" className="fl-table-x" onClick={() => sort(column)}
-                      title="按本列排序" aria-label={`按第 ${column + 1} 列排序`}>
+                      disabled={formulas} title={formulas ? '含公式的表格请拖动行号排序' : '按本列排序'} aria-label={`按第 ${column + 1} 列排序`}>
                       {ordering.column === column ? ordering.ascending ? '↑' : '↓' : '↕'}
                     </button>
                     <select
@@ -356,7 +508,7 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
                       title="删除本列"
                       aria-label={`删除第 ${column + 1} 列`}
                       disabled={head.length <= 1}
-                      onClick={() => removeColumn(column)}
+                      onClick={() => move('column', column)}
                     >
                       ×
                     </button>
@@ -367,46 +519,37 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell }
             </tr>
           </thead>
           <tbody>
-            {rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>
+            {rows.map((_, i) => (
+              <tr key={i} data-row={i + 1} data-drop={drop?.axis === 'row' && drop.index === i + 1}>
+                <td className="fl-table-gutter">{handle('row', i + 1)}</td>
                 {head.map((_, column) => (
-                  <td key={column}>
-                    <input
-                      className="fl-table-cell"
-                      title={row[column]}
-                      value={row[column] ?? ''}
-                      data-table-cell=""
-                      data-r={rowIndex}
-                      data-c={column}
-                      aria-label={`第 ${rowIndex + 1} 行第 ${column + 1} 列`}
-                      onChange={(event) => setCell(rowIndex, column, event.target.value)}
-                    />
+                  <td key={column} {...selection({ row: i + 1, column })}>
+                    <input {...inputProps({ row: i + 1, column })} data-table-cell=""
+                      aria-label={'第 ' + (i + 1) + ' 行第 ' + (column + 1) + ' 列'} />
+                    {range.bottom === i + 1 && range.right === column && range.bottom < rows.length &&
+                      <span data-fill="" title="向下拖动填充" onPointerDown={e => drag(e, 'fill', i + 1)} />}
                   </td>
                 ))}
                 <td className="fl-table-gutter">
-                  <button
-                    type="button"
-                    className="fl-table-x"
-                    title="删除本行"
-                    aria-label={`删除第 ${rowIndex + 1} 行`}
-                    onClick={() => removeRow(rowIndex)}
-                  >
-                    ×
-                  </button>
+                  <button type="button" className="fl-table-x" title="删除本行" aria-label={'删除第 ' + (i + 1) + ' 行'}
+                    onClick={() => move('row', i + 1)}>×</button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
         </div>
-        <small role="status" data-hint={!message}>{message || 'Tab 横移 · Enter 下移 · Shift 反向 · F2 行列操作 · 拖动表头边缘调整列宽 · 支持粘贴 Excel 数据'}</small>
+        <small role="status" data-grid-hints="">{message || (multi ? '点选结束格，或再次点「多选」退出。' :
+          multiple ? '可复制、剪切或清空选区。「向下填充」从选区首行开始，会覆盖下方内容。' :
+          formulas ? '点击结果编辑公式。表头是第 1 行，例如 =SUM(B2:B6)。含公式时请拖动行号排序。' :
+          '拖动或 Shift + 点击框选，拖动行号或列标排序。Tab 横移，Enter 下移，F2 聚焦行列操作。')}</small>
 
         <footer className="fl-table-foot">
           <span className="fl-table-adds">
-            <button type="button" className="fl-table-add" onClick={() => { addColumn(); focusAdded(-1, head.length) }}>
+            <button type="button" className="fl-table-add" onClick={() => add('column')}>
               ＋ 加一列
             </button>
-            <button type="button" className="fl-table-add" onClick={() => { addRow(); focusAdded(rows.length, 0) }}>
+            <button type="button" className="fl-table-add" onClick={() => add('row')}>
               ＋ 加一行
             </button>
           </span>
@@ -452,8 +595,6 @@ export function useTableTool(
   applyTable: (markdown: string) => void
   closeTable: () => void
 } {
-  // Closing a native dialog can reset the underlying textarea's selection
-  // before the apply/cancel handler reads it.
   type SourceSelection = Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'scrollTop'>
   const [dialog, setDialog] = useState<(TableToolDialog & SourceSelection) | null>(null)
 
@@ -469,10 +610,8 @@ export function useTableTool(
       return
     }
     const { selectionStart, selectionEnd, selectionDirection, scrollTop } = el
-    setDialog({
-      draft: range === null ? blankTableDraft() : tableDraftAt(value, range),
-      range, cell, selectionStart, selectionEnd, selectionDirection, scrollTop,
-    })
+    setDialog({ draft: range === null ? blankTableDraft() : tableDraftAt(value, range), range, cell,
+      selectionStart, selectionEnd, selectionDirection, scrollTop })
   }, [getEl])
 
   const restoreSource = useCallback(() => {
@@ -483,7 +622,6 @@ export function useTableTool(
     el.scrollTop = dialog.scrollTop
     return el
   }, [dialog, getEl])
-
   const closeTable = useCallback((): void => {
     restoreSource()
     setDialog(null)

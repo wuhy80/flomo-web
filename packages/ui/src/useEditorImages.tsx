@@ -3,7 +3,9 @@ import type { ClipboardEvent, RefObject } from 'react'
 import { fileFromImageUrl, insertImageAt, prepareImage, readClipboardImages } from './image-attach.ts'
 import type { PastedImage } from './image-attach.ts'
 import { mixedClipboard, pasteLink } from './clipboard.ts'
-import { pasteMarkdown, richPaste } from './smart-edit.ts'
+import { insideInlineSpan, isInsideFence } from '@flomo/core'
+import type { EditorDrafts } from './editor-drafts.ts'
+import { cleanPaste, pasteMarkdown, richPaste } from './smart-edit.ts'
 
 type Insert = (markdown: string) => boolean
 export type EditorImages = ReturnType<typeof useEditorImages>
@@ -13,6 +15,7 @@ export function useEditorImages(
   upload: ((bytes: Uint8Array, mime: string) => Promise<string>) | undefined,
   field: RefObject<HTMLTextAreaElement>,
   commit: (value: string, caret: number, end?: number) => void,
+  drafts?: EditorDrafts,
 ) {
   const picker = useRef<HTMLInputElement>(null)
   // A diary autosave can change the draft base while an upload is pending.
@@ -92,11 +95,16 @@ export function useEditorImages(
       const images = readClipboardImages(event.clipboardData)
       if (!images.length || !upload) {
         if (insert) return false
-        const link = pasteLink(event.currentTarget, event.clipboardData.getData('text/plain'))
-          ?? pasteMarkdown(event.currentTarget, event.clipboardData)
-        if (!link) return false
+        const field = event.currentTarget
+        const { value, selectionStart: from, selectionEnd: to } = field
+        const text = event.clipboardData.getData('text/plain')
+        const tidy = drafts?.preference<boolean>('clean-paste', false) && !isInsideFence(value, from) && !insideInlineSpan(value, from)
+        const link = pasteLink(field, text) ?? pasteMarkdown(field, event.clipboardData)
+        const raw = link ? link.value.slice(from, link.caret) : text
+        const next = tidy ? cleanPaste(raw) : raw
+        if (!link && raw === next) return false
         event.preventDefault()
-        commit(link.value, link.caret)
+        commit(value.slice(0, from) + next + value.slice(to), from + next.length)
         return true
       }
       event.preventDefault()

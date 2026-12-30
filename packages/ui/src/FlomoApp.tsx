@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import {
   activeTodoCount,
+  compileMemoSearch,
   backlinks,
   corpusStats,
   dailyReview,
@@ -48,6 +49,7 @@ import { loadReviewScope, saveReviewScope } from './review-scope.ts'
 import type { ReviewScope } from '@flomo/core'
 import { downloadText } from './download.ts'
 import { Feed } from './Feed.tsx'
+import { SearchHelp } from './FeedSearch.tsx'
 import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-pages.ts'
 import { Sidebar } from './Sidebar.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
@@ -202,11 +204,12 @@ export function FlomoApp({
     return { kind: 'all' }
   })
   const [query, setQuery] = useState('')
+  const expression = useMemo(() => compileMemoSearch(query), [query])
   const [locator, setLocator] = useState<Destination>()
   const [journal, setJournal] = useState(() => journalState())
   const [fromJournal, setFromJournal] = useState(false)
   useEffect(() => {
-    if (snapshot.status !== 'unlocked') { setJournal(journalState()); setFromJournal(false); setLocator(undefined) }
+    if (snapshot.status !== 'unlocked') { setQuery(''); setJournal(journalState()); setFromJournal(false); setLocator(undefined) }
   }, [snapshot.status])
   const [pageSize, setPageSize] = useState(loadPageSize)
   const [page, setPage] = useState(() => routing === 'hash' && typeof location !== 'undefined'
@@ -377,14 +380,11 @@ export function FlomoApp({
   }, [session])
 
   const visible = useMemo(() => {
-    if (view.kind === 'tag') return searchMemos(snapshot.memos, { tag: view.tag, text: query })
-    if (view.kind === 'day') {
-      const ofDay = snapshot.memos.filter((memo) => dayOf(memo.createdAt) === view.day)
-      return searchMemos(ofDay, { text: query })
-    }
-    if (view.kind === 'all') return searchMemos(snapshot.memos, { text: query })
+    if (view.kind === 'tag') return searchMemos(snapshot.memos, { tag: view.tag, expression })
+    if (view.kind === 'day') return searchMemos(snapshot.memos, { day: view.day, expression })
+    if (view.kind === 'all') return searchMemos(snapshot.memos, { expression })
     return []
-  }, [snapshot.memos, view, query])
+  }, [snapshot.memos, view, expression])
 
   const reviewMemos = useMemo(
     () => (view.kind === 'review' ? dailyReview(snapshot.memos, reviewScope) : []),
@@ -415,8 +415,8 @@ export function FlomoApp({
 
   /** Link results narrowed by the search box, mirroring the tag view. */
   const linkVisible = useMemo(
-    () => (query.trim() === '' ? linkMatches : searchMemos(linkMatches, { text: query })),
-    [linkMatches, query],
+    () => (expression ? searchMemos(linkMatches, { expression }) : linkMatches),
+    [linkMatches, expression],
   )
 
   const focused = useMemo(
@@ -791,7 +791,7 @@ export function FlomoApp({
               view.kind === 'tag' ||
               view.kind === 'day' ||
               view.kind === 'link') ? (
-              <div className="fl-search">
+              <div className="fl-search" style={{ position: 'relative', width: searching ? 'min(52%, 450px)' : undefined }}>
                 <input
                   ref={searchInput}
                   type="search"
@@ -800,10 +800,11 @@ export function FlomoApp({
                   aria-label="搜索 MEMO"
                   onChange={(event) => changeSearch(event.target.value)}
                 />
-                <span className="fl-search-kbd" aria-hidden="true">
+                {!searching && <span className="fl-search-kbd" aria-hidden="true">
                   <kbd>Ctrl</kbd>
                   <kbd>K</kbd>
-                </span>
+                </span>}
+                <SearchHelp input={searchInput} change={changeSearch} />
               </div>
             ) : null}
           </div>
@@ -971,7 +972,7 @@ export function FlomoApp({
               arranges them — they describe the whole corpus, so above the feed they
               only pushed the notes down the page. What is left here is the one
               number that belongs to this list rather than to the corpus. */}
-          {(view.kind === 'all' || view.kind === 'day') && visible.length <= MIN_PAGE_SIZE ? (
+          {!searching && (view.kind === 'all' || view.kind === 'day') && visible.length <= MIN_PAGE_SIZE ? (
             <div className="fl-stats-strip fl-list-stats">
               <span>
                 共 <strong>{visible.length}</strong> 条
@@ -1024,7 +1025,10 @@ export function FlomoApp({
           (view.kind === 'all' || view.kind === 'tag' || view.kind === 'day') ? (
             <Feed
               memos={visible}
+              search={expression}
+              searchInput={searchInput}
               paging={{ ...paging, status: preview ? '本机只读' : listStatus }}
+
               emptyText={
                 searching || view.kind === 'tag'
                   ? '没有匹配的记录。'
@@ -1041,6 +1045,8 @@ export function FlomoApp({
               key={view.target}
               heading={wikiDestination(view.target).heading}
               memos={linkVisible}
+              search={expression}
+              searchInput={searchInput}
               paging={paging}
               emptyText={'没有找到与「' + view.target + '」匹配的笔记。'}
               {...memoHandlers}

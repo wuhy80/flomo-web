@@ -77,6 +77,15 @@ const app = await openApp(url, { width, height, data: await fixture(354, [{
   id: 'leap-day', content: '第355篇\n下午去了闰日图书馆\n~~~js\n' + longCode +
     '\n~~~\n$$' + wideMath + '$$\n$' + '123456789+'.repeat(8) + '42$\n![图示](2004-02-29/missing.jpg)\n#日记/2004/02/29',
   createdAt: leapDay, updatedAt: leapDay, editorMode: 'markdown',
+}, {
+  id: 'wiki-source', content: '引用来源\n\n精确引用的段落内容 ^feature-block\n另一段不应嵌入的文字',
+  createdAt: '2004-02-28T10:00:00.000Z', updatedAt: '2004-02-28T10:00:00.000Z',
+}, {
+  id: 'wiki-embed', content: '嵌入验收\n\n![[memo:wiki-source#^feature-block|引用的段落]]',
+  createdAt: '2004-02-27T10:00:00.000Z', updatedAt: '2004-02-27T10:00:00.000Z',
+}, {
+  id: 'direct-card', content: '单击直接编辑测试文字用于拖选复制',
+  createdAt: '2004-02-26T10:00:00.000Z', updatedAt: '2004-02-26T10:00:00.000Z',
 }]) })
 
 try {
@@ -575,7 +584,7 @@ try {
     'the new memo to appear in the feed',
   )
   const after = await app.evaluate('document.querySelectorAll(".fl-memo").length')
-  check(after === before && await app.evaluate('document.querySelector(".fl-page-range").textContent.includes("共 366 条")'),
+  check(after === before && await app.evaluate('document.querySelector(".fl-page-range").textContent.includes("共 369 条")'),
     'adding one memo updates the total and keeps the first page bounded')
 
   const composerAfter = await app.evaluate('document.querySelector(".fl-composer textarea").value')
@@ -1094,6 +1103,53 @@ try {
   await app.replaceText('.fl-search input', '暂存标记')
   await app.waitFor('document.querySelectorAll(".fl-memo").length === 1', 'only the converted draft in the feed')
   check((await app.memos())[0]?.includes('暂存标记8'), 'retrying a draft adds exactly one note')
+
+await app.evaluate('void (location.hash = "view=all")')
+  await app.waitFor('!!document.querySelector(".fl-search input")', 'the global note search')
+  await app.clearText('.fl-search input')
+  await app.typeInto('.fl-search input', '嵌入验收')
+  await app.waitFor('document.querySelectorAll(".fl-memo").length === 1 && !!document.querySelector(".fl-embed")', 'a precise paragraph embed')
+  check(await app.evaluate('document.querySelector(".fl-embed").textContent.includes("精确引用的段落内容") && !document.querySelector(".fl-embed").textContent.includes("另一段不应嵌入")'),
+    'an exact block reference embeds only its anchored paragraph')
+  await app.evaluate('document.querySelector(".fl-embed > button").click()')
+  await app.waitFor('location.hash.includes("view=link")', 'opening the source from an embed')
+  await app.evaluate('void (location.hash = "view=all")')
+  await app.waitFor('!!document.querySelector(".fl-search input")', 'returning to the feed')
+  await app.clearText('.fl-search input')
+  await app.typeInto('.fl-search input', '单击直接编辑测试')
+  await app.waitFor('document.querySelectorAll(".fl-memo").length === 1', 'the direct-edit test card')
+  const selection = await app.evaluate(`(() => {
+    const card = document.querySelector('[data-memo-id="direct-card"]')
+    const walker = document.createTreeWalker(card.querySelector('.fl-memo-body'), NodeFilter.SHOW_TEXT)
+    const text = walker.nextNode()
+    if (!text) return null
+    const point = offset => { const range = document.createRange(); range.setStart(text, offset); range.setEnd(text, offset + 4); const r = range.getBoundingClientRect(); return [r.left + 1, r.top + r.height / 2, r.right - 1] }
+    return { start: point(0), end: point(8) }
+  })()`)
+  if (!selection) throw new Error('could not measure the direct-edit test text')
+  await app.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x: selection.start[0], y: selection.start[1], clickCount: 1 })
+  await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: selection.end[2], y: selection.end[1] })
+  await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: selection.end[2], y: selection.end[1], clickCount: 1 })
+  check(await app.evaluate('!!window.getSelection()?.toString() && !document.querySelector(".fl-memo-edit textarea")'),
+    'drag selection stays available for copying without opening the editor')
+  await app.evaluate('window.getSelection()?.removeAllRanges()')
+  const point = await app.evaluate(`(() => {
+    const card = document.querySelector('[data-memo-id="direct-card"]')
+    const walker = document.createTreeWalker(card.querySelector('.fl-memo-body'), NodeFilter.SHOW_TEXT)
+    const text = walker.nextNode(); const range = document.createRange(); range.setStart(text, 7); range.setEnd(text, 8)
+    const r = range.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2
+    return { x, y, target: document.elementFromPoint(x, y)?.outerHTML.slice(0, 100), line: card.querySelector('[data-source-line]')?.outerHTML.slice(0, 130) }
+  })()`)
+  for (const type of ['mousePressed', 'mouseReleased']) await app.cdp.send('Input.dispatchMouseEvent', {
+    type, button: 'left', x: point.x, y: point.y, clickCount: 1,
+  })
+  await app.waitFor('!!document.querySelector(".fl-memo-edit textarea")', 'single-click editing')
+  check(await app.evaluate('document.activeElement.selectionStart > 0 && document.activeElement.selectionStart < document.activeElement.value.length'),
+    'a single click places the edit caret inside the corresponding text')
+  await press('Escape')
+  await app.waitFor('!document.querySelector(".fl-memo-edit textarea")', 'cancelling the direct edit')
+  check(await app.evaluate('document.querySelector("[data-memo-id=direct-card]").innerText.includes("单击直接编辑测试文字")'),
+    'cancelling a direct edit leaves the saved memo unchanged')
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

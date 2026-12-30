@@ -1,4 +1,4 @@
-import { dayOf, insideInlineSpan, isInsideFence, matchesLinkTarget, wikiHeadings, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
+import { dayOf, insideInlineSpan, isInsideFence, matchesLinkTarget, wikiHeadings, wikiParagraphs, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 export function wikiFragment(value: string, caret: number) {
@@ -40,10 +40,10 @@ function wikiSource(memo: Memo) {
 export function suggestWiki(query: string, tags: readonly TagStat[], memos: readonly Memo[]) {
   const needle = query.trim().toLocaleLowerCase()
   const options = new Map<string, { text: string; label: string; detail: string }>()
-  const add = (label: string, detail: string) => {
+  const add = (label: string, detail: string, text = '[[' + label + ']]') => {
     const key = label.toLocaleLowerCase()
     if (!key || options.size >= 8 || options.has(key) || !key.includes(needle) || /[\[\]\n]/.test(label)) return
-    options.set(key, { text: '[[' + label + ']]', label, detail })
+    options.set(key, { text, label, detail })
   }
   if (query.includes('|')) return []
   const hash = query.indexOf('#')
@@ -51,6 +51,17 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
     const topic = query.slice(0, hash).trim()
     for (const memo of memos) {
       if (options.size >= 8) break
+      if (query.slice(hash + 1).startsWith('^')) {
+        if (!memo.content.includes('^') || !matchesLinkTarget(memo, topic)) continue
+        for (const part of wikiParagraphs(memo.content)) {
+          if (part.id) {
+            const target = topic + '#^' + part.id
+            const excerpt = part.text.slice(0, 32).replace(/[|\r\n]/g, ' ').replace(/\]\]/g, ']')
+            add(target, excerpt, '[[' + target + (excerpt ? '|' + excerpt : '') + ']]')
+          }
+        }
+        continue
+      }
       if (!/^ {0,3}#{1,6}\s/m.test(memo.content) || !matchesLinkTarget(memo, topic)) continue
       for (const title of wikiHeadings(memo.content)) add(topic + '#' + title, '标题')
     }
@@ -61,7 +72,7 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
     if (options.size >= 8) break
     if (needle && !memo.content.toLocaleLowerCase().includes(needle)) continue
     const { topics, lines } = wikiSource(memo)
-    for (const topic of topics) add(topic, '双链')
+    for (const topic of topics) if (!topic.startsWith('memo:')) add(topic, '双链')
     const line = lines.find((text) => text.toLocaleLowerCase().includes(needle))
     if (!line) continue
     const label = line.length > 32 ? query.trim() : line

@@ -18,10 +18,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
 import { FLOMO_CSS } from '../src/styles.ts'
+import { TABLE_GRID_CSS } from '../src/table-grid-style.ts'
 import { DIALOG_CSS, SHEET_CSS } from '../src/memo-export.ts'
 
 // Single-note export injects these scoped rules only while the dialog is open.
-const styles = FLOMO_CSS + SHEET_CSS + DIALOG_CSS
+const styles = FLOMO_CSS + SHEET_CSS + DIALOG_CSS + TABLE_GRID_CSS
 
 const uiRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const packagesRoot = dirname(uiRoot)

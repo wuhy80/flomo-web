@@ -10,24 +10,27 @@
  */
 
 import type * as React from 'react'
-import { createContext, useCallback, useContext, useId, useMemo, useState } from 'react'
+import { Fragment, createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react'
+
 import type { KeyboardEvent, MouseEvent } from 'react'
 
-import { calloutHeader, headingLabel, parseBlocks, quoteParts, readNodeRef, tokenizeInline } from '@flomo/core'
-import type { InlineToken, ListItem } from '@flomo/core'
+import { calloutHeader, headingLabel, parseBlocks, quoteParts, readNodeRef, tokenizeInline, wikiAnchor, wikiEmbed, wikiExcerpt } from '@flomo/core'
+import type { InlineToken, ListItem, Memo } from '@flomo/core'
 
 import { useVaultImage } from './useVaultImage.ts'
 import { ImageZoom, useImageZoom } from './ImageLightbox.tsx'
 import { ExportImage } from './export-context.ts'
-import { ImageSize } from './ImageSize.tsx'
+import { ImageSize, ImageSizeContext } from './ImageSize.tsx'
 import { definition, footnotes } from './footnotes.ts'
 import { InlineMath } from './BlockPreview.tsx'
 import { headingTargets } from './markdown-anchors.ts'
 import { CodeBlock } from './CodeBlock.tsx'
+import { tableResults } from './table-grid.ts'
 
 export interface MarkdownBodyProps {
   /** Keep long code samples short in the feed while leaving editor previews complete. */
   compactCode?: boolean
+  sourcePositions?: boolean
   /** In-place editing uses the field for navigation and the row for hit testing. */
   editing?: boolean
   activeCell?: { row: number; column: number; input: React.ReactNode }
@@ -51,6 +54,37 @@ export interface MarkdownBodyProps {
   readImage?: (ref: string) => Promise<{ bytes: Uint8Array; mime: string }>
 }
 
+interface WikiLibrary {
+  memos: readonly Memo[]
+  memoId?: string
+  open?: (target: string) => void
+}
+
+export const WikiContext = createContext<WikiLibrary | null>(null)
+
+function Embed({ link, library, readImage }: {
+  link: InlineToken; library: WikiLibrary; readImage: MarkdownBodyProps['readImage']
+}) {
+  const { memos, open } = library
+  const excerpt = useMemo(() => wikiExcerpt(link.value, memos), [link.value, memos])
+  const label = link.alias || (link.value.startsWith('memo:') ? '引用的笔记' : link.value)
+  // Do not inherit the containing editor's image sizing or expand a second level.
+  return <aside className="fl-embed" aria-label={'嵌入原文 ' + label}>
+    <button type="button" disabled={!open} title="打开原文" onClick={event => {
+      event.stopPropagation()
+      open?.(link.value)
+    }}>{label} ↗</button>
+    {excerpt.candidates ? <div className="fl-embed-candidates">{excerpt.candidates.map(candidate =>
+      <button key={candidate.id} type="button" onClick={event => {
+        event.stopPropagation()
+        open?.('memo:' + candidate.id)
+      }}>{candidate.content.split('\n').find(line => line.trim())?.replace(/^#+\s*/, '').slice(0, 48) || '空笔记'} ↗</button>
+    )}</div> : excerpt.memo ? <WikiContext.Provider value={null}><ImageSizeContext.Provider value={undefined}>
+      <MarkdownBody compactCode content={excerpt.content} readImage={readImage} onLinkClick={open} />
+    </ImageSizeContext.Provider></WikiContext.Provider> : <div>{excerpt.error}</div>}
+  </aside>
+}
+
 /**
  * Render a body as the memo card renders it.
  * @param props - the content and optional navigation handlers.
@@ -60,6 +94,7 @@ export function MarkdownBody({
   content,
   editing = false,
   compactCode,
+  sourcePositions,
   activeCell,
   onTagClick = editing ? undefined : () => {},
   onLinkClick = editing ? undefined : () => {},
@@ -68,12 +103,15 @@ export function MarkdownBody({
   readImage,
 }: MarkdownBodyProps): React.ReactElement {
   const scope = useId()
+  const library = useContext(WikiContext)
+  const exporting = useContext(ExportImage)
   const origins = useMemo(() => new Map<string, HTMLButtonElement>(), [content])
-  const { parts, definitions, references } = useMemo(() => {
-    const blocks = parseBlocks(content)
+  const { parts, definitions, references, lines } = useMemo(() => {
+    const lines = sourcePositions ? new Map<import('@flomo/core').Block, number>() : undefined
+    const blocks = parseBlocks(content, lines)
     return !editing && content.includes('[^') && content.includes(']:')
-      ? footnotes(blocks) : { parts: blocks, definitions: undefined, references: undefined }
-  }, [content, editing])
+      ? { ...footnotes(blocks, lines), lines } : { parts: blocks, definitions: undefined, references: undefined, lines }
+  }, [content, editing, sourcePositions])
   const targets = !editing && content.includes('](#') ? headingTargets<() => void>() : null
   const nodes = parts.map((block, index) => {
     const inline = (text: string): React.ReactNode[] =>
@@ -97,7 +135,7 @@ export function MarkdownBody({
         </div>
       }
       case 'code':
-        return <CodeBlock key={key} compact={compactCode} language={block.language} code={block.code} />
+        return <CodeBlock key={key} line={lines?.get(block)} compact={compactCode} language={block.language} code={block.code} />
       case 'quote': {
         const [line = '', ...body] = block.text.split('\n')
         const alert = calloutHeader(line)
@@ -111,8 +149,8 @@ export function MarkdownBody({
                 <CodeBlock compact={compactCode} language={part.language} code={part.code} />
               </div> : <span key={start} data-quote-line={start}>{inline(part.text)}</span>
           })
-        if (!alert) return <blockquote key={key} className="fl-quote">{content}</blockquote>
-        return <Callout key={key + line} kind={alert.kind} collapsed={alert.collapsed}
+        if (!alert) return <blockquote key={key} className="fl-quote" data-source-line={lines?.get(block)}>{content}</blockquote>
+        return <Callout key={key + line} sourceLine={lines?.get(block)} kind={alert.kind} collapsed={alert.collapsed}
           title={alert.title && inline(alert.title)}>{body.length ? content : null}</Callout>
       }
       case 'heading': {
@@ -126,7 +164,7 @@ export function MarkdownBody({
         })
         const Tag = `h${block.level}` as 'h1'
         return (
-          <Tag key={key} ref={targets ? el => { heading = el } : undefined} className="fl-md-h" data-heading={title} data-level={block.level}>
+          <Tag key={key} ref={targets ? el => { heading = el } : undefined} className="fl-md-h" data-source-line={lines?.get(block)} data-heading={title} data-level={block.level}>
             {inline(block.text)}
           </Tag>
         )
@@ -138,7 +176,7 @@ export function MarkdownBody({
           { ordered: block.ordered, items: block.items },
           inline,
           onTaskToggle,
-          key,
+          key, sourcePositions,
         )
       case 'gallery':
         return <div key={key} className="fl-gallery" role="group" aria-label={'画廊，共 ' + block.images.length + ' 张图片'}
@@ -146,6 +184,7 @@ export function MarkdownBody({
           {block.images.map((image, i) => <InlineImage key={i} url={image.url} alt={image.value} width={image.width} readImage={readImage} />)}
         </div>
       case 'table': {
+        const results = tableResults(block.head, block.rows)
         const renderCell = (row: number, column: number, text: string) =>
           activeCell?.row === row && activeCell.column === column ? activeCell.input : inline(text)
         const align = (column: number): React.CSSProperties | undefined =>
@@ -153,7 +192,7 @@ export function MarkdownBody({
             ? { textAlign: block.align[column] as React.CSSProperties['textAlign'] }
             : undefined
         return (
-          <table key={key} className="fl-md-table" title={editing ? '点击打开表格，Shift + 点击直接编辑单元格' : undefined}>
+          <table key={key} data-source-line={lines?.get(block)} className="fl-md-table" title={editing ? '点击打开表格，Shift + 点击直接编辑单元格' : undefined}>
             <thead>
               <tr>
                 {block.head.map((cell, column) => (
@@ -164,7 +203,7 @@ export function MarkdownBody({
               </tr>
             </thead>
             <tbody>
-              {block.rows.map((row, rowIndex) => (
+              {results.map((row, rowIndex) => (
                 <tr key={rowIndex}>
                   {block.head.map((_, column) => (
                     <td key={column} style={align(column)}>
@@ -182,9 +221,26 @@ export function MarkdownBody({
         // label itself is literal, other citations in the body still work.
         const marker = (editing || definitions) && block.text.includes(']:')
           ? definition.exec(block.text.split('\n', 1)[0]!) : null
+        if (!marker && (block.text.includes(' ^') || block.text.includes('\t^') ||
+          (library && !exporting && block.text.includes('![[')))) {
+          const first = lines?.get(block)
+          const rows = block.text.split('\n').map(line => ({
+            line,
+            link: library && !exporting ? wikiEmbed(line) : undefined,
+            anchor: /^(?: {4}|\t)/.test(line) ? undefined : wikiAnchor(line),
+          }))
+          if (rows.some(r => r.link || r.anchor)) {
+            return <div key={key} className="fl-para">{rows.map(({ line, link, anchor }, i) => <Fragment key={i}>
+              {i > 0 && '\n'}
+              {link && library ? <Embed link={link} library={library} readImage={readImage} />
+                : <span data-heading={anchor ? '^' + anchor.id : undefined}
+                  data-source-line={first === undefined ? undefined : first + i}>{inline(anchor?.text ?? line)}</span>}
+            </Fragment>)}</div>
+          }
+        }
         const prefix = marker ? marker[0].slice(0, marker[0].indexOf(']:') + 2) : ''
         return (
-          <p key={key} className="fl-para">
+          <p key={key} className="fl-para" data-source-line={lines?.get(block)}>
             {prefix}{inline(block.text.slice(prefix.length))}
           </p>
         )
@@ -232,7 +288,7 @@ function FootnoteReference({ label }: { label: string }) {
   const note = context?.definitions.get(label)
   if (!note || !context) return <>{'[^' + label + ']'}</>
   const id = context.scope + '-' + note.number
-  return <sup><button type="button" className="fl-fn-link" data-fn={id} aria-controls={id}
+  return <sup><button type="button" className="fl-fn-link" data-fn={id} data-fn-source={'[^' + label + ']'} aria-controls={id}
     aria-label={'查看脚注 ' + note.number} title={note.text} onClick={event => {
       event.stopPropagation()
       context.origins.set(label, event.currentTarget)
@@ -246,13 +302,14 @@ const alertNames: Record<string, string> = {
   NOTE: '备注', TIP: '提示', IMPORTANT: '重要', WARNING: '注意', CAUTION: '警告', SUCCESS: '完成', QUESTION: '问题',
 }
 
-function Callout({ kind, collapsed, title, children }: {
+function Callout({ kind, collapsed, title, children, sourceLine }: {
+  sourceLine?: number
   kind: string; collapsed: boolean; title: React.ReactNode; children: React.ReactNode
 }) {
   const exporting = useContext(ExportImage)
   const [open, setOpen] = useState(!collapsed || !!exporting)
   const name = alertNames[kind]
-  return <blockquote className="fl-quote" data-alert={kind}>
+  return <blockquote className="fl-quote" data-source-line={sourceLine} data-alert={kind}>
     <div className="fl-alert-head">
       <span className="fl-alert-name">{title || <span data-default-title>{name}</span>}</span>
       {children && <button type="button" aria-expanded={open} aria-label={(open ? '折叠' : '展开') + name + '块'}
@@ -367,6 +424,10 @@ export function renderTokens(
               {readNodeRef(token.value)?.day ?? 'MEMO'}&gt;
           </button>
         )
+      case 'sup':
+        return <sup key={key}>{containerContent(token, onTagClick, onLinkClick, onMemoOpen, readImage)}</sup>
+      case 'sub':
+        return <sub key={key}>{containerContent(token, onTagClick, onLinkClick, onMemoOpen, readImage)}</sub>
       case 'strong':
         return <strong key={key}>{containerContent(token, onTagClick, onLinkClick, onMemoOpen, readImage)}</strong>
       case 'em':
@@ -501,8 +562,7 @@ export function ZoomableImage({ src, alt, className = 'fl-md-img' }: { src: stri
               zoom(event.currentTarget)
             },
             onClick: (event: React.MouseEvent<HTMLImageElement>) => {
-              // A triple click on the body opens the editor; an image click is
-              // not that gesture, and must not count toward it.
+              // Viewing an image should never open the card editor.
               event.stopPropagation()
               zoom(event.currentTarget)
             },
@@ -521,6 +581,7 @@ function renderListItem(
   item: ListItem,
   inline: (text: string) => React.ReactNode,
   onTaskToggle?: (line: number) => void,
+  sourcePositions?: boolean,
 ): React.ReactNode {
   let label: React.ReactNode
   if (item.task === null) {
@@ -566,6 +627,7 @@ function renderListItem(
         item.children,
         inline,
         onTaskToggle,
+        undefined, sourcePositions,
       )}
     </>
   )
@@ -581,13 +643,14 @@ function renderList(
   inline: (text: string) => React.ReactNode,
   onTaskToggle?: (line: number) => void,
   key?: string,
+  sourcePositions?: boolean,
 ): React.ReactNode {
   const Tag = group.ordered ? 'ol' : 'ul'
   return (
     <Tag key={key} className="fl-md-list">
       {group.items.map((item, index) => (
-        <li key={index}>
-          {renderListItem(item, inline, onTaskToggle)}
+        <li key={index} data-source-line={sourcePositions ? item.line : undefined}>
+          {renderListItem(item, inline, onTaskToggle, sourcePositions)}
         </li>
       ))}
     </Tag>

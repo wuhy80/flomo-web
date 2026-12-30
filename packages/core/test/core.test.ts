@@ -43,6 +43,10 @@ import {
   rawKeyFromRecoveryCode,
   recentMonths,
   resolveLinkTarget,
+  wikiAnchor,
+  wikiEmbed,
+  wikiExcerpt,
+  wikiParagraphs,
   searchMemos,
   streak,
   suggestTags,
@@ -971,6 +975,20 @@ describe('links', () => {
    */
   const t = (id: string, content: string, createdAt: string): Memo =>
     memo({ id, content, createdAt, tags: parseTags(content) })
+
+  it('resolves exact memo and paragraph links without guessing among duplicate topics', () => {
+    const date = '2026-02-01T10:00:00Z'
+    const first = t('a', '主题\n\n第一段 ^part-one\n第二段', date)
+    const second = t('b', '主题\n\n另一段 ^part-one', '2026-02-02T10:00:00Z')
+    assert.deepEqual(wikiAnchor('段落 ^part-one'), { id: 'part-one', text: '段落' })
+    assert.equal(wikiAnchor('代码 `^literal`'), undefined)
+    assert.equal(wikiEmbed('![[memo:a#^part-one|引用]]')?.value, 'memo:a#^part-one')
+    assert.deepEqual(wikiParagraphs(first.content).map(part => [part.line, part.id]), [[0, undefined], [2, 'part-one'], [3, undefined]])
+    assert.equal(wikiExcerpt('memo:a#^part-one', [first, second]).content, '第一段')
+    const ambiguous = wikiExcerpt('主题#^part-one', [first, second])
+    assert.equal(ambiguous.candidates?.length ?? 0, 2)
+    assert.match(wikiExcerpt('memo:missing', [first]).error!, /未找到/)
+  })
 
   it('resolves aliased wiki sections by topic and rendered heading, excluding code and other aliases', () => {
     const date = '2026-02-01T10:00:00Z'

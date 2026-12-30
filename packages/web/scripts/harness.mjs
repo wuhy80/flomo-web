@@ -28,7 +28,10 @@ export const BROWSERS = [
   'chromium',
 ]
 
-const DEBUG_PORT = 9333
+// Windows may reserve 9333 for a virtual adapter. Allow isolated test runs
+// to choose their own Chrome profile and local debugger port.
+const DEBUG_PORT = Number(process.env.FLOMO_TEST_PORT ?? 9333)
+if (!Number.isInteger(DEBUG_PORT) || DEBUG_PORT < 1024 || DEBUG_PORT > 65535) throw Error('Invalid FLOMO_TEST_PORT')
 
 /**
  * Build an encrypted vault fixture with believable content.
@@ -283,7 +286,7 @@ export async function openApp(url, options = {}) {
     here,
     '..',
     'node_modules',
-    options.setup === true ? '.chrome-screenshot-setup' : '.chrome-screenshot',
+    (options.setup === true ? '.chrome-screenshot-setup' : '.chrome-screenshot') + (DEBUG_PORT === 9333 ? '' : '-' + DEBUG_PORT),
   )
   if (options.setup === true) rmSync(profile, { recursive: true, force: true })
   await mkdir(profile, { recursive: true })

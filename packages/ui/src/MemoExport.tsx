@@ -9,7 +9,8 @@ import type { ExportType, Paper } from './memo-export.ts'
 import { memoPng } from './memo-png.ts'
 
 interface Props {
-  memo: Memo
+  memo: Pick<Memo, 'content' | 'createdAt' | 'updatedAt' | 'images'>
+  fragment?: boolean
   outline: boolean
   readImage?: MarkdownBodyProps['readImage']
   type: ExportType
@@ -43,7 +44,7 @@ function shareImage(blob: Blob, name: string) {
   } catch { /* Browser policy can disable file sharing. Saving is still available. */ }
 }
 
-export function MemoExport({ memo, outline, readImage, type, close }: Props) {
+export function MemoExport({ memo, outline, readImage, type, close, fragment }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
@@ -52,8 +53,8 @@ export function MemoExport({ memo, outline, readImage, type, close }: Props) {
   const [format, setFormat] = useState(type)
   const [narrow, setNarrow] = useState(true)
   const [paper, setPaper] = useState<Paper>('A4')
-  const [date, setDate] = useState(true)
-  const [brand, setBrand] = useState(type === 'png')
+  const [date, setDate] = useState(!fragment)
+  const [brand, setBrand] = useState(!fragment && type === 'png')
   const [attempt, setAttempt] = useState(0)
   const stamp = date ? memo.createdAt : undefined
   const [output, setOutput] = useState<Output>()
@@ -157,7 +158,7 @@ export function MemoExport({ memo, outline, readImage, type, close }: Props) {
     <style>{DIALOG_CSS + SHEET_CSS}</style>
     <div className="fl-export-panel">
       <header>
-        <h2>导出笔记</h2>
+        <h2>{fragment ? '分享片段' : '导出笔记'}</h2>
         <div className="fl-export-modes" role="group" aria-label="文件格式">
           <button type="button" aria-pressed={png} onClick={() => setFormat('png')}>长图</button>
           <button type="button" aria-pressed={!png} onClick={() => setFormat('pdf')}>PDF</button>
@@ -173,7 +174,7 @@ export function MemoExport({ memo, outline, readImage, type, close }: Props) {
         </select> : <select aria-label="纸张大小" value={paper} onChange={event => setPaper(event.target.value as Paper)}>
           <option>A4</option><option>Letter</option>
         </select>}
-        <label><input type="checkbox" checked={date} onChange={event => setDate(event.target.checked)} />日期</label>
+        {!fragment && <label><input type="checkbox" checked={date} onChange={event => setDate(event.target.checked)} />日期</label>}
         <label><input type="checkbox" checked={brand} onChange={event => setBrand(event.target.checked)} />flomo 标识</label>
       </div>
       <div className="fl-export-viewport" ref={viewport} aria-label="笔记预览">

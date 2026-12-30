@@ -9,8 +9,26 @@ import { footnotes, insertFootnote } from '../src/footnotes.ts'
 import { documentHits } from '../src/markdown-document.ts'
 import { defaultKeys, formatKey, markdownKeys } from '../src/markdown-keys.ts'
 import { highlight } from '../src/highlight.ts'
+import { suggestWiki } from '../src/wiki-suggestions.ts'
 
 describe('slash commands', () => {
+  it('preserves paragraph source positions when rendering footnotes', () => {
+    const positions = new Map()
+    const blocks = parseBlocks('前文\n[^来源]: 脚注\n续写\n\n下一段', positions)
+    const rendered = footnotes(blocks, positions)
+    const paragraph = rendered.parts.find(part => part.type === 'paragraph' && part.text === '续写')
+    assert.ok(paragraph)
+    assert.equal(positions.get(paragraph), 2)
+  })
+
+  it('suggests a readable block embed while retaining its exact id', () => {
+    const memo = {
+      id: 'source', content: '主题\n\n有用的一段 ^paragraph-one', tags: [],
+      createdAt: '2026-02-01T10:00:00Z', updatedAt: '2026-02-01T10:00:00Z',
+    }
+    assert.equal(suggestWiki('memo:source#^', [], [memo])[0]?.text,
+      '[[memo:source#^paragraph-one|有用的一段]]')
+  })
   it('accepts a fresh slash and Chinese and English searches on their own line', () => {
     assert.deepEqual(slashFragment('计划\n  ／任务', 8), { kind: '/', start: 5, query: '任务' })
     assert.equal(slashOptions('任务', false)[0]?.text, 'todo')

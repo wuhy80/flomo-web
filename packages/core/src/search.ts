@@ -9,6 +9,7 @@
  * @module @flomo/core/search
  */
 
+import { parseBlocks, proseImageSpans, type ListItem } from './blocks.ts'
 import { tagKey } from './tags.ts'
 import { outlineText } from './outline.ts'
 import { dayOf } from './time.ts'
@@ -18,6 +19,8 @@ import type { Memo } from './types.ts'
 export interface SearchQuery {
   /** Case-insensitive substring to match against the body. */
   text?: string
+  /** The feed explicitly opts into expressions. API consumers keep literal text matching. */
+  expression?: MemoSearch
   /**
    * Tag to require, without the leading `#`. The tag's whole sub-tree counts:
    * `日记/2026/10` also matches a memo tagged `#日记/2026/10/08`, the way a
@@ -30,13 +33,146 @@ export interface SearchQuery {
   limit?: number
 }
 
+function tagFilter(tag: string) {
+  const needle = tagKey(tag)
+  const branch = needle + '/'
+  return (memo: Memo) => memo.tags.some(t => {
+    const key = tagKey(t)
+    return key === needle || key.startsWith(branch)
+  })
+}
+
+export interface MemoSearch {
+  matches(memo: Memo): boolean
+  /** Positive text and tag terms, for highlighting visible passages only. */
+  terms: readonly string[]
+}
+
+// Index structural flags lazily. Memo objects are owned by the unlocked
+// session, not by a second long-lived map or a plaintext browser index.
+type Flags = { source: string; image?: boolean; table?: boolean; todo?: boolean }
+const flags = new WeakMap<Memo, Flags>()
+function hasTask(items: ListItem[]): boolean {
+  return items.some(item => item.task !== null || !!item.children && hasTask(item.children.items))
+}
+function has(memo: Memo, key: 'image' | 'table' | 'todo') {
+  if (key === 'image' && memo.images?.length) return true
+  let data = flags.get(memo)
+  if (!data || data.source !== memo.content) {
+    data = { source: memo.content }
+    flags.set(memo, data)
+  }
+  if (key === 'image') return data.image ??= proseImageSpans(memo.content).length > 0
+  if (data[key] === undefined) {
+    const blocks = parseBlocks(memo.content)
+    data.table = blocks.some(b => b.type === 'table')
+    data.todo = blocks.some(b => b.type === 'list' && hasTask(b.items))
+  }
+  return !!data[key]
+}
+
+type Test = (memo: Memo, body: () => string) => boolean
+
+/** Compile once per input. Space binds more tightly than OR. Invalid
+ * expressions stay searchable as literal text, including unfinished syntax.
+ * Never interpret user input as a regular expression. */
+export function compileMemoSearch(input: string): MemoSearch | undefined {
+  const query = input.trim()
+  if (!query) return
+  const terms = new Set<string>()
+  function word(text: string, quoted: boolean, positive: boolean): Test {
+    const key = text.toLocaleLowerCase()
+    if (!quoted) {
+      if (key.startsWith('#') && key.length > 1 && !key.slice(1).includes('#')) {
+        if (positive) terms.add(key)
+        return tagFilter(key.slice(1))
+      }
+      const kind = key.startsWith('has:') ? key.slice(4) : ''
+      if (kind === 'image' || kind === 'table' || kind === 'todo') return memo => has(memo, kind)
+      const date = /^(before|after):(\d{4}-\d\d-\d\d)$/.exec(key)
+      if (date) {
+        const day = date[2]!
+        if (dayOf(new Date(day + 'T12:00:00')) === day) {
+          return memo => date[1] === 'after' ? dayOf(memo.createdAt) > day : dayOf(memo.createdAt) < day
+        }
+      }
+    }
+    if (positive) terms.add(key)
+    return (_, body) => body().includes(key)
+  }
+
+  let i = 0
+  let count = 0
+  function group(depth: number, positive: boolean): Test | undefined {
+    if (depth > 24) return
+    const alternatives: Test[][] = [[]]
+    while (i < query.length) {
+      if (/\s/.test(query[i]!)) { i++; continue }
+      if (query[i] === ')') break
+      const clause = alternatives.at(-1)!
+      const or = query.slice(i, i + 2).toUpperCase() === 'OR' && /[\s()|]/.test(query[i + 2] ?? ' ')
+      if (query[i] === '|' || or) {
+        if (!clause.length) return
+        alternatives.push([])
+        i += or ? 2 : 1
+        continue
+      }
+      if (++count > 128) return
+      // A bare dash, negative numbers and command-line flags are ordinary text.
+      const negate = query[i] === '-' && !/[\d\s\-)|]/.test(query[i + 1] ?? ' ')
+      if (negate) i++
+      const c = query[i]!
+      let test: Test
+      if (c === '(') {
+        i++
+        const child = group(depth + 1, positive !== negate)
+        if (!child || query[i++] !== ')') return
+        test = child
+      } else if (c === '"' || c === '“') {
+        const end = query.indexOf(c === '"' ? '"' : '”', i + 1)
+        if (end <= i + 1) return
+        test = word(query.slice(i + 1, end), true, positive !== negate)
+        i = end + 1
+      } else {
+        const start = i
+        // Preserve ordinary calls and URLs like fn(x) and /wiki/Name_(year).
+        let parens = 0
+        while (i < query.length && !/[\s|]/.test(query[i]!)) {
+          if (query[i] === '(') parens++
+          if (query[i] === ')') {
+            if (!parens) break
+            parens--
+          }
+          i++
+        }
+        if (start === i) return
+        test = word(query.slice(start, i), false, positive !== negate)
+      }
+      clause.push(negate ? (memo, body) => !test(memo, body) : test)
+    }
+    if (!alternatives.at(-1)!.length) return
+    return (memo, body) => alternatives.some(and => and.every(test => test(memo, body)))
+  }
+
+  const expression = group(0, true)
+  if (!expression || i !== query.length) {
+    const key = query.toLocaleLowerCase()
+    return { terms: [key], matches: memo => outlineText(memo.content).toLocaleLowerCase().includes(key) }
+  }
+  return {
+    terms: [...terms].sort((a, b) => b.length - a.length),
+    matches(memo) {
+      let normalized: string | undefined
+      return expression(memo, () => normalized ??= outlineText(memo.content).toLocaleLowerCase())
+    },
+  }
+}
+
 /**
  * Filter and rank memos.
  *
- * Matching is a plain case-insensitive substring test rather than anything
- * fuzzy: with a personal corpus the user usually remembers a literal word, and
- * a predictable match beats a clever one. A tag filter matches the tag and
- * everything beneath it in the slash hierarchy.
+ * `text` always uses case-insensitive literal matching. The optional feed
+ * expression, tag subtree and day filters are applied alongside it.
  * @param memos - the corpus, any order.
  * @param query - the filter to apply.
  * @returns matching memos, newest first.
@@ -46,22 +182,12 @@ export function searchMemos(
   query: SearchQuery = {},
 ): Memo[] {
   const needle = query.text?.trim().toLocaleLowerCase()
-  // The tag needle is computed once here rather than per memo; a sub-tree
-  // match is `key === needle` or `key.startsWith(needle + '/')`, both
-  // case-insensitive like every other tag comparison.
-  const tagNeedle = query.tag === undefined || query.tag === '' ? null : tagKey(query.tag)
-  const matchesTag = (memo: Memo): boolean => {
-    if (tagNeedle === null) return true
-    const branch = `${tagNeedle}/`
-    return memo.tags.some((t) => {
-      const key = tagKey(t)
-      return key === tagNeedle || key.startsWith(branch)
-    })
-  }
+  const matchesTag = query.tag ? tagFilter(query.tag) : undefined
   const results = memos.filter((memo) => {
-    if (!matchesTag(memo)) return false
+    if (matchesTag && !matchesTag(memo)) return false
     if (query.day && dayOf(memo.createdAt) !== query.day) return false
     if (needle && !outlineText(memo.content).toLocaleLowerCase().includes(needle)) return false
+    if (query.expression && !query.expression.matches(memo)) return false
     return true
   })
   results.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))

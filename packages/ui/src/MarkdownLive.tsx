@@ -12,6 +12,7 @@ import type { Resize } from './ImageSize.tsx'
 
 interface Props {
   diaryActions?: (line: number) => ReactNode
+  paragraphActions?: (line: number) => ReactNode
   center: boolean
   dropImage: (data: DataTransfer, at?: number) => void
   rows: LiveRow[]
@@ -77,12 +78,33 @@ function rangeAt(element: HTMLElement, x: number, y: number) {
 
 function visibleLength(range: Range) {
   const visible = range.cloneContents()
-  visible.querySelectorAll('[data-default-title], .fl-size-badge, .fl-size-reset, .fl-image-options').forEach(node => node.remove())
+  visible.querySelectorAll('.fl-alert-head button, [data-default-title], .fl-size-badge, .fl-size-reset, .fl-image-options').forEach(node => node.remove())
   // A MathML tree has different text lengths before/after loading. Map it
   // to one caret stop even when a formula contains nested fractions.
   visible.querySelectorAll('.fl-inline-math').forEach(node => node.replaceWith('▧'))
   visible.querySelectorAll<HTMLElement>('[data-fn-source]').forEach(node => node.replaceWith(node.dataset.fnSource!))
   return visible.textContent?.length ?? 0
+}
+
+/** A card can combine several lines in one paragraph. Resolve the clicked
+ * visual line before applying the editor's Markdown-to-source offsets. */
+export function cardCaret(element: HTMLElement, rows: LiveRow[], x: number, y: number) {
+  let line = Number(element.dataset.sourceLine)
+  if (element.matches('.fl-para')) {
+    const point = rangeAt(element, x, y)
+    const before = element.ownerDocument.createRange()
+    before.selectNodeContents(element)
+    if (point) before.setEnd(point.startContainer, point.startOffset)
+    const fragment = before.cloneContents()
+    fragment.querySelectorAll('.fl-inline-math').forEach(node => node.replaceWith('▧'))
+    fragment.querySelectorAll<HTMLElement>('[data-fn-source]').forEach(node => node.replaceWith(node.dataset.fnSource!))
+    const text = fragment.textContent ?? ''
+    line += text.split('\n').length - 1
+    const row = rows.find(r => r.line === line)
+    if (row) return liveCaret(row, text.length - text.lastIndexOf('\n') - 1)
+  }
+  const row = rows.find(r => r.line === line)
+  if (row) return hit(element, row, x, y)
 }
 
 function hit(element: HTMLElement, row: LiveRow, x: number, y: number) {
@@ -92,7 +114,8 @@ function hit(element: HTMLElement, row: LiveRow, x: number, y: number) {
   const point = node instanceof Element ? node : node.parentElement
   const part = point?.closest<HTMLElement>('[data-quote-line]')
   const label = part ? part.querySelector('.fl-code code') ?? part :
-    element.querySelector('.fl-task-text, :scope > .fl-code-wrap .fl-code code') ?? element
+    element.querySelector(':scope > .fl-task > .fl-task-text, :scope > li > .fl-task > .fl-task-text, :scope > .fl-code-wrap .fl-code code, :scope > .fl-code code') ??
+    (element.matches('li') ? element : element.querySelector('.fl-task-text')) ?? element
   if (!label.contains(range.startContainer)) return row.start + row.prefix
   const before = element.ownerDocument.createRange()
   before.selectNodeContents(label)
@@ -143,7 +166,7 @@ export function markdownScroller(field: HTMLTextAreaElement) {
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, dropImage, diaryActions }: Props) {
+export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, dropImage, diaryActions, paragraphActions }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(12)
   const long = enabled && rows.length > 240
@@ -530,11 +553,16 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         if ((e.target as Element).closest('.fl-grip, .fl-inline-cell, .fl-image-size img, .fl-block-menu summary')) return
         if (cell) panel.current?.querySelector<HTMLInputElement>('.fl-inline-cell')?.blur()
         if (!(e.target as Element).closest('.fl-block-menu')) setMenu(undefined)
-        if ((e.target as Element).closest('button, th, td, .fl-code-head')) e.preventDefault()
+        if ((e.target as Element).closest('.fl-embed') && !(e.target as Element).closest('button, a')) {
+          e.preventDefault()
+          const line = Number((e.target as Element).closest<HTMLElement>('.fl-md-row')?.dataset.line)
+          const row = rows.find(r => r.line === line)
+          if (row) { field.current?.focus(); field.current?.setSelectionRange(row.start, row.start) }
+        } else if ((e.target as Element).closest('button, a, th, td, .fl-code-head')) e.preventDefault()
         else press(e)
       } : undefined}
       onClickCapture={enabled ? (e) => {
-        if ((e.target as Element).closest('button, input')) return
+        if ((e.target as Element).closest('button, input, .fl-embed')) return
         const cell = (e.target as Element).closest<HTMLTableCellElement>('td, th')
         if (!cell) return
         const line = Number(cell.closest<HTMLElement>('.fl-md-row')?.dataset.line)
@@ -549,6 +577,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         style={{ top: panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`)?.offsetTop ?? 0 }}>
         <button type="button" onClick={() => perform(menu, menu, 'copy')}>创建副本</button>
         {diaryActions?.(rows[menu]!.line)}
+        {paragraphActions?.(rows[menu]!.line)}
         {/^ {0,3}#{1,6}\s/.test(rows[menu]!.source) && <>
           <button type="button" disabled={!level(-1)} onClick={() => shift(-1)}>提升整节</button>
           <button type="button" disabled={!level(1)} onClick={() => shift(1)}>降低整节</button>

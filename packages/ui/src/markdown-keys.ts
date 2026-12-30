@@ -9,6 +9,8 @@ export const formatActions = [
   ['wiki', '双链', '[[', ']]', ''],
   ['code', '行内代码', '`', '`', 'E'],
   ['math', '行内公式', '$', '$', ''],
+  ['sup', '上标', '^', '^', ''],
+  ['sub', '下标', '~', '~', ''],
 ] as const
 
 export type FormatName = typeof formatActions[number][0]

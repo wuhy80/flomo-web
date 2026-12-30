@@ -381,14 +381,17 @@ export function listContinuation(lines: readonly string[], start: number, indent
  * @param content - the raw body.
  * @returns the blocks, in order.
  */
-export function parseBlocks(content: string): Block[] {
+export function parseBlocks(content: string, sourceLines?: Map<Block, number>): Block[] {
   const lines = content.split('\n')
   const blocks: Block[] = []
   let paragraph: string[] = []
+  let paragraphStart = 0
 
   const flushParagraph = (): void => {
     if (paragraph.length === 0) return
-    blocks.push({ type: 'paragraph', text: paragraph.join('\n') })
+    const block: Block = { type: 'paragraph', text: paragraph.join('\n') }
+    sourceLines?.set(block, paragraphStart)
+    blocks.push(block)
     paragraph = []
   }
 
@@ -399,14 +402,18 @@ export function parseBlocks(content: string): Block[] {
       flushParagraph()
       const end = quoteEnd(lines, index)
       const text = lines.slice(index, end).map(line => unquote(line, 1)).join('\n')
-      blocks.push({ type: 'quote', text })
+      const block: Block = { type: 'quote', text }
+      sourceLines?.set(block, index)
+      blocks.push(block)
       index = end - 1
       continue
     }
     const fence = readFence(lines, index)
     if (fence) {
       flushParagraph()
-      blocks.push(codeBlock(lines, fence))
+      const block = codeBlock(lines, fence)
+      sourceLines?.set(block, index)
+      blocks.push(block)
       index = fence.end - 1
       continue
     }
@@ -422,7 +429,9 @@ export function parseBlocks(content: string): Block[] {
     const heading = HEADING.exec(line)
     if (heading !== null) {
       flushParagraph()
-      blocks.push({ type: 'heading', level: (heading[1] ?? '#').length, text: heading[2] ?? '' })
+      const block: Block = { type: 'heading', level: (heading[1] ?? '#').length, text: heading[2] ?? '' }
+      sourceLines?.set(block, index)
+      blocks.push(block)
       continue
     }
 
@@ -435,6 +444,7 @@ export function parseBlocks(content: string): Block[] {
     const header = isTableSeparator(lines[index + 1] ?? '') && tableRowParts(line)
     if (header) {
       flushParagraph()
+      const headerLine = index
       const head = header.cells.map(decodeTableCell)
       const separators = tableRowParts(lines[index + 1]!)!.cells.map(decodeTableCell)
       let width = Math.max(head.length, separators.length)
@@ -452,7 +462,9 @@ export function parseBlocks(content: string): Block[] {
       while (head.length < width) head.push('')
       for (const row of rows) while (row.length < width) row.push('')
       const align = head.map((_, column) => alignOf(separators[column] ?? '---'))
-      blocks.push({ type: 'table', head, rows, align })
+      const block: Block = { type: 'table', head, rows, align }
+      sourceLines?.set(block, headerLine)
+      blocks.push(block)
       index -= 1
       continue
     }
@@ -509,6 +521,7 @@ export function parseBlocks(content: string): Block[] {
       continue
     }
 
+    if (!paragraph.length) paragraphStart = index
     paragraph.push(line)
   }
 

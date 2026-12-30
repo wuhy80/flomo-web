@@ -5,6 +5,8 @@ import type { FormatName, KeyMap } from './markdown-keys.ts'
 
 export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
   const [keys, setKeys] = useState(() => markdownKeys(drafts))
+  const [clean, setClean] = useState(() => drafts.preference<boolean>('clean-paste', false))
+  const [direct, setDirect] = useState(() => drafts.preference<boolean>('direct-edit', true))
   const [editing, setEditing] = useState<FormatName>()
   const [message, setMessage] = useState('')
   const revision = useRef(0)
@@ -20,6 +22,22 @@ export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
       <h3 className="fl-settings-title">Markdown 快捷键</h3>
       <button className="fl-button fl-button-ghost" type="button" onClick={() => void save(defaultKeys)}>恢复默认快捷键</button>
     </header>
+    <label className="fl-direct-setting">
+      <input type="checkbox" checked={direct} onChange={event => {
+        const enabled = event.target.checked
+        setDirect(enabled)
+        void drafts.savePreference('direct-edit', enabled).then(ok => setMessage(ok ? '已保存到本机' : '仅本次生效'))
+      }} />
+      单击 Markdown 卡片正文直接编辑
+    </label>
+    <label className="fl-direct-setting">
+      <input type="checkbox" checked={clean} onChange={event => {
+        const enabled = event.target.checked
+        setClean(enabled)
+        void drafts.savePreference('clean-paste', enabled).then(ok => setMessage(ok ? '已保存到本机' : '仅本次生效'))
+      }} />
+      粘贴文字时清理跟踪参数和零宽空格
+    </label>
     <p className="fl-review-note">点选键位，再按 Ctrl 或 ⌘ 加字母，可搭配 Shift。按退格键清除，Esc 取消。仅在本机生效。</p>
     <div className="fl-key-grid">
       {formatActions.map(([id, label]) => <div key={id}>

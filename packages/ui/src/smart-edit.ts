@@ -1,4 +1,5 @@
-import { isInsideFence, stringifyTable } from '@flomo/core'
+import { isInsideFence, markdownLines, stringifyTable } from '@flomo/core'
+import { applyChanges, inlineRuns, type Change } from './inline-edit.ts'
 import { codeDelimiters } from './format-tools.ts'
 import type { KeyEdit } from './format-tools.ts'
 
@@ -67,7 +68,7 @@ export function richPaste(data: DataTransfer, imageCount = 0): string[] | null {
   if (!html || html.length > 4000000) return null
   const template = document.createElement('template')
   template.innerHTML = html
-  if (!template.content.querySelector('h1,h2,h3,h4,h5,h6,ul,ol,table,a[href],pre,blockquote,strong,em,code,b,i,del')) return null
+  if (!template.content.querySelector('h1,h2,h3,h4,h5,h6,ul,ol,table,a[href],pre,blockquote,strong,em,code,b,i,del,sup,sub')) return null
   const token = '\u0000'
   let images = 0
   const convert = (node: Node, depth = 0): string => {
@@ -109,6 +110,10 @@ export function richPaste(data: DataTransfer, imageCount = 0): string[] | null {
       const { before, after } = codeDelimiters(label)
       return body.replace(label, () => before + label + after)
     }
+    if ((tag === 'sup' || tag === 'sub') && !/[\s^~\[\]\\#]/.test(label)) {
+      const marker = tag === 'sup' ? '^' : '~'
+      return body.replace(label, () => marker + label + marker)
+    }
     const mark = ({ strong: '**', b: '**', i: '*', em: '*', del: '~~', s: '~~' } as Record<string,string>)[tag]
     if (mark && !label.includes('\n') && !label.includes(mark)) return body.replace(label, () => mark + label + mark)
     if (tag === 'a' && !/[\[\]\n]/.test(label)) {
@@ -132,4 +137,88 @@ export function pasteMarkdown(el: HTMLTextAreaElement, data: DataTransfer) {
   const insert = (block && before && !before.endsWith('\n') ? '\n' : '') + text +
     (block && after && !after.startsWith('\n') ? '\n' : '')
   return { value: before + insert + after, caret: before.length + insert.length }
+}
+
+type TidyMode = 'chinese' | 'blank' | 'clean'
+
+// Do not re-serialize URLs. Query parameter order, encoding, unknown keys
+// and fragments are part of the copied text and may carry application state.
+function withoutTracking(url: string) {
+  const query = url.indexOf('?')
+  const hash = url.indexOf('#')
+  if (query < 0 || (hash >= 0 && hash < query) || !/^https?:\/\//i.test(url)) return url
+  const params = url.slice(query + 1, hash < 0 ? undefined : hash).split('&')
+  if (params.some(p => /^(?:signature|sig|token|x-(?:amz|goog)-signature)=/i.test(p))) return url
+  const kept = params.filter(p => !/^(?:utm_[\w-]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid)(?:=|$)/i.test(p))
+  if (kept.length === params.length) return url
+  return url.slice(0, query) + (kept.length ? '?' + kept.join('&') : '') + (hash < 0 ? '' : url.slice(hash))
+}
+
+const punctuation: Record<string, string> = { ',': '，', '.': '。', ';': '；', ':': '：', '?': '？', '!': '！' }
+
+function tidyText(changes: Change[], text: string, offset: number, mode: 'clean' | 'chinese') {
+  // Preserve ZWJ emoji and script-specific joiners. Only the invisible
+  // spaces found in copied web text are removed by the cleanup command.
+  const pattern = mode === 'clean' ? /[\u200b\ufeff]+/g
+    : /(?<=\p{Script=Han})(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=\p{Script=Han})|(?<=\p{Script=Han})[,.;:!?](?=\p{Script=Han}|\s|$)/gu
+  for (const match of text.matchAll(pattern)) {
+    const from = offset + match.index!
+    const mark = match[0]
+    changes.push({ from, to: from + mark.length, text: mode === 'clean' ? '' : mark ? punctuation[mark]! : ' ' })
+  }
+}
+
+/** A range is exact. A collapsed caret applies the command to all prose in
+ * the note. Inspect complete lines even if only part of a line is selected. */
+export function tidyMarkdown(value: string, from: number, to: number, mode: TidyMode): KeyEdit | null {
+  const start = from === to ? 0 : from
+  const end = from === to ? value.length : to
+  const changes: Change[] = []
+  let blank = false
+  for (const { line, offset, literal, table } of markdownLines(value)) {
+    if (offset > end) break
+    if (literal || table || offset + line.length < start || line.includes('<!--')) {
+      blank = false
+      continue
+    }
+    if (mode === 'blank') {
+      const empty = !line.trim()
+      // Keep a single blank separator and don't cross a selection edge.
+      if (empty && blank && offset >= start && offset + line.length <= end) {
+        const at = offset + line.length
+        if (at < end) changes.push({ from: offset, to: at + 1, text: '' })
+        else if (at === value.length && offset > start) changes.push({ from: offset - 1, to: at, text: '' })
+      }
+      blank = empty && offset >= start
+      continue
+    }
+    for (const run of inlineRuns(line, offset)) {
+      if (run.type === 'text') {
+        // Unknown relative links are plain text to our tokenizer. Don't
+        // accidentally add spaces to paths used by another Markdown tool.
+        if (/\[[^\]\n]*\]\(/.test(value.slice(run.from, run.to))) continue
+        const a = Math.max(start, run.from)
+        const b = Math.min(end, run.to)
+        if (b > a) tidyText(changes, value.slice(a, b), a, mode)
+      } else if (mode === 'clean' && (run.type === 'url' || run.type === 'mdlink')) {
+        const stop = run.to - Number(run.type === 'mdlink')
+        const at = run.url ? stop - run.url.length : run.from
+        if (at < start || stop > end) continue
+        const url = value.slice(at, stop)
+        // Browsers can copy a zero-width break after a URL without a normal
+        // space. Don't let the final tracking field swallow the next sentence.
+        const [head, ...after] = url.split(/[\u200b\ufeff]+/)
+        const address = withoutTracking(head!)
+        const suffix = after.join('')
+        const gap = suffix && run.type === 'url' && address !== head ? ' ' : ''
+        const cleaned = address + gap + suffix
+        if (url !== cleaned) changes.push({ from: at, to: stop, text: cleaned })
+      }
+    }
+  }
+  return applyChanges(value, from, to, changes)
+}
+
+export function cleanPaste(text: string) {
+  return tidyMarkdown(text, 0, 0, 'clean')?.value ?? text
 }

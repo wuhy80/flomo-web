@@ -1369,6 +1369,23 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-alert-head button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--note-color) 13%, transparent); }
 .fl-alert-head button[aria-expanded=false] svg { transform: rotate(-90deg); }
+.fl-embed {
+  margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--flomo-green);
+  background: var(--flomo-bg); border-radius: 0 7px 7px 0; line-height: 1.65;
+  max-height: 20em; overflow: auto; overflow-wrap: anywhere; cursor: auto;
+}
+.fl-root .fl-embed > button:first-child {
+  display: block; color: var(--flomo-green); padding: 0; background: transparent;
+  border: 0; font-size: 12px; line-height: 1.8; cursor: pointer; text-align: left;
+}
+.fl-embed > button:hover, .fl-embed-candidates button:hover { text-decoration: underline; }
+.fl-embed-candidates { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.fl-root .fl-embed-candidates button {
+  color: var(--flomo-text); background: transparent; border: 1px solid var(--flomo-border-strong);
+  padding: 4px 7px; border-radius: 5px; font-size: 12px; text-align: left;
+}
+.fl-embed .fl-embed { display: none; }
+.fl-md-row .fl-embed .fl-md-table :is(th, td) { cursor: text; }
 .fl-heading-target {
   scroll-margin-block: 3em; color: var(--flomo-text);
   background: var(--flomo-green-soft); box-shadow: -3px 0 var(--flomo-green); padding-left: 8px;
@@ -1524,19 +1541,60 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-md-preview > :first-child { margin-top: 0; }
 .fl-md-preview > :last-child { margin-bottom: 0; }
+.fl-root .fl-command-panel {
+  padding: 0; width: min(470px, 94vw); color: var(--flomo-text); background: var(--flomo-bg);
+  font: 14px/1.5 var(--flomo-font); margin: auto; border: 1px solid var(--flomo-border);
+  border-radius: 14px; box-shadow: 0 15px 55px #142a2426; max-height: 88dvh;
+}
+.fl-command-panel::backdrop { background: #142a243d; }
+.fl-command-panel header, .fl-command-panel footer {
+  display: flex; align-items: center; gap: 10px; padding: 11px 15px; justify-content: space-between;
+  border-bottom: 1px solid var(--flomo-border);
+}
+.fl-command-panel footer { border: 0; border-top: 1px solid var(--flomo-border); font-size: 13px; }
+.fl-command-panel [role=listbox] { max-height: min(48dvh, 356px); padding: 6px; overflow: auto; overscroll-behavior: contain; }
+.fl-root .fl-command-panel button:not(.fl-button) {
+  cursor: pointer; background: none; border: 0; color: var(--flomo-green); border-radius: 7px; font: inherit; padding: 5px 8px;
+}
+.fl-root .fl-command-panel [role=listbox] button {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  padding: 9px 11px; text-align: left; color: var(--flomo-text); gap: 5px; overflow-wrap: anywhere;
+}
+.fl-command-panel button:focus-visible { outline: 2px solid var(--flomo-green); }
+.fl-command-panel small, .fl-command-panel p, .fl-command-panel [role=status] { color: var(--flomo-text-soft); font-size: 12px; }
+.fl-command-panel p { padding: 16px; text-align: center; }
+.fl-root .fl-command-panel button:is([aria-selected=true],[aria-pressed=true],:hover):not(.fl-button) {
+  background: var(--flomo-green-soft); color: var(--flomo-green);
+}
+.fl-root .fl-command-panel header input {
+  flex: 1; min-width: 0; background: none; color: inherit; padding: 4px 0; font: 16px var(--flomo-font); border: 0; outline: 0;
+}
+.fl-snippets label, .fl-snippets > small { display: block; padding: 0 16px; margin: 12px 0; }
+.fl-snippet-list { max-height: 16dvh; overflow-y: auto; padding: 8px; }
+.fl-snippet-list > div { display: flex; justify-content: space-between; }
+.fl-snippet-list button:disabled { opacity: .35; }
+.fl-root .fl-command-panel .fl-snippets :is(input, textarea) {
+  display: block; margin-top: 5px; width: 100%; min-height: 0; height: auto; resize: vertical; border-radius: 7px;
+  border: 1px solid var(--flomo-border-strong); padding: 8px; font: 14px/1.5 var(--flomo-font);
+  background: var(--flomo-bg-sunken); color: inherit; outline-color: var(--flomo-green);
+}
+.fl-direct-setting { display: flex; align-items: center; gap: 7px; font-size: 14px; margin: 12px 0; }
+.fl-direct-setting input { accent-color: var(--flomo-green); }
+.fl-memo-body [data-source-line] { cursor: text; }
+.fl-memo-body table[data-source-line] :is(th,td) { cursor: cell; }
 .fl-md-selection {
   display: flex; align-items: center; gap: 1px; padding: 3px; position: absolute;
   z-index: 4; transform: translateX(-50%); max-width: 100%;
   background: var(--flomo-bg); border: 1px solid var(--flomo-border);
   border-radius: 9px; box-shadow: 0 3px 15px #122c2520;
 }
-.fl-md-selection button {
+.fl-md-selection > button {
   background: none; border: 0; color: var(--flomo-text); border-radius: 6px; cursor: pointer;
   padding: 0; height: 31px; width: 33px; min-width: 0; font: 15px/1 var(--flomo-font);
 }
-.fl-md-selection button:is(:hover, :focus-visible, [aria-pressed=true]) { background: var(--flomo-green-soft); color: var(--flomo-green); }
-.fl-md-selection code { white-space: nowrap; font: 12px var(--flomo-mono); }
-@media (pointer: coarse) { .fl-md-selection button { height: 36px; } }
+.fl-md-selection > button:is(:hover, :focus-visible, [aria-pressed=true]) { background: var(--flomo-green-soft); color: var(--flomo-green); }
+.fl-md-selection > button code { white-space: nowrap; font: 12px var(--flomo-mono); }
+@media (pointer: coarse) { .fl-md-selection > button { height: 36px; } }
 @container (min-width: 620px) {
   .fl-composer:not(.fl-composer-tall) .fl-md-workspace[data-preview=true] .fl-md-plain textarea { max-height: 48vh; min-height: 240px; }
   .fl-md-workspace[data-preview=true] .fl-md-source { grid-column: 1; grid-row: 1; width: 50%; padding-right: 16px; }

@@ -4,7 +4,7 @@ import { dayOf, insideInlineSpan, isInsideFence, memoFragmentAtCaret, outlineTex
 import type { Memo, TagStat } from '@flomo/core'
 import { followsEmailName } from './format-tools.ts'
 import { insertWiki, suggestWiki, wikiFragment } from './wiki-suggestions.ts'
-import { slashEdit, slashFragment, slashOptions } from './slash-commands.ts'
+import { slashEdit, slashFragment, slashOptions, snippets } from './slash-commands.ts'
 import type { SlashActions } from './slash-commands.ts'
 
 /** Completions share keyboard navigation and replace only the active fragment. */
@@ -43,7 +43,7 @@ export function useEditorSuggestions(
   const canPickImage = !!commands?.image
   const options = useMemo<{ text: string; label: string; detail: string; icon?: string }[]>(() => {
     if (!fragment) return []
-    if (fragment.kind === '/') return slashOptions(fragment.query, canPickImage)
+    if (fragment.kind === '/') return slashOptions(fragment.query, canPickImage, snippets(commands?.drafts))
     if (fragment.kind === '[[') return suggestWiki(fragment.query, tags, memos)
     if (fragment.kind === '#') {
       const matches = suggestTags(fragment.query, tags)
@@ -57,7 +57,7 @@ export function useEditorSuggestions(
         label: outlineText(memo.content).split('\n')[0]?.slice(0, 40) || '（空）',
         detail: dayOf(memo.createdAt).slice(5),
       }))
-  }, [fragment, tags, memos, canPickImage])
+  }, [fragment, tags, memos, canPickImage, commands?.drafts])
 
   useEffect(() => {
     const menu = list.current
@@ -76,7 +76,7 @@ export function useEditorSuggestions(
     if (!el || !fragment || !selected) return
     if (fragment.kind === '/' && commands) {
       close()
-      const edit = slashEdit(el.value, el.selectionEnd, selected.text)
+      const edit = slashEdit(el.value, el.selectionEnd, selected.text, snippets(commands.drafts))
       if (!edit || el.selectionStart !== el.selectionEnd) return
       setText(edit.value, edit.caret)
       if (selected.text === 'table') commands.table()

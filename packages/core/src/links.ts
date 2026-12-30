@@ -23,8 +23,9 @@
  * @module @flomo/core/links
  */
 
-import { parseBlocks, proseText } from './blocks.ts'
+import { insideInlineSpan, parseBlocks, proseText, type Block } from './blocks.ts'
 import { flattenTokens, markupOf, tokenizeInline, type InlineToken } from './inline.ts'
+import { outlineText } from './outline.ts'
 import { hasTag } from './tags.ts'
 import type { Memo } from './types.ts'
 
@@ -78,6 +79,59 @@ export function wikiHeadings(content: string): string[] {
   return parseBlocks(content).flatMap(b => b.type === 'heading' ? [headingLabel(b.text)] : [])
 }
 
+/** Anchors belong to individual lines of ordinary paragraphs only. */
+export function wikiAnchor(line: string) {
+  const match = /[ \t]+\^([a-zA-Z0-9-]{1,64})[ \t]*\r?$/.exec(line)
+  if (!match || !line.slice(0, match.index).trim() || insideInlineSpan(line, match.index + 1)) return
+  return { id: match[1]!, text: line.slice(0, match.index) }
+}
+
+export function wikiEmbed(line: string) {
+  if (!/^ {0,3}!\[\[[^\[\]\n]+\]\]\s*$/.test(line)) return
+  const token = tokenizeInline(line.trim().slice(1))[0]
+  if (token?.type === 'link' && token.value) return token
+}
+
+export function wikiParagraphs(content: string) {
+  const lines = new Map<Block, number>()
+  return parseBlocks(content, lines).flatMap(block => {
+    if (block.type !== 'paragraph') return []
+    const start = lines.get(block)!
+    return block.text.split('\n').flatMap((line, i) => {
+      if (!line.trim() || /^(?: {4}|\t| {0,3}\[\^[^\]]+\]:)/.test(line) || wikiEmbed(line)) return []
+      const anchor = wikiAnchor(line)
+      return [{ line: start + i, id: anchor?.id, text: anchor?.text ?? line }]
+    })
+  })
+}
+
+const equal = (a: string, b: string) => a.toLocaleLowerCase() === b.toLocaleLowerCase()
+const blockMatch = (content: string, heading: string) => wikiParagraphs(content)
+  .filter(part => part.id && equal('^' + part.id, heading))
+
+/** Only display an unambiguous target. A section includes its subsections. */
+export function wikiExcerpt(target: string, memos: readonly Memo[], excludeId?: string) {
+  const matches = resolveLinkTarget(target, memos, excludeId)
+  if (!matches.length) return { error: '未找到引用的原文' }
+  if (matches.length > 1) return { error: '匹配到 ' + matches.length + ' 条笔记，请选择原文', candidates: matches }
+  const memo = matches[0]!
+  const content = outlineText(memo.content)
+  const { heading } = wikiDestination(target)
+  if (!heading) return { content, memo }
+  if (heading.startsWith('^')) {
+    const parts = blockMatch(content, heading)
+    if (parts.length !== 1) return { error: '段落标识重复，请检查原文' }
+    return { content: parts[0]!.text, memo }
+  }
+  const lines = new Map<Block, number>()
+  const headings = parseBlocks(content, lines).filter(b => b.type === 'heading')
+  const found = headings.filter(b => equal(headingLabel(b.text), heading))
+  if (found.length !== 1) return { error: '标题无法唯一定位，请检查原文' }
+  const first = found[0]!
+  const next = headings.slice(headings.indexOf(first) + 1).find(b => b.level <= first.level)
+  return { content: content.split('\n').slice(lines.get(first), next && lines.get(next)).join('\n').trimEnd(), memo }
+}
+
 /**
  * Whether one memo is a target of a link.
  * @param memo - the candidate.
@@ -87,8 +141,12 @@ export function wikiHeadings(content: string): string[] {
 export function matchesLinkTarget(memo: Memo, target: string): boolean {
   const { topic, heading } = wikiDestination(target)
   if (!topic) return false
-  if (!hasTag(memo, topic) && !withoutLinks(memo.content).toLocaleLowerCase().includes(topic.toLocaleLowerCase())) return false
-  return !heading || wikiHeadings(memo.content).some(h => h.toLocaleLowerCase() === heading.toLocaleLowerCase())
+  if (topic.startsWith('memo:')) {
+    if (topic.slice(5) !== memo.id) return false
+  } else if (!hasTag(memo, topic) && !withoutLinks(memo.content).toLocaleLowerCase().includes(topic.toLocaleLowerCase())) return false
+  if (!heading) return true
+  if (heading.startsWith('^')) return blockMatch(memo.content, heading).length > 0
+  return wikiHeadings(memo.content).some(h => equal(h, heading))
 }
 
 /**

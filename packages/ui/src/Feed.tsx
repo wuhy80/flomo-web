@@ -10,7 +10,8 @@
 import type * as React from 'react'
 import { useEffect, useMemo, useRef } from 'react'
 
-import type { Memo } from '@flomo/core'
+import type { Memo, MemoSearch } from '@flomo/core'
+import { SearchMatches } from './FeedSearch.tsx'
 
 import { MemoItem } from './MemoItem.tsx'
 import type { MemoItemProps } from './MemoItem.tsx'
@@ -26,6 +27,9 @@ interface Paging {
 export interface FeedProps {
   heading?: string
   readOnly?: boolean
+  search?: MemoSearch
+  searchInput?: React.RefObject<HTMLInputElement>
+
   recyclable?: boolean
   paging?: Paging
   drafts?: MemoItemProps['drafts']
@@ -105,6 +109,8 @@ export function Feed({
   knownTags,
   memos,
   heading,
+  search,
+  searchInput,
   emptyText = '还没有记录，写下第一条吧。',
   onEdit,
   onRemove,
@@ -130,7 +136,7 @@ export function Feed({
   useEffect(() => {
     if (!heading || !top.current) return
     const matches = Array.from(top.current.querySelectorAll<HTMLElement>('[data-heading]'))
-      .filter(node => node.dataset.heading?.toLocaleLowerCase() === heading.toLocaleLowerCase())
+      .filter(node => !node.closest('.fl-embed') && node.dataset.heading?.toLocaleLowerCase() === heading.toLocaleLowerCase())
     matches.forEach(node => node.classList.add('fl-heading-target'))
     const frame = requestAnimationFrame(() => matches[0]?.scrollIntoView({ block: 'center' }))
     return () => {
@@ -159,6 +165,7 @@ export function Feed({
   return (
     <div ref={top} className="fl-feed" tabIndex={-1}>
       {controls && <PageBar paging={controls} total={memos.length} dates={dates} />}
+      {search && <SearchMatches terms={search.terms} input={searchInput} total={memos.length} paged={!!controls} />}
       {ordered.slice(start, end).map((memo) => (
         <MemoItem
           key={memo.id}

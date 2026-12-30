@@ -74,7 +74,7 @@ export interface Footnote {
 
 /** Only paragraphs can define a footnote. Keep definitions on their original
  * lines so task and image controls continue to address the source in order. */
-export function footnotes(blocks: Block[]) {
+export function footnotes(blocks: Block[], sourceLines?: Map<Block, number>) {
   const parts: (Block | Footnote)[] = []
   const definitions = new Map<string, Footnote>()
   const references = new Set<string>()
@@ -96,33 +96,41 @@ export function footnotes(blocks: Block[]) {
       // The block parser splits at blank lines. Rejoin adjacent prose only
       // while a continued paragraph is possible, never across a list or fence.
       const lines = block.text.split('\n')
+      const first = sourceLines?.get(block)
       while (index + 1 < blocks.length) {
         const next = blocks[index + 1]!
         if (next.type !== 'paragraph' || !continuation.test(next.text)) break
-        lines.push('')
+        const offset = sourceLines?.get(next)
+        const gap = first !== undefined && offset !== undefined ? offset - first - lines.length : 1
+        for (let i = 0; i < gap; i++) lines.push('')
         for (const line of next.text.split('\n')) lines.push(line)
         index++
       }
       const get = (i: number) => lines[i]
       let pending: string[] = []
-      const flush = () => {
-        if (pending.length) parts.push({ type: 'paragraph', text: pending.join('\n') })
+      const paragraph = (text: string, at: number) => {
+        const part: Block = { type: 'paragraph', text }
+        if (first !== undefined) sourceLines?.set(part, first + at)
+        parts.push(part)
+      }
+      const flush = (end: number) => {
+        if (pending.length) paragraph(pending.join('\n'), end - pending.length)
         pending = []
       }
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]!
-        if (!line) { flush(); continue }
+        if (!line) { flush(i); continue }
         const match = readDefinition(line, i, get)
         if (!match) {
           pending.push(line)
           scan(line)
           continue
         }
-        flush()
+        flush(i)
         // A duplicate must stay visible, but its label isn't another
         // citation of the first definition.
         if (definitions.has(match.label)) {
-          parts.push({ type: 'paragraph', text: lines.slice(i, match.end + 1).join('\n') })
+          paragraph(lines.slice(i, match.end + 1).join('\n'), i)
           scan(match.text)
           i = match.end
           continue
@@ -133,7 +141,7 @@ export function footnotes(blocks: Block[]) {
         parts.push(note)
         scan(note.text)
       }
-      flush()
+      flush(lines.length)
     } else {
       parts.push(block)
       if (block.type === 'list') list(block.items)

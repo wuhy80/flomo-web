@@ -146,7 +146,7 @@ export function Composer({
     },
     [setValue],
   )
-  const images = useEditorImages(onAddImage, textarea, commitValue)
+  const images = useEditorImages(onAddImage, textarea, commitValue, drafts)
   const { busy: busyImage, error: imageError } = images
   const applyDiaryEdit = (next: string) => {
     if (next === value) return
@@ -161,7 +161,7 @@ export function Composer({
   const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
   const tableTool = useTableTool(() => textarea.current, commitValue)
   const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos, {
-    table: tableTool.openTable, image: busyImage ? undefined : () => images.pick(),
+    drafts, table: tableTool.openTable, image: busyImage ? undefined : () => images.pick(),
   })
 
   // A shared link or annotation appends once to a recovered draft.
@@ -262,7 +262,7 @@ export function Composer({
           beginComposition={draft.onCompositionStart} endComposition={draft.onCompositionEnd} />
       </> :
         <MarkdownEditor header={header} field={textarea} value={value} tools={tools} commit={commitValue} dropImage={images.drop}
-          drafts={drafts} suggestions={suggestions.menu} editTable={tableTool.editCell}
+          drafts={drafts} suggestions={suggestions.menu} openTable={tableTool.openTable} pickImage={images.available && !busyImage ? () => images.pick() : undefined} editTable={tableTool.editCell}
           navigation={navigation} memos={recentMemos} readImage={readImage} onMemoOpen={onOpen} onLinkClick={onLinkClick}>
           <textarea
             ref={textarea}
@@ -381,7 +381,7 @@ export function Composer({
 
       {tableTool.dialog !== null ? (
         <TableEditor
-          draft={tableTool.dialog.draft}
+          readImage={readImage} draft={tableTool.dialog.draft}
           cell={tableTool.dialog.cell}
           replacing={tableTool.dialog.range !== null}
           onApply={tableTool.applyTable}

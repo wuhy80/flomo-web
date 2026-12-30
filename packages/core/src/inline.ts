@@ -85,7 +85,7 @@ function inlinePattern(masked: boolean): RegExp {
       '!\\[([^\\]\\n]*)\\]\\((' + web + '|[\\w./-]+\\.(?:jpe?g|png|gif|webp|avif|bmp))\\)(?:\\{width=[1-9]\\d{0,3}\\})?',
       '(?<!!)\\[([^\\]\\n]+)\\]\\((' + web + '|' + fragment + ')\\)',
       '(\\*\\*)',
-      '~~([^~\\n]+)~~',
+      '~~((?:[^~\\n]|~(?!~))+)~~',
       '==([^=\\n]+)==',
       '(`+)',
       '(?<![\\w\\\\])_([^_\\n]+)_(?!\\w)',
@@ -98,6 +98,9 @@ function inlinePattern(masked: boolean): RegExp {
       '\\\\([!-/:-@\\x5b-\\x60{-~])',
       INLINE_MATH.source,
       FOOTNOTE_REFERENCE.source,
+      // Keep scientific notation separate from strike, footnotes and block IDs.
+      /(?<![\[^])\^([^\s^\[\]\\#]+)\^(?!\^)/.source,
+      /(?<!~)~([^\s~\[\]\\#]+)~(?!~)/.source,
     ].join('|'),
     masked ? 'dgu' : 'gu',
   )
@@ -214,6 +217,8 @@ export interface InlineToken {
     | 'strong'
     | 'em'
     | 'strike'
+    | 'sup'
+    | 'sub'
     /** `<u>underline</u>`, from the composer's format menu. */
     | 'underline'
     /** `==highlight==`, from the composer's format menu. */
@@ -285,7 +290,7 @@ export function tokenizeInline(content: string): InlineToken[] {
     const start = match.index ?? 0
     if (start < cursor) continue
 
-    const [wikilink, memoref, underline, imageAlt, imageUrl, mdText, mdUrl, strong, strike, mark, code, emUnder, emStar, url, tag, escaped, math, footnote] =
+    const [wikilink, memoref, underline, imageAlt, imageUrl, mdText, mdUrl, strong, strike, mark, code, emUnder, emStar, url, tag, escaped, math, footnote, sup, sub] =
       match.slice(1)
 
     let token: InlineToken | null = null
@@ -302,6 +307,9 @@ export function tokenizeInline(content: string): InlineToken[] {
       token = { type: 'math', value: math }
     } else if (footnote !== undefined) {
       token = { type: 'footnote', value: footnote }
+    } else if (sup !== undefined || sub !== undefined) {
+      const value = sup ?? sub!
+      token = { type: sup !== undefined ? 'sup' : 'sub', value, ...childrenField(value) }
     } else if (memoref !== undefined) {
       token = { type: 'memoref', value: memoref }
     } else if (underline !== undefined) {
@@ -369,8 +377,8 @@ export function protectedInlineSpans(text: string, offset = 0, imagesOnly = fals
                match[17] !== undefined || match[18] !== undefined) {
       if (!imagesOnly || match[5] !== undefined) spans.push([start, end])
     } else {
-      const inner = match[3] ?? match[8] ?? match[9] ?? match[10] ?? match[12] ?? match[13]
-      const lead = match[3] !== undefined ? 3 : match[12] !== undefined || match[13] !== undefined ? 1 : 2
+      const inner = match[3] ?? match[8] ?? match[9] ?? match[10] ?? match[12] ?? match[13] ?? match[19] ?? match[20]
+      const lead = match[3] !== undefined ? 3 : match[12] !== undefined || match[13] !== undefined || match[19] !== undefined || match[20] !== undefined ? 1 : 2
       if (inner) spans.push(...protectedInlineSpans(inner, start + lead, imagesOnly))
     }
   }
@@ -415,6 +423,10 @@ export function markupOf(token: InlineToken): string | null {
       return `*${inner(token.value, token.children)}*`
     case 'strike':
       return `~~${inner(token.value, token.children)}~~`
+    case 'sup':
+      return '^' + token.value + '^'
+    case 'sub':
+      return '~' + token.value + '~'
     case 'underline':
       return `<u>${inner(token.value, token.children)}</u>`
     case 'mark':

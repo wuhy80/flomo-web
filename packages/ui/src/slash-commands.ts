@@ -1,12 +1,14 @@
 import { isInsideFence } from '@flomo/core'
+import type { EditorDrafts } from './editor-drafts.ts'
 import { insertFootnote } from './footnotes.ts'
 
 export interface SlashActions {
+  drafts?: EditorDrafts
   table: () => void
   image?: () => void
 }
 
-const commands = [
+export const commands = [
   ['todo', '待办清单', '☑', '- [ ] ', 'task check 任务'],
   ['h1', '一级标题', 'H1', '# ', '标题1 heading'],
   ['h2', '二级标题', 'H2', '## ', '标题2 heading'],
@@ -38,17 +40,40 @@ export function slashFragment(value: string, caret: number) {
   return { kind: '/' as const, start: start + match[1]!.length, query: match[2]! }
 }
 
-export function slashOptions(query: string, images: boolean) {
+export interface Snippet { key: string; name: string; text: string }
+export const snippetPreference = 'markdown-snippets'
+export function validSnippet({ key, name, text }: Snippet) {
+  return typeof key === 'string' && /^[\p{L}\d+#-]{1,24}$/u.test(key) &&
+    typeof name === 'string' && !!name.trim() && name.length <= 36 &&
+    typeof text === 'string' && !!text.trim() && text.length <= 4000
+}
+export function snippets(drafts?: Pick<EditorDrafts, 'preference'>): Snippet[] {
+  const saved = drafts?.preference<Snippet[]>(snippetPreference, [])
+  return Array.isArray(saved) ? saved.filter(s => s && validSnippet(s)).slice(0, 40) : []
+}
+
+export function slashOptions(query: string, images: boolean, custom: Snippet[] = []) {
   const q = query.toLowerCase()
   const rank = (id: string) => id === q ? 2 : id.startsWith(q) ? 1 : 0
-  return commands.filter(([id, label, , , aliases]) =>
+  const extra = custom.filter(s => s.key.toLowerCase().startsWith(q) || s.name.toLowerCase().includes(q))
+    .map(s => ({ text: ':' + s.key, label: s.name, icon: '✎', detail: '/' + s.key }))
+  const builtin = commands.filter(([id, label, , , aliases]) => !custom.some(s => s.key.toLowerCase() === id) &&
     (id !== 'image' || images) && (id.startsWith(q) || label.includes(q) || aliases.includes(q)))
     .map(([id, label, icon]) => ({ text: id, label, icon, detail: '/' + id }))
     .sort((a, b) => rank(b.text) - rank(a.text))
+  return [...extra, ...builtin]
 }
 
-export function slashEdit(value: string, caret: number, id: string) {
+export function slashEdit(value: string, caret: number, id: string, custom: Snippet[] = []) {
   const fragment = slashFragment(value, caret)
+  if (fragment && id.startsWith(':')) {
+    const snippet = custom.find(s => s.key === id.slice(1))
+    if (!snippet) return null
+    const offset = snippet.text.indexOf('{光标}')
+    const insert = snippet.text.replace('{光标}', '')
+    return { value: value.slice(0, fragment.start) + insert + value.slice(caret),
+      caret: fragment.start + (offset < 0 ? insert.length : offset) }
+  }
   const command = commands.find(([key]) => key === id)
   if (!command || !fragment) return null
   const line = value.lastIndexOf('\n', fragment.start - 1) + 1

@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from 'react'
-import { findAddress, headingLabel, nodeRef, type Memo } from '@flomo/core'
+import { findAddress, headingLabel, nodeRef, wikiParagraphs, type Memo } from '@flomo/core'
 import { diaryLine, referencesTo } from './journal.ts'
 import type { Bookmark } from './diary-review.ts'
+import { EditorCommands, type Command } from './EditorCommands.tsx'
+import { commands, snippets } from './slash-commands.ts'
+import { tidyMarkdown } from './smart-edit.ts'
 import { EditorMode } from './EditorMode.tsx'
 import { headingTargets } from './markdown-anchors.ts'
-import { HeadingContext, MarkdownBody } from './MarkdownBody.tsx'
+import { HeadingContext, MarkdownBody, WikiContext } from './MarkdownBody.tsx'
 import { MarkdownLive, markdownScroller } from './MarkdownLive.tsx'
 import { ImageSizeContext } from './ImageSize.tsx'
 import { resizeImage } from './image-size.ts'
@@ -14,9 +17,10 @@ import type { EditorDrafts } from './editor-drafts.ts'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import type { FormatTools } from './format-tools.ts'
-import { continueListOnEnter, selectionPair } from './format-tools.ts'
+import { clearFormatting, continueListOnEnter, selectionPair } from './format-tools.ts'
 import { markdownBlock, markdownIndex, markdownTask } from './markdown-edit.ts'
 import { formatActions, keyTitle, markdownKeys } from './markdown-keys.ts'
+import { ShareFragment } from './ShareFragment.tsx'
 import { GalleryTool } from './GalleryTool.tsx'
 import { hasGalleryGroup } from './gallery-edit.ts'
 import { MarkdownFind } from './MarkdownFind.tsx'
@@ -30,9 +34,12 @@ interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'on
   tools: FormatTools
   commit: (text: string, caret: number, end?: number) => void
   navigation?: DiaryNavigation
+  memoId?: string
   memos?: readonly Memo[]
   drafts?: EditorDrafts
   suggestions: ReactNode
+  openTable: () => void
+  pickImage?: () => void
   editTable: (offset: number, row: number, column: number) => void
   dropImage: (data: DataTransfer, at?: number) => void
   children: ReactNode
@@ -40,7 +47,7 @@ interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'on
 
 const formatIcons = {
   bold: <b>B</b>, italic: <i>I</i>, underline: <u>U</u>, strike: <s>S</s>,
-  mark: <mark className="fl-md-mark">H</mark>, wiki: <code>[[ ]]</code>, code: <code>&lt;/&gt;</code>, math: '∑',
+  mark: <mark className="fl-md-mark">H</mark>, wiki: <code>[[ ]]</code>, code: <code>&lt;/&gt;</code>, math: '∑', sup: <span>x<sup>2</sup></span>, sub: <span>x<sub>2</sub></span>,
 }
 
 /** Measure wrapped lines only for explicit selection and navigation gestures. */
@@ -67,8 +74,15 @@ function lineBox(el: HTMLTextAreaElement, at: number, end = at) {
   return box
 }
 
-export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, dropImage, children, memos, ...actions }: Props) {
+export function MarkdownEditor({ header, field, value, tools, commit, navigation, drafts, suggestions, editTable, openTable, pickImage, dropImage, children, memoId, memos, ...actions }: Props) {
   const keys = useMemo(() => markdownKeys(drafts), [drafts])
+  const [palette, setPalette] = useState<{ start: number; end: number; value: string }>()
+  const showPalette = () => {
+    const el = field.current
+    if (!el) return
+    setSelection(undefined)
+    setPalette({ start: el.selectionStart, end: el.selectionEnd, value: el.value })
+  }
   const [preview, setPreview] = useState(false)
   const [center, setCenter] = useState(() => drafts?.preference<boolean>('typewriter', false) === true)
   const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
@@ -131,6 +145,35 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         {links.map(b => <button type="button" key={nodeRef(b)} disabled={header.busy}
           onClick={() => navigation.open(b.day, b)}>{b.day} · {b.title}</button>)}
       </details>}
+    </>
+  } : undefined
+  const paragraphActions = memoId ? (line: number) => {
+    const paragraph = wikiParagraphs(value).find(part => part.line === line)
+    if (!paragraph) return null
+    const lines = value.split('\n')
+    const source = lines[line]
+    if (!source?.trim()) return null
+    const create = async (embed: boolean) => {
+      let next = value
+      let id = paragraph.id
+      if (!id) {
+        const used = new Set(Array.from(value.matchAll(/[ \t]+\^([a-zA-Z0-9-]{1,64})[ \t]*$/gm), m => m[1]))
+        do { id = crypto.randomUUID().replaceAll('-', '').slice(0, 10) } while (used.has(id))
+        lines[line] = source.replace(/[ \t]+$/, '') + ' ^' + id
+        next = lines.join('\n')
+      }
+      const label = (paragraph.text || source).replace(/[\r\n|]/g, ' ').replace(/\]\]/g, ']').trim().slice(0, 48) || '引用段落'
+      const target = 'memo:' + memoId + '#^' + id + '|' + label
+      try {
+        await navigator.clipboard.writeText((embed ? '!' : '') + '[[' + target + ']]')
+        if (next !== value) commit(next, next.split('\n').slice(0, line).join('\n').length + (line ? 1 : 0) + lines[line]!.length)
+        setNotice(next === value ? embed ? '已复制段落嵌入' : '已复制段落引用'
+          : (embed ? '已添加段落标识并复制嵌入' : '已添加段落标识并复制引用') + '，保存后生效')
+      } catch { setNotice('浏览器不允许复制，请检查剪贴板权限。') }
+    }
+    return <>
+      <button type="button" onClick={() => void create(false)}>复制段落引用</button>
+      <button type="button" onClick={() => void create(true)}>复制段落嵌入</button>
     </>
   } : undefined
   const previous = useRef<{ value: string; rows: LiveRow[] }>()
@@ -220,6 +263,14 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       setNotice('代码块中保留原文。')
     }
   }
+  const clear = () => {
+    const el = field.current
+    if (!el) return
+    const edit = clearFormatting(el.value, el.selectionStart, el.selectionEnd)
+    if (edit) commit(edit.value, edit.caret, edit.selectionEnd)
+    else setNotice('没有可清除的文字格式。')
+    setSelection(undefined)
+  }
   const shortcut = (event: KeyboardEvent<HTMLDivElement>) => {
     const el = field.current
     if (!el || event.target !== el || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -231,6 +282,18 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     }
     if (!event.ctrlKey && !event.metaKey) return
     const key = event.key.toLowerCase()
+    if (key === 'k' && !event.altKey && !event.shiftKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      showPalette()
+      return
+    }
+    if (!event.altKey && !event.shiftKey && key === '\\') {
+      event.preventDefault()
+      event.stopPropagation()
+      clear()
+      return
+    }
     if (!event.altKey && !event.shiftKey && (key === 'f' || key === 'h')) {
       event.preventDefault()
       event.stopPropagation()
@@ -362,8 +425,65 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       position(el.selectionStart), position(el.selectionEnd))
     return true
   }
+  const actionsForPalette = (): Command[] => {
+    const scope = palette?.start === palette?.end ? '整篇' : '选区'
+    const tidy = (mode: 'chinese' | 'blank' | 'clean') => () => {
+      const el = field.current!
+      const edit = tidyMarkdown(el.value, el.selectionStart, el.selectionEnd, mode)
+      if (!edit) return setNotice('没有需要整理的内容。')
+      commit(edit.value, edit.caret, edit.selectionEnd)
+      setNotice('已整理' + scope + '，可撤销。')
+    }
+    return [
+      { name: '整理中文排版', hint: scope, terms: '中英文 空格 标点', run: tidy('chinese') },
+      { name: '压缩连续空行', hint: scope, run: tidy('blank') },
+      { name: '清理跟踪参数和零宽空格', hint: scope, terms: '粘贴 网址 链接', run: tidy('clean') },
+      { name: '清除文字格式', hint: 'Ctrl/⌘ + \\', terms: '清除格式', run: clear },
+      { name: '插入或编辑表格', hint: '/table', run: openTable },
+      ...(pickImage ? [{ name: '插入图片', hint: '/image', run: pickImage }] : []),
+      { name: '查找本篇', hint: 'Ctrl/⌘ + F', run: () => search(false) },
+      { name: '查找与替换', hint: 'Ctrl/⌘ + H', run: () => search(true) },
+      ...snippets(drafts).map(s => ({ name: s.name + '　/' + s.key, hint: '自定义', run: () => {
+        const offset = s.text.indexOf('{光标}')
+        tools.insertTemplate(s.text.replace('{光标}', ''), offset < 0 ? s.text.length : offset)
+      } })),
+      ...formatActions.map(([id, name, a, b]) => ({ name, hint: keys[id] && 'Ctrl/⌘ + ' + keys[id], run: () => tools.wrapSelection(a, b) })),
+      ...commands.filter(([id]) => !['math', 'table', 'image'].includes(id)).map(([id, name, , template, terms]) => ({
+        name, hint: '/' + id, terms, run: () => {
+          if (id === 'footnote') return tools.insertFootnote()
+          if (id === 'ol' || id === 'ul' || id === 'todo') return tools.toggleList(id === 'todo' ? 'task' : id)
+          if (id === 'quote' || /^h\d$/.test(id)) return block(id === 'quote' ? 0 : Number(id[1]))
+          const el = field.current!
+          const before = el.selectionStart && el.value[el.selectionStart - 1] !== '\n' ? '\n' : ''
+          const after = el.selectionEnd < el.value.length && el.value[el.selectionEnd] !== '\n' && !template.endsWith('\n') ? '\n' : ''
+          const selected = el.value.slice(el.selectionStart, el.selectionEnd)
+          const pos = id === 'code' ? 4 : id === 'mathblock' ? 3 : template.length
+          tools.insertTemplate(before + template.slice(0, pos) + selected + template.slice(pos) + after, before.length + pos + selected.length)
+        },
+      })),
+    ]
+  }
   return <>
+    {palette && <EditorCommands actions={actionsForPalette()} drafts={drafts} close={action => {
+      const el = field.current
+      setPalette(undefined)
+      if (!el) return
+      // Release the modal before applying a native undoable textarea edit.
+      requestAnimationFrame(() => {
+        if (!el.isConnected) return
+        el.focus({ preventScroll: true })
+        if (el.value !== palette.value) { setNotice('正文已有变化，请重新选择。'); return }
+        el.setSelectionRange(palette.start, palette.end)
+        action?.run()
+      })
+    }} />}
     <EditorMode {...header}>
+      <button type="button" title="编辑命令 (Ctrl/⌘ + K)" aria-label="编辑命令" aria-haspopup="dialog"
+        onMouseDown={e => e.preventDefault()} onClick={showPalette}>
+        <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="1.5" y="2.5" width="15" height="13" rx="2.5"/><path d="m5 6 3 3-3 3m5 0h3"/>
+        </svg>
+      </button>
       {day && drafts && !header.writing && <button type="button" title="添加或移除光标所在段落的书签" aria-label="切换段落书签"
         onMouseDown={e => e.preventDefault()} onClick={() => {
           const el = field.current
@@ -430,6 +550,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     {find && <MarkdownFind value={value} {...find} jump={jump} commit={commit}
       close={() => { setFind(undefined); field.current?.focus({ preventScroll: true }) }} />}
     {notice && <span className="fl-draft-status" role="status">{notice}</span>}
+    <WikiContext.Provider value={{ memos: memos ?? [], memoId, open: actions.onLinkClick }}>
     <div className="fl-md-workspace" data-preview={preview} data-directory={showDirectory}>
       {showDirectory && <nav ref={directoryPanel} className="fl-directory" aria-label="章节目录">
         {headings.map(h => <button type="button" key={h.line} title={h.title} aria-current={section === h.line}
@@ -440,21 +561,27 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll(); track() } }}>
         <HeadingContext.Provider value={targets}>
-          <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions}
+          <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions} paragraphActions={paragraphActions}
             resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}>
             {children}
           </MarkdownLive>
         </HeadingContext.Provider>
         {suggestions}
         {selection !== undefined && <div className="fl-md-selection" role="toolbar" aria-label="选中文字格式"
-          style={{ top: selection.top, left: 'clamp(min(140px, 50%), ' + selection.x + 'px, max(50%, 100% - 140px))' }}
-          onMouseDown={(e) => e.preventDefault()}>
-          {formatActions.map(([id, name, left, right]) => {
+          style={{ top: selection.top, left: 'clamp(min(180px, 50%), ' + selection.x + 'px, max(50%, 100% - 180px))' }}
+          onMouseDown={e => { if (!(e.target as Element).closest('dialog')) e.preventDefault() }}>
+          {formatActions.filter(([id]) => id !== 'sup' && id !== 'sub').map(([id, name, left, right]) => {
             const pair = selectionPair(value, selection.start, selection.end, left, right)
             return <button type="button" key={id} title={keyTitle(name, keys[id])} aria-label={name}
               aria-pressed={pair.wrappedInside || pair.wrappedOutside}
               onClick={() => { tools.wrapSelection(left, right); setSelection(undefined) }}>{formatIcons[id]}</button>
           })}
+          <button type="button" aria-label="清除格式" title="清除格式 (Ctrl/⌘ + \)" onClick={clear}>
+            <svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" fill="none" strokeWidth="1.5" aria-hidden="true">
+              <path d="M2 4h12M8 4 5 15M9 10l6 6m0-6-6 6"/>
+            </svg>
+          </button>
+          <ShareFragment content={value.slice(selection.start, selection.end)} readImage={actions.readImage} label="选区分享为图片" compact />
         </div>}
       </div>
       {preview && <div ref={rendered} className="fl-md-preview fl-memo-body" role="region" aria-label="Markdown 实时预览"
@@ -465,5 +592,6 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
           : <span className="fl-draft-status">输入 Markdown，排版会显示在这里</span>}
       </div>}
     </div>
+    </WikiContext.Provider>
   </>
 }

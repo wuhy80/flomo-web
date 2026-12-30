@@ -16,6 +16,7 @@
 
 import { calloutHeader, fenceDepthAt, isInsideFence, markdownLines, parseListLine, tokenizeInline } from '@flomo/core'
 import { insertFootnote } from './footnotes.ts'
+import { applyChanges, inlineRuns, removeMarkers, styleRange, type Change } from './inline-edit.ts'
 
 /** One list flavour the toolbar toggles. */
 export type ListKind = 'ul' | 'ol' | 'task'
@@ -50,8 +51,43 @@ export function codeDelimiters(text: string) {
   return { before: ticks + (pad ? ' ' : ''), after: (pad ? ' ' : '') + ticks }
 }
 
+const decorations = new Set(['*', '**', '==', '~~', '<u>', '^', '~'])
+
+export function clearFormatting(value: string, from: number, to: number): KeyEdit | null {
+  const changes: Change[] = []
+  for (const { line, offset, literal, table } of markdownLines(value)) {
+    if (offset > to) break
+    if (literal || table || offset + line.length < from) continue
+    const runs = inlineRuns(line, offset)
+    changes.push(...removeMarkers(runs, from === to ? offset : from, from === to ? offset + line.length : to))
+  }
+  return applyChanges(value, from, to, changes)
+}
+
 // The floating controls and keyboard commands use the same toggle rules.
 export function selectionPair(current: string, start: number, end: number, before: string, after: string) {
+  if (end > start && decorations.has(before) && !current.slice(start, end).includes('\n')) {
+    const base = start ? current.lastIndexOf('\n', start - 1) + 1 : 0
+    const stop = current.indexOf('\n', end)
+    const line = current.slice(base, stop < 0 ? undefined : stop)
+    const range = styleRange(line, start - base, end - base, before)
+    if (!range) return { before, after, wrappedInside: false, wrappedOutside: false, skip: true }
+    const from = range.from + base
+    const to = range.to + base
+    if (range.wrapped) {
+      const { open, close } = range.wrapped
+      const inside = from === start && to === end
+      return { before: open, after: close, from, to, text: current.slice(from + open.length, to - close.length),
+        wrappedInside: inside, wrappedOutside: !inside }
+    }
+    const { text } = range
+    if (before === '*' && current.slice(Math.max(0, from - 2), from) === '**' && current.startsWith('**', to)) {
+      before = after = '_'
+    }
+    const skip = (before === '^' || before === '~') && (/[\s^~\[\]\\#]/.test(text) ||
+      current[from - 1] === before || current[to] === before)
+    return { before, after, from, to, text, wrappedInside: false, wrappedOutside: false, skip }
+  }
   const selected = current.slice(start, end)
   if (before === '`' && after === '`' && !selected.includes('\n')) {
     const code = selected.startsWith('`') && selected.endsWith('`') ? tokenizeInline(selected) : []
@@ -73,13 +109,6 @@ export function selectionPair(current: string, start: number, end: number, befor
     }
     return { ...pair, wrappedOutside, wrappedInside: false }
   }
-  // A single star inside **bold** would strip half the bold pair.
-  // Use the supported underscore spelling for nested italics.
-  if (before === '*' && after === '*' && (
-    (start >= 2 && current.slice(start - 2, start) === '**' && current.startsWith('**', end)) ||
-    (current[start - 1] === '_' && current[end] === '_' && !/\w/.test(current[start - 2] ?? '') &&
-      !/\w/.test(current[end + 1] ?? ''))
-  )) before = after = '_'
   const pre = current.slice(start - before.length, start)
   const post = current.slice(end, end + after.length)
   // Two shapes count as already-wrapped: the markers sit just outside the
@@ -173,13 +202,21 @@ export function createFormatTools(
       const end = el.selectionEnd ?? 0
       const current = el.value
       const selected = current.slice(start, end)
-      if (selected.includes('\n') || (before === '*' && selected.length >= 4 &&
-          selected.startsWith('**') && selected.endsWith('**'))) {
-        const next = formatLines(current, start, end, before, after)
-        if (next !== selected) commit(current.slice(0, start) + next + current.slice(end), start, start + next.length)
+      if (selected.includes('\n')) {
+        const edit = formatLines(current, start, end, before, after)
+        if (edit) commit(edit.value, edit.caret, edit.selectionEnd)
         return
       }
       const pair = selectionPair(current, start, end, before, after)
+      if (pair.skip) return
+      if (pair.text !== undefined && pair.from !== undefined && pair.to !== undefined) {
+        if (protectedLines(current, start, 1)[0]) return
+        const remove = pair.wrappedOutside || pair.wrappedInside
+        const text = remove ? pair.text : pair.before + pair.text + pair.after
+        const caret = pair.from + (remove ? 0 : pair.before.length)
+        commit(current.slice(0, pair.from) + text + current.slice(pair.to), caret, caret + pair.text.length)
+        return
+      }
       before = pair.before
       after = pair.after
       const { wrappedOutside, wrappedInside } = pair
@@ -295,44 +332,32 @@ function protectedLines(value: string, start: number, count: number) {
   return protectedRows
 }
 
-/** Keep structural prefixes, blank lines, hard breaks and fenced examples intact. */
+/** Inspect whole source lines even if the selection begins or ends halfway
+ * through a styled span. Structural prefixes and hard breaks remain untouched. */
 function formatLines(value: string, start: number, end: number, left: string, right: string) {
-  const lines = value.slice(start, end).split('\n')
-  const protectedRows = protectedLines(value, start, lines.length)
-  let offset = start
-  const parts = lines.map((line, i) => {
-    const full = value.slice(offset ? value.lastIndexOf('\n', offset - 1) + 1 : 0, offset + line.length)
-    offset += line.length + 1
-    if (protectedRows[i] || !line.trim() || /^\s*(?:\||---+\s*$)/.test(full)) return { lead: line }
-    const item = parseListLine(full)
-    const quote = /^> ?(.*)$/.exec(full)
+  const changes: (Change & { wrapped: boolean })[] = []
+  for (const { line, offset, literal, table } of markdownLines(value)) {
+    if (offset >= end) break
+    if (literal || table || offset + line.length <= start || /^\s*(?:\||---+\s*$)/.test(line)) continue
+    const item = parseListLine(line)
+    const quote = /^> ?(.*)$/.exec(line)
     const title = quote && calloutHeader(quote[1]!)?.title
-    const content = title ?? item?.text ?? full.replace(/^\s*(?:#{1,6}\s+|> ?)?/, '')
-    const lead = line.slice(0, Math.max(0, line.length - content.length))
-    const body = line.slice(lead.length).trimEnd()
-    const tail = line.slice(lead.length + body.length)
-    if (left === '`' && right === '`') {
-      const pair = selectionPair(body, 0, body.length, left, right)
-      return { lead, body, tail, wrapped: pair.wrappedInside, pair }
-    }
-    const bold = left === '*' && body.length >= 4 && body.startsWith('**') && body.endsWith('**')
-    const wrapped = bold ? body.length >= 6 && body.startsWith('**_') && body.endsWith('_**')
-      : body.length >= left.length + right.length && body.startsWith(left) && body.endsWith(right)
-    return { lead, body, tail, wrapped, bold }
-  })
-  const remove = parts.every(p => !p.body || p.wrapped)
-  return parts.map(({ lead, body, tail, wrapped, bold, pair }) => {
-    if (!body) return lead + (tail ?? '')
-    if (bold) {
-      const next = remove ? '**' + body.slice(3, -3) + '**' : wrapped ? body : '**_' + body.slice(2, -2) + '_**'
-      return lead + next + tail
-    }
-    const before = pair?.before ?? left
-    const after = pair?.after ?? right
-    const next = remove ? body.slice(before.length, -after.length) : wrapped ? body
-      : before + body + after
-    return lead + next + tail
-  }).join('\n')
+    const content = title ?? item?.text ?? line.replace(/^\s*(?:#{1,6}\s+|> ?)?/, '')
+    const from = Math.max(start - offset, line.length - content.length)
+    const to = Math.min(end - offset, line.trimEnd().length)
+    if (from >= to) continue
+    const pair = selectionPair(line, from, to, left, right)
+    if (pair.skip) continue
+    const wrapped = pair.wrappedInside || pair.wrappedOutside
+    const a = pair.from ?? from - (pair.wrappedOutside ? pair.before.length : 0)
+    const b = pair.to ?? to + (pair.wrappedOutside ? pair.after.length : 0)
+    const body = pair.text ?? (wrapped ? line.slice(a + pair.before.length, b - pair.after.length) : line.slice(a, b))
+    changes.push({ from: offset + a, to: offset + b, wrapped, text: wrapped ? body : pair.before + body + pair.after })
+  }
+  if (!changes.length) return null
+  const remove = changes.every(c => c.wrapped)
+  const edits = remove ? changes : changes.filter(c => !c.wrapped)
+  return applyChanges(value, Math.min(start, edits[0]!.from), Math.max(end, edits.at(-1)!.to), edits)
 }
 
 function nextMarker(item: ListLine, first = false): string {

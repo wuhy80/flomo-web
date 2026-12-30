@@ -72,7 +72,7 @@ export function liveInline(source: string, at: number) {
   if (!source || source.includes('\n') || source.startsWith('>') ||
       codeFence(source) || source.includes('![') || at < 0 || at > source.length) return null
   const heading = /^ {0,3}(#{1,6})[ \t]+/.exec(source)
-  if (!heading && !/[\\*~_#=$`\[<@]|https?:\/\//.test(source)) return null
+  if (!heading && !/[\\*~^_#=$`\[<@]|https?:\/\//.test(source)) return null
   const item = parseListLine(source)
   const prefix = item ? source.slice(0, source.length - item.text.length) : heading?.[0] ?? ''
   let start = prefix.length
@@ -101,7 +101,7 @@ export function inlineOffset(source: string, visible: number) {
       let shown = value
       switch (type) {
         case 'strong': case 'strike': case 'mark': lead = 2; size += 4; break
-        case 'em': lead = 1; size += 2; break
+        case 'em': case 'sup': case 'sub': lead = 1; size += 2; break
         case 'code':
           size = markupOf(token)!.length
           lead = (size - value.length) / 2
