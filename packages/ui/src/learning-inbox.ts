@@ -1,5 +1,5 @@
 import {
-  LEARNING_LIMIT, dayOf, lessonDay, lessonMemo, parseLesson, parseLinks, readings, validLessonDay,
+  LEARNING_LIMIT, base64ToBytes, dayOf, lessonDay, lessonMemo, parseLesson, parseLinks, readingOf, readings, validLessonDay, withReflection,
   type Memo, type Lesson,
 } from '@flomo/core'
 import type { FlomoSession } from './session.ts'
@@ -11,10 +11,6 @@ export interface Inbox extends FileSystemDirectoryHandle {
   requestPermission(options: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
   entries(): AsyncIterable<[string, FileSystemHandle]>
 }
-export const pickFolder = (globalThis as typeof globalThis & {
-  showDirectoryPicker?: (options: { mode: 'read' }) => Promise<Inbox>
-}).showDirectoryPicker?.bind(globalThis)
-
 export const linkKey = 'daily-learning-inbox'
 const importedKey = 'daily-learning-imported'
 export const inboxName = 'daily-learning'
@@ -60,7 +56,7 @@ export async function readIssues(files: readonly File[], today: string) {
   const errors: string[] = []
   for (const file of files) {
     try {
-      if (file.size > LEARNING_LIMIT) throw new Error('超过 64 KB')
+      if (file.size > LEARNING_LIMIT) throw new Error('图文包过大')
       const lesson = parseLesson(await file.text())
       const expected = inboxFileDay(file.name)
       if (expected && lesson.date !== expected) throw new Error('日期与文件名不一致')
@@ -94,29 +90,73 @@ export async function receiveIssues(session: FlomoSession, input: Inbox | readon
   const folder = 'queryPermission' in input
   const today = dayOf(new Date())
   const files = folder ? await folderFiles(input, knownDays(session, true), today) : input
-  if (!files.length) return { added: 0, skipped: 0, errors: [] as string[] }
+  if (!files.length) return { added: 0, updated: 0, skipped: 0, errors: [] as string[] }
   const { issues, errors } = await readIssues(files, today)
-  const current = session.getSnapshot()
-  if (signal.aborted || current.status !== 'unlocked') return
+  return archiveLessons(session, issues, signal, folder, errors)
+}
+
+export function canReceive(session: FlomoSession, signal: AbortSignal) {
+  const state = session.getSnapshot()
+  if (signal.aborted || state.status !== 'unlocked' || state.preview) return false
   if (session.drafts?.tabNotice) throw new Error('其他标签页有更新，请先保存改动并刷新。')
-  if (current.offline || current.authFailed || current.error) throw new Error('请先恢复保险库同步，再收取文章。')
-  // Re-check after all asynchronous reads. Never replace a manually edited
-  // article, nor restore a deleted one behind the reader's back.
-  const known = knownDays(session, folder)
-  const added: Memo[] = []
-  for (const issue of issues) {
-    if (known.has(issue.date)) continue
-    known.add(issue.date)
-    added.push(lessonMemo(issue))
+  if (state.offline || state.authFailed || state.error || state.syncing || state.saving) {
+    throw new Error('请先恢复保险库同步，再收取文章。')
   }
-  if (added.length) {
-    await session.importJson(JSON.stringify(added))
+  return true
+}
+
+// Only enrich an exact, unedited text edition. Preserve the entire feedback
+// suffix, and never change a memo with an open draft or user-written content.
+function originalEdition(session: FlomoSession, issue: Lesson) {
+  if (!issue.illustrations?.length) return
+  const bare = lessonMemo(issue)
+  const memo = session.getSnapshot().memos.find(m => m.id === bare.id)
+  if (!memo || session.drafts?.get('memo:' + bare.id) || memo.editorMode === 'outline') return
+  const feedback = readingOf(memo)?.feedback
+  if (memo.content === bare.content || (feedback && memo.content === withReflection(readingOf(bare)!, feedback))) {
+    return { memo, suffix: memo.content.slice(bare.content.length) }
+  }
+}
+
+export async function archiveLessons(session: FlomoSession, issues: Lesson[], signal: AbortSignal,
+  automatic: boolean, errors: string[] = []) {
+  if (!canReceive(session, signal)) return
+  const known = knownDays(session, automatic)
+  const added: Memo[] = []
+  const updates: { id: string; before: string; after: string; date: string }[] = []
+  const handled = new Set<string>()
+  for (const issue of issues) {
+    if (handled.has(issue.date)) continue
+    handled.add(issue.date)
+    const old = automatic && known.has(issue.date) ? originalEdition(session, issue) : undefined
+    if (known.has(issue.date) && !old) continue
+    const media: string[] = []
+    for (const picture of issue.illustrations ?? []) {
+      if (!canReceive(session, signal)) return
+      media.push(await session.addImage(base64ToBytes(picture.webp), 'image/webp'))
+    }
+    if (!canReceive(session, signal)) return
+    const memo = lessonMemo(issue, media)
+    if (old) {
+      updates.push({ id: memo.id, before: old.memo.content, after: memo.content + old.suffix, date: issue.date })
+    } else if (!media.length || !knownDays(session, automatic).has(issue.date)) added.push(memo)
+  }
+  const updated: string[] = []
+  for (const change of updates) {
+    const current = session.getSnapshot().memos.find(m => m.id === change.id)
+    if (current?.content !== change.before || session.drafts?.get('memo:' + change.id)) continue
+    session.edit(change.id, change.after, 'markdown')
+    updated.push(change.date)
+  }
+  if (added.length || updated.length) {
+    if (added.length) await session.importJson(JSON.stringify(added))
+    else await session.save()
     if (signal.aborted || session.getSnapshot().status !== 'unlocked') return
     if (session.getSnapshot().error) throw new Error('文章已读入，尚未同步。请在上方重试保存。')
-    const dates = [...new Set([...received(session), ...added.map(m => lessonDay(m)!)])]
+    const dates = [...new Set([...received(session), ...added.map(m => lessonDay(m)!), ...updated])]
     await session.drafts?.savePreference(importedKey, dates)
   }
-  return { added: added.length, skipped: issues.length - added.length, errors }
+  return { added: added.length, updated: updated.length, skipped: issues.length - added.length - updated.length, errors }
 }
 
 // Explicit opt-in export: only reviewed terms and ratings. Never include note

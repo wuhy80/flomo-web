@@ -1204,7 +1204,7 @@ export function FlomoApp({
           ) : null}
 
           {!preview && <>
-          {(view.kind === 'learning' || session.drafts?.preference('daily-learning-inbox', '')) && (
+          {(session.receiveLearning || view.kind === 'learning' || session.drafts?.preference('daily-learning-inbox', '')) && (
             <DeferredLearning active={view.kind === 'learning'} session={session} memos={snapshot.memos} open={handleOpen} />
           )}
 

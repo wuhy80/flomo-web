@@ -859,6 +859,14 @@ export class GitHubVaultSession implements FlomoSession {
     this.changeTodos((vault) => vault.clearCompletedTodos())
   }
 
+  async receiveLearning(signal: AbortSignal) {
+    const vault = this.vault
+    if (!vault || signal.aborted) return
+    const { receiveCloud } = await import('./learning-cloud.ts')
+    if (this.vault !== vault) return
+    return receiveCloud(this, vault, this.store, signal)
+  }
+
   /** {@inheritDoc FlomoSession.importJson} */
   async importJson(text: string): Promise<string> {
     if (!this.vault) throw new Error('保险库尚未解锁。')

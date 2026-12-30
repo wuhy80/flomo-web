@@ -279,6 +279,8 @@ export interface FlomoSession {
    * @returns a human-readable summary of what happened.
    */
   importJson(text: string): Promise<string>
+  /** Optional encrypted delivery to the GitHub-backed vault. */
+  receiveLearning?(signal: AbortSignal): Promise<{ connected: boolean; message: string } | undefined>
 
   /**
    * The standalone TODO checklist.

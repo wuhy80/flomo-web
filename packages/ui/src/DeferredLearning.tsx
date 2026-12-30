@@ -8,15 +8,21 @@ let loaded: Module | undefined
 export function DeferredLearning(props: ComponentProps<typeof LearningView>) {
   const [view, setView] = useState(loaded)
   const [failed, setFailed] = useState(false)
+  const [background, setBackground] = useState(false)
   useEffect(() => {
-    if (view || failed) return
+    if (props.active || view) return
+    const timer = window.setTimeout(() => setBackground(true), 2500)
+    return () => window.clearTimeout(timer)
+  }, [props.active, view])
+  useEffect(() => {
+    if (view || failed || (!background && !props.active)) return
     let closed = false
     void import('./LearningView.tsx').then(module => {
       loaded = module
       if (!closed) setView(module)
     }).catch(() => { if (!closed) setFailed(true) })
     return () => { closed = true }
-  }, [view, failed])
+  }, [view, failed, background, props.active])
   if (view) return <view.LearningView {...props} />
   if (!props.active) return null
   if (failed) return <p role="alert">每日认知加载失败，请检查网络。

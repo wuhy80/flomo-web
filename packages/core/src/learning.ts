@@ -1,10 +1,21 @@
 /** A daily reading is a portable Markdown memo. The JSON is only an inbox format. */
+import { base64ToBytes } from './crypto.ts'
 import { dayOf } from './time.ts'
 import { parseTags } from './tags.ts'
 import type { Memo } from './types.ts'
 
 export const LEARNING_FORMAT = 'flomo-learning/v1'
-export const LEARNING_LIMIT = 64 * 1024
+export const LEARNING_LIMIT = 64 * 1024 + 620_000
+export interface Illustration {
+  /** One-based section number. Image data is local, never a hotlink. */
+  after: number
+  caption: string
+  credit: string
+  url?: string
+  license?: string
+  licenseUrl?: string
+  webp: string
+}
 export const RATINGS = ['有点难', '刚刚好', '太简单'] as const
 export type Rating = typeof RATINGS[number]
 export interface Question { question: string; answer: string }
@@ -19,6 +30,7 @@ export interface Lesson {
   sections: { heading: string; body: string }[]
   sources: { title: string; url: string }[]
   quiz: Question[]
+  illustrations?: Illustration[]
 }
 
 export function validLessonDay(day: string): boolean {
@@ -63,12 +75,36 @@ function sourceUrl(value: unknown) {
   throw new Error('参考资料需要有效的 HTTPS 链接')
 }
 
+function pictures(value: unknown, count: number) {
+  const seen = new Set<number>()
+  return items(value, 1, 3, '每篇最多提供三张图').map(p => {
+    if (typeof p.after !== 'number' || !Number.isInteger(p.after) || p.after < 1 || p.after > count ||
+      seen.has(p.after)) throw new Error('每节最多插入一张图，请检查配图位置')
+    seen.add(p.after)
+    if (typeof p.webp !== 'string' || p.webp.length > 300_000 || !/^[a-z0-9+/]+=*$/i.test(p.webp)) {
+      throw new Error('请使用压缩后的 WebP 配图')
+    }
+    const bytes = base64ToBytes(p.webp)
+    const header = String.fromCharCode(...bytes.slice(0, 16))
+    if (bytes.length < 24 || !header.startsWith('RIFF') || !/^WEBPVP8[ LX]$/.test(header.slice(8)) ||
+      new DataView(bytes.buffer).getUint32(4, true) !== bytes.length - 8) throw new Error('配图不是有效的 WebP')
+    const credit = line(p.credit, 160, '图片署名')
+    if (!p.url && credit !== '原创示意图' && credit !== 'AI 生成') throw new Error('网络配图需提供出处链接')
+    return { after: p.after, caption: line(p.caption, 120, '图注'), credit,
+      ...(p.url ? { url: sourceUrl(p.url), license: line(p.license, 64, '图片许可'),
+        licenseUrl: sourceUrl(p.licenseUrl) } : {}), webp: p.webp }
+  }).sort((a, b) => a.after - b.after)
+}
+
 /** Validate the full document before any write, even for scheduled imports. */
 export function parseLesson(text: string): Lesson {
-  if (new TextEncoder().encode(text).length > LEARNING_LIMIT) throw new Error('文章超过 64 KB')
+  if (new TextEncoder().encode(text).length > LEARNING_LIMIT) throw new Error('图文包过大，请压缩配图')
   let raw: unknown
   try { raw = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error('无法解析文章 JSON') }
   const doc = record(raw)
+  if (new TextEncoder().encode(JSON.stringify({ ...doc, illustrations: undefined })).length > 64 * 1024) {
+    throw new Error('正文超过 64 KB')
+  }
   if (doc.format !== LEARNING_FORMAT) throw new Error('请选择每日认知 JSON 文件')
   if (typeof doc.date !== 'string' || !validLessonDay(doc.date)) throw new Error('文章日期无效')
   const domain = line(doc.domain, 12, '领域')
@@ -78,6 +114,11 @@ export function parseLesson(text: string): Lesson {
   const sources = items(doc.sources, 2, 5, '请提供 2 至 5 条参考资料').map(s => ({
     title: line(s.title, 160, '资料名称'), url: sourceUrl(s.url),
   }))
+  const sections = items(doc.sections, 2, 6, '正文需要 2 至 6 节').map(s => {
+    const heading = line(s.heading, 64, '小标题')
+    if (['三道自测', '参考资料', '我的自测记录'].includes(heading)) throw new Error('正文小标题与保留栏目重名')
+    return { heading, body: line(s.body, 1200, '段落') }
+  })
   const quiz = items(doc.quiz, 3, 3, '需要三道自测题').map(q => ({
     question: line(q.question, 240, '问题'), answer: line(q.answer, 600, '参考答案'),
   }))
@@ -87,19 +128,15 @@ export function parseLesson(text: string): Lesson {
     format: LEARNING_FORMAT, date: doc.date, title: line(doc.title, 72, '标题'),
     domain, concept: line(doc.concept, 36, '概念'), lead: line(doc.lead, 300, '引言'),
     aliases: aliases.map(a => line(a, 64, '概念别名')),
-    sections: items(doc.sections, 2, 6, '正文需要 2 至 6 节').map(s => {
-      const heading = line(s.heading, 64, '小标题')
-      if (['三道自测', '参考资料', '我的自测记录'].includes(heading)) throw new Error('正文小标题与保留栏目重名')
-      return { heading, body: line(s.body, 1200, '段落') }
-    }),
-    sources, quiz,
+    sections, sources, quiz,
+    ...(doc.illustrations === undefined ? {} : { illustrations: pictures(doc.illustrations, sections.length) }),
   }
 }
 
 const quizMarker = '\n\n## 三道自测\n\n'
 const feedbackMarker = '\n\n## 我的自测记录\n\n'
 
-export function lessonMemo(lesson: Lesson): Memo {
+export function lessonMemo(lesson: Lesson, media: string[] = []): Memo {
   const { date, domain, title, concept, lead, sections, sources, quiz } = lesson
   const content = [
     '# ' + title,
@@ -107,7 +144,17 @@ export function lessonMemo(lesson: Lesson): Memo {
     '核心概念：' + concept,
     ...(lesson.aliases.length ? ['又称：' + lesson.aliases.join('、')] : []),
     '> ' + lead,
-    ...sections.map(s => '## ' + s.heading + '\n\n' + s.body),
+    ...sections.map((s, i) => {
+      const text = '## ' + s.heading + '\n\n' + s.body
+      const index = lesson.illustrations?.findIndex(p => p.after === i + 1) ?? -1
+      const picture = lesson.illustrations?.[index]
+      const ref = media[index]
+      if (!picture || !ref) return text
+      const credit = picture.url
+        ? '[' + picture.credit + '](' + picture.url + ') · [' + picture.license + '](' + picture.licenseUrl + ')'
+        : picture.credit
+      return text + '\n\n![' + picture.caption + '](' + ref + ')\n\n图 ' + (index + 1) + '　' + picture.caption + ' · ' + credit
+    }),
     '## 参考资料',
     sources.map(s => '- [' + s.title + '](' + s.url + ')').join('\n'),
     '## 三道自测',

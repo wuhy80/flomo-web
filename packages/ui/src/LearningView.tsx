@@ -87,6 +87,7 @@ function Quiz({ entry, session }: { entry: Reading; session?: FlomoSession }) {
 }
 
 function Reader({ entry, session, open }: { entry: Reading; session?: FlomoSession; open: (id: string) => void }) {
+  const readImage = useMemo(() => session?.readImage.bind(session), [session])
   return <article className="lr-paper">
     <div className="lr-meta">{session ? entry.day : '预览样刊'}　·　{entry.domain}　·　约 {Math.max(1, Math.ceil(entry.body.length / 300))} 分钟</div>
     <h2>{entry.title}</h2>
@@ -94,7 +95,7 @@ function Reader({ entry, session, open }: { entry: Reading; session?: FlomoSessi
       <span>{entry.concept}</span>
       {session && <button className="lr-link" onClick={() => open(entry.memo.id)}>打开原笔记 ↗</button>}
     </div>
-    <div className="fl-memo-body"><MarkdownBody content={entry.body} /></div>
+    <div className="fl-memo-body"><MarkdownBody content={entry.body} readImage={readImage} /></div>
     {!!entry.quiz.length && <Quiz entry={entry} session={session} />}
   </article>
 }
@@ -163,7 +164,8 @@ function Week({ entries, choose }: { entries: Reading[]; choose: (id: string) =>
 export function LearningView({ active, memos, session, open }: {
   active: boolean; memos: readonly Memo[]; session: FlomoSession; open: (id: string) => void
 }) {
-  const inbox = useInbox(session)
+  const inbox = useInbox(session, active)
+  const enabled = inbox.connected || inbox.id
   const [today, setToday] = useState(() => dayOf(new Date()))
   const [tab, setTab] = useState<Tab>('今日阅读')
   const [settings, setSettings] = useState(false)
@@ -192,7 +194,7 @@ export function LearningView({ active, memos, session, open }: {
       <div className="lr-tabs">{tabs.map(name => <button key={name} aria-pressed={tab === name}
         onClick={() => { setTab(name); setSelected(''); setPreview(false) }}>{name}</button>)}</div>
       <button className="lr-link" aria-expanded={settings} onClick={() => setSettings(!settings)}>
-        {settings ? '收起设置' : '收件设置'} {inbox.id && !settings ? '●' : ''}</button>
+        {settings ? '收起设置' : '推送设置'} {enabled && !settings ? '●' : ''}</button>
     </div>
     {settings && <InboxControls session={session} inbox={inbox} />}
     {inbox.status && <div role="status" className="lr-status">{inbox.status}</div>}
@@ -208,11 +210,11 @@ export function LearningView({ active, memos, session, open }: {
         <section className="lr-cover">
           <CoverArt />
           <div className="lr-meta">{today.replaceAll('-', ' / ')}　·　每日一篇</div>
-          <h2>{inbox.id ? '今天的文章还在路上' : '每天，读懂一个陌生概念'}</h2>
-          <p>{inbox.id ? '网页打开并解锁时，会自动收取 Codex 已生成的文章。' :
+          <h2>{enabled ? '今天的文章还在路上' : '每天，读懂一个陌生概念'}</h2>
+          <p>{enabled ? '手机或电脑解锁后，今天的图文会自动归档到这里。' :
             '从熟悉的问题出发，去另一个学科找答案。读完后，用三道题检验自己的理解。'}</p>
           {!settings && <div className="lr-actions">
-            {inbox.id ? <button className="fl-button fl-button-primary" disabled={inbox.busy} onClick={inbox.sync}>立即收取</button>
+            {enabled ? <button className="fl-button fl-button-primary" disabled={inbox.busy} onClick={inbox.sync}>检查更新</button>
               : <InboxControls session={session} inbox={inbox} />}
           </div>}
         </section>

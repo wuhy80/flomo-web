@@ -33,7 +33,8 @@ export {
   LEARNING_FORMAT, LEARNING_LIMIT, RATINGS, lessonDay, lessonMemo, parseLesson, readingOf,
   readings, recentReadings, validLessonDay, withReflection,
 } from './learning.ts'
-export type { Lesson, Question, Rating, Reading, Reflection } from './learning.ts'
+export type { Illustration, Lesson, Question, Rating, Reading, Reflection } from './learning.ts'
+export { CHANNEL_FILE, parseChannel, registerReader, readerKey, decryptEdition } from './learning-delivery.ts'
 
 export { nextTodoDate, occurrenceDate, todoLinks, sourceRow, validRepeat } from './todo-schedule.ts'
 export {

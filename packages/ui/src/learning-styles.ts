@@ -44,6 +44,8 @@ export const learningStyles = `
 .lr-paper .fl-memo-body .fl-md-h { margin:1.6em 0 .6em; font-size:19px; }
 .lr-paper .fl-memo-body .fl-quote { background:var(--flomo-bg-sunken); color:inherit; padding:14px 18px; border-left:3px solid #84b79e; }
 .lr-paper .fl-memo-body a { font-size:14px; }
+.lr-paper .fl-memo-body img.fl-md-img { width:auto; max-width:100%; max-height:none; border-radius:10px; margin:18px auto 6px; }
+.lr-paper .fl-memo-body .fl-para:has(.fl-md-img) + .fl-para { color:var(--flomo-text-soft); font-size:13px; line-height:1.7; margin-bottom:22px; }
 .lr-question { margin:22px 0; line-height:1.75; }
 .lr-question textarea,.lr-root input[type=search] { font:inherit; font-size:14px; padding:10px 12px; border:1px solid var(--flomo-border-strong); background:var(--flomo-bg-sunken); color:inherit; border-radius:7px; }
 .lr-question textarea { margin-top:9px; display:block; width:100%; resize:vertical; }
