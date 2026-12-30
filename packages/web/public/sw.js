@@ -1,126 +1,66 @@
 /**
- * flomo-sim service worker: the app shell, offline.
- *
- * The data layer already reads from a local cache of the ciphertext, but that
- * only helps if the page itself loads — so without this, "offline support" means
- * nothing. This is the other half.
- *
- * The strategy is deliberately conservative, because a bad service worker is
- * sticky and its failure mode is an app that looks broken:
- *
- * - **Navigations are network-first.** An online visitor always gets fresh HTML,
- *   so a stale worker can never pin someone to an old build. The cache is only
- *   reached when the network fails.
- * - **Hashed assets are cache-first.** Vite content-hashes their filenames, so a
- *   given URL's bytes never change; there is nothing to go stale.
- * - **Cross-origin requests are never touched.** The vault lives behind
- *   `api.github.com`, and caching API responses here would fight the core's own
- *   cache and produce confusing stale reads. Those requests go straight to the
- *   network, un-intercepted.
- * - **Non-GET is never touched.**
- *
- * This file is copied verbatim from `public/`, so it cannot carry a build hash.
- * Bump CACHE_NAME when the strategy changes; `activate` deletes every other
- * cache, which is also the escape hatch if a bad shell ever gets cached.
+ * Vite embeds the exact static entry document in this worker. Navigation can
+ * return it without a network round trip. The browser checks for new workers
+ * independently, and a new document only goes live with its matching assets.
  */
+const BUILD = null
+const scope = new URL(self.registration.scope)
+const prefix = 'flomo-shell:' + scope.pathname + ':'
+const cacheName = prefix + BUILD.version
+const assetUrl = path => new URL(path, scope).href
 
-/** Bump this when the caching strategy changes, not on every build. */
-const CACHE_NAME = 'flomo-shell-v2'
-
-/**
- * Fetched at install so a cold offline start has something to serve.
- *
- * The icons are deliberately absent: they are read by the platform when the app
- * is installed, not by the page, and the browser caches them itself. Precaching
- * them would slow every install to no benefit.
- */
-const SHELL_URLS = ['./', './index.html', './manifest.webmanifest']
-
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    (async () => {
-      const cache = await caches.open(CACHE_NAME)
-      // Best effort: a missing manifest must not fail the whole install.
-      await Promise.allSettled(SHELL_URLS.map((url) => cache.add(url)))
-      // Take over immediately rather than waiting for every tab to close, so a
-      // fix can actually reach a user who is stuck.
-      await self.skipWaiting()
-    })(),
-  )
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(cacheName)
+    // addAll commits atomically. A missing file or full disk leaves the
+    // previous worker in control, including on a slow or interrupted deploy.
+    await cache.addAll(BUILD.assets.map(assetUrl))
+    await self.skipWaiting()
+  })())
 })
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      const names = await caches.keys()
-      await Promise.all(
-        names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name)),
-      )
-      await self.clients.claim()
-    })(),
-  )
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    await self.clients.claim()
+    const names = await caches.keys()
+    await Promise.all(names.filter(name =>
+      (name.startsWith(prefix) && name !== cacheName) || /^flomo-shell-v[12]$/.test(name)
+    ).map(name => caches.delete(name)))
+  })())
 })
 
-/**
- * Whether this request belongs to the app shell at all.
- * @param {Request} request - the request.
- * @param {URL} url - its parsed URL.
- * @returns {boolean} true when the worker may handle it.
- */
-function owns(request, url) {
-  if (request.method !== 'GET') return false
-  if (url.origin !== self.location.origin) return false
-  return true
-}
-
-/**
- * Whether a URL names a content-hashed build asset.
- * @param {URL} url - the parsed URL.
- * @returns {boolean} true when the bytes at this URL can never change.
- */
-function isHashedAsset(url) {
-  return /\/assets\/.+-[A-Za-z0-9_-]{8,}\./.test(url.pathname)
-}
-
-/**
- * Try the network, fall back to the cache, then to the shell.
- * @param {Request} request - the request.
- * @returns {Promise<Response>} the response.
- */
-async function networkFirst(request) {
-  const cache = await caches.open(CACHE_NAME)
+async function cachedAsset(request) {
+  let cache
   try {
-    const response = await fetch(request)
-    if (response.ok) await cache.put(request, response.clone())
-    return response
-  } catch (error) {
-    const cached = await cache.match(request, { ignoreSearch: true })
+    cache = await caches.open(cacheName)
+    const cached = await cache.match(request)
     if (cached) return cached
-    const shell =
-      (await cache.match('./index.html')) ?? (await cache.match('./')) ?? null
-    if (shell !== null) return shell
-    throw error
-  }
-}
+  } catch { /* Storage unavailable. Try the online file. */ }
 
-/**
- * Serve from the cache when possible, filling it from the network otherwise.
- * @param {Request} request - the request.
- * @returns {Promise<Response>} the response.
- */
-async function cacheFirst(request) {
-  const cache = await caches.open(CACHE_NAME)
-  const cached = await cache.match(request)
-  if (cached !== undefined) return cached
   const response = await fetch(request)
-  if (response.ok) await cache.put(request, response.clone())
+  if (response.ok && cache) {
+    try { await cache.put(request, response.clone()) } catch { /* Best effort for lazy chunks. */ }
+  }
   return response
 }
 
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url)
-  if (!owns(event.request, url)) return
-
-  const navigate = event.request.mode === 'navigate'
-  event.respondWith(navigate || !isHashedAsset(url) ? networkFirst(event.request) : cacheFirst(event.request))
+self.addEventListener('fetch', event => {
+  const request = event.request
+  if (request.method !== 'GET') return
+  const url = new URL(request.url)
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return
+  const path = url.pathname.slice(scope.pathname.length)
+  if (request.mode === 'navigate' && (path === '' || path === 'index.html')) {
+    // Keep OAuth and share-target parameters in the address bar for the app
+    // to consume. Never use those URLs as Cache Storage keys or fetch them.
+    event.respondWith(new Response(BUILD.html, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    }))
+    return
+  }
+  if (url.search) return
+  if (/^assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?)$/.test(path) ||
+      path === 'manifest.webmanifest' || path === 'favicon-32.png' || path === 'apple-touch-icon.png') {
+    event.respondWith(cachedAsset(request))
+  }
 })

@@ -212,13 +212,13 @@ try {
     check(false, 'sw.js is readable', 'missing from the build output')
   }
 
-  const listMatch = /SHELL_URLS\s*=\s*\[([^\]]*)\]/.exec(swSource)
-  const shell =
-    listMatch === null
-      ? []
-      : [...(listMatch[1] ?? '').matchAll(/'([^']+)'/g)].map((match) => match[1])
-
-  check(shell.length > 0, 'sw.js declares a shell to precache')
+  const build = JSON.parse(/^const BUILD = (.+)$/m.exec(swSource)?.[1] ?? 'null')
+  const shell = build?.assets ?? []
+  check(build?.html === html, 'the worker serves this exact build of index.html')
+  check(shell.length > 0 && shell.includes(entry), 'the worker precaches the app entry')
+  for (const url of refs.filter(ref => /\.(js|css)$/.test(ref))) {
+    check(shell.includes(url), `startup dependency is available offline: ${url}`)
+  }
   for (const url of shell) {
     const response = await fetch(new URL(url, `${base}/`))
     check(response.ok, `precached shell URL resolves: ${url}`, `HTTP ${response.status}`)

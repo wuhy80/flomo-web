@@ -15,9 +15,35 @@
     <!-- iOS ignores the manifest's icons and reads this one instead. -->
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>flomo</title>
+    <style>
+      html, body, #root { height: 100%; margin: 0; padding: 0; }
+      body { background: #fff; overscroll-behavior-y: none; }
+      #root { display: flex; }
+      #boot { margin: auto; text-align: center; color: #626c69; font: 14px/1.7 system-ui, sans-serif; }
+      #boot strong { display: block; color: #18a058; font-size: 22px; margin-bottom: 8px; }
+      #boot button { color: #12724a; background: none; border: 0; cursor: pointer; font: inherit; text-decoration: underline; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot" role="status">
+        <strong>flomo</strong>
+        <span>正在打开笔记…</span>
+        <button type="button" hidden>重新加载</button>
+        <noscript>请启用 JavaScript 后重新打开。</noscript>
+      </div>
+    </div>
+    <script>
+      // Give a slow first visit a visible retry path before the app bundle runs.
+      setTimeout(function () {
+        const boot = document.getElementById('boot')
+        if (!boot) return
+        boot.querySelector('span').textContent = '页面加载较慢，请检查网络。'
+        const retry = boot.querySelector('button')
+        retry.hidden = false
+        retry.onclick = function () { location.reload() }
+      }, 10000)
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

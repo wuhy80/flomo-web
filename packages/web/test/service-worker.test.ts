@@ -8,8 +8,8 @@
  * asserted.
  *
  * The decisions worth pinning are the ones that protect the user:
- * navigations go to the network first (a stale worker must never pin someone to
- * an old build), cross-origin requests are left alone (the vault lives behind
+ * navigation uses the installed entry without a network round trip, and a broken
+ * update cannot take over. Cross-origin requests are left alone (the vault lives behind
  * api.github.com and must not be cached here), and non-GET is never touched.
  */
 
@@ -22,6 +22,13 @@ import { describe, it } from 'node:test'
 
 const swPath = join(dirname(dirname(fileURLToPath(import.meta.url))), 'public', 'sw.js')
 const ORIGIN = 'https://flomo.test'
+const scope = ORIGIN + '/flomo-web/'
+const build = {
+  version: 'demo',
+  html: '<html><script type="module" src="./assets/index-abc12345.js"></script></html>',
+  assets: ['./assets/index-abc12345.js', './assets/main-abcdef12.css'],
+}
+const cacheName = 'flomo-shell:/flomo-web/:demo'
 
 /** The subset of `Request` the worker reads. */
 interface FakeRequest {
@@ -55,13 +62,13 @@ class FakeCache {
     this.doFetch = doFetch
   }
 
-  /**
-   * @param url - the URL to fetch and store.
-   */
-  async add(url: string): Promise<void> {
-    const response = await this.doFetch(url)
-    if (!response.ok) throw new Error(`add failed: ${url}`)
-    this.entries.set(String(url), response)
+  async addAll(urls: string[]): Promise<void> {
+    const responses = await Promise.all(urls.map(async url => {
+      const response = await this.doFetch(url)
+      if (!response.ok) throw new Error(`add failed: ${url}`)
+      return [url, response] as const
+    }))
+    for (const [url, response] of responses) this.entries.set(url, response)
   }
 
   /**
@@ -108,7 +115,7 @@ interface Worker {
  * @returns handles for driving and inspecting it.
  */
 async function loadWorker(doFetch: (input: unknown) => Promise<Response>): Promise<Worker> {
-  const source = await readFile(swPath, 'utf8')
+  const source = (await readFile(swPath, 'utf8')).replace('const BUILD = null', 'const BUILD = ' + JSON.stringify(build))
   const handlers = new Map<string, (event: never) => void>()
   const stores = new Map<string, FakeCache>()
   let skipped = false
@@ -139,7 +146,7 @@ async function loadWorker(doFetch: (input: unknown) => Promise<Response>): Promi
     fetch: doFetch,
     caches: cachesApi,
     self: {
-      location: { origin: ORIGIN },
+      registration: { scope },
       addEventListener(type: string, handler: (event: never) => void) {
         handlers.set(type, handler)
       },
@@ -231,20 +238,22 @@ describe('service worker', () => {
     await lifecycle(worker, 'install')
 
     assert.equal(worker.skippedWaiting(), true, 'a fix must be able to reach a stuck user')
-    const cache = worker.stores.get('flomo-shell-v2')
+    const cache = worker.stores.get(cacheName)
     assert.ok(cache)
     assert.deepEqual(
       [...cache.entries.keys()].sort(),
-      ['./', './index.html', './manifest.webmanifest'],
+      build.assets.map(path => new URL(path, scope).href).sort(),
     )
   })
 
-  it('deletes every other cache on activate', async () => {
+  it('only removes outdated caches owned by this app on activate', async () => {
     const net = controllableFetch()
     const worker = await loadWorker(net.impl)
     await lifecycle(worker, 'install')
     // An older shell, and a cache belonging to something else entirely.
-    worker.stores.set('flomo-shell-v0', new FakeCache(net.impl))
+    worker.stores.set('flomo-shell-v2', new FakeCache(net.impl))
+    worker.stores.set('flomo-shell:/flomo-web/:old', new FakeCache(net.impl))
+    worker.stores.set('flomo-shell:/other/:old', new FakeCache(net.impl))
     worker.stores.set('some-other-app', new FakeCache(net.impl))
 
     await lifecycle(worker, 'activate')
@@ -252,37 +261,39 @@ describe('service worker', () => {
     assert.equal(worker.claimed(), true)
     assert.deepEqual(
       [...worker.stores.keys()],
-      ['flomo-shell-v2'],
-      'the current shell survives and everything else is gone',
+      [cacheName, 'flomo-shell:/other/:old', 'some-other-app'],
     )
   })
 
-  it('serves the cached shell when an offline navigation fails', async () => {
+  it('loads navigation and entry locally without starting a network request', async () => {
     const net = controllableFetch()
     const worker = await loadWorker(net.impl)
     await lifecycle(worker, 'install')
-
+    net.calls.length = 0
     net.online(false)
-    const response = await dispatch(worker, makeRequest(`${ORIGIN}/`, 'navigate'))
-
-    assert.ok(response, 'the navigation must be answered')
-    assert.equal(await response.text(), 'body:./index.html', 'the shell is the fallback')
+    for (const url of [scope, scope + 'index.html', scope + '?code=example&state=demo', scope + '?text=test']) {
+      const response = await dispatch(worker, makeRequest(url, 'navigate'))
+      assert.equal(response?.headers.get('content-type'), 'text/html; charset=utf-8')
+      assert.equal(await response?.text(), build.html)
+    }
+    const entry = scope + 'assets/index-abc12345.js'
+    assert.equal(await (await dispatch(worker, makeRequest(entry)))?.text(), 'body:' + entry)
+    assert.deepEqual(net.calls, [])
+    assert.equal(worker.stores.get(cacheName)?.entries.size, build.assets.length)
   })
 
-  it('prefers the network for a navigation, so a stale worker cannot pin a build', async () => {
-    const net = controllableFetch()
-    const worker = await loadWorker(net.impl)
-    await lifecycle(worker, 'install')
-
-    const response = await dispatch(worker, makeRequest(`${ORIGIN}/`, 'navigate'))
-    assert.ok(response)
-    assert.equal(await response.text(), `body:${ORIGIN}/`, 'fresh HTML wins while online')
+  it('does not activate a partial update when a required asset is missing', async () => {
+    const worker = await loadWorker(async url =>
+      String(url).endsWith('.css') ? new Response('', { status: 404 }) : new Response('ok'))
+    await assert.rejects(() => lifecycle(worker, 'install'), /add failed/)
+    assert.equal(worker.skippedWaiting(), false)
+    assert.equal(worker.stores.get(cacheName)?.entries.size, 0)
   })
 
   it('serves a hashed asset from the cache without touching the network', async () => {
     const net = controllableFetch()
     const worker = await loadWorker(net.impl)
-    const asset = `${ORIGIN}/assets/index-abc12345.js`
+    const asset = `${scope}assets/lazy-abc12345.js`
 
     const first = await dispatch(worker, makeRequest(asset))
     assert.ok(first, 'the asset must be answered')
@@ -297,18 +308,15 @@ describe('service worker', () => {
     )
   })
 
-  it('treats an unhashed same-origin path as network-first', async () => {
+  it('ignores unrelated URLs and never caches query strings as asset keys', async () => {
     const net = controllableFetch()
     const worker = await loadWorker(net.impl)
-    await lifecycle(worker, 'install')
-
-    // No content hash, so its bytes can change under the same URL and the cache
-    // must never win. This is the boundary the hashed-asset regex has to get right.
-    const manifest = `${ORIGIN}/manifest.webmanifest`
-    const before = net.calls.length
-    await dispatch(worker, makeRequest(manifest))
-    await dispatch(worker, makeRequest(manifest))
-    assert.equal(net.calls.length - before, 2, 'an unhashed path is revalidated every time')
+    for (const url of [
+      ORIGIN + '/other/', scope + 'other.html', scope + 'sw.js', scope + 'assets/index-abc12345.js?x=1',
+    ]) {
+      assert.equal(await dispatch(worker, makeRequest(url, 'navigate')), undefined)
+    }
+    assert.deepEqual(net.calls, [])
   })
 
   it('never intercepts a cross-origin request', async () => {
@@ -332,21 +340,18 @@ describe('service worker', () => {
 
     const response = await dispatch(
       worker,
-      makeRequest(`${ORIGIN}/assets/index-abc12345.js`, 'cors', 'POST'),
+      makeRequest(`${scope}assets/index-abc12345.js`, 'cors', 'POST'),
     )
     assert.equal(response, undefined)
   })
 
-  it('still answers a navigation when nothing was ever cached', async () => {
+  it('serves a successful network response even when runtime caching fails', async () => {
     const net = controllableFetch()
     const worker = await loadWorker(net.impl)
-    // No install, so the shell cache is empty.
-    net.online(false)
-
-    await assert.rejects(
-      () => dispatch(worker, makeRequest(`${ORIGIN}/`, 'navigate')),
-      /fetch failed/,
-      'with no shell the failure must surface rather than be papered over',
-    )
+    const cache = new FakeCache(net.impl)
+    cache.put = async () => { throw new Error('quota') }
+    worker.stores.set(cacheName, cache)
+    const entry = scope + 'assets/other-abc12345.js'
+    assert.equal(await (await dispatch(worker, makeRequest(entry)))?.text(), 'body:' + entry)
   })
 })
