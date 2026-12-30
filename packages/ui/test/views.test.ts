@@ -84,7 +84,7 @@ describe('the view hash parameter', () => {
   }
 
   it('round-trips every parameterless view', () => {
-    for (const kind of ['todo', 'all', 'review', 'insight', 'heatmap', 'random', 'settings'] as const) {
+    for (const kind of ['todo', 'all', 'review', 'learning', 'insight', 'heatmap', 'random', 'settings'] as const) {
       const view = { kind } as FlomoView
       assert.equal(encodeViewParam(view), kind)
       assert.deepEqual(throughParams(view), view)

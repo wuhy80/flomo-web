@@ -49,6 +49,7 @@ import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-page
 import { Sidebar } from './Sidebar.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
+import { DeferredLearning } from './DeferredLearning.tsx'
 import { DeferredTodoView } from './DeferredTodoView.tsx'
 import { useTodoReminders } from './useTodoReminders.ts'
 import { MarkdownKeySettings } from './MarkdownKeySettings.tsx'
@@ -139,11 +140,12 @@ function savedLabel(iso: string | null): string {
 }
 
 /** The views the column title's dropdown offers, in flomo's order. */
-const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'review' | 'journal' | 'random' | 'settings'; label: string }> = [
+const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'review' | 'journal' | 'learning' | 'random' | 'settings'; label: string }> = [
   { kind: 'todo', label: 'TODO' },
   { kind: 'all', label: '全部笔记' },
   { kind: 'journal', label: '日记回顾' },
   { kind: 'review', label: '每日回顾' },
+  { kind: 'learning', label: '每日认知' },
   { kind: 'random', label: '随机漫步' },
   { kind: 'settings', label: '设置' },
 ]
@@ -1146,6 +1148,10 @@ export function FlomoApp({
               }}
             />
           ) : null}
+
+          {(view.kind === 'learning' || session.drafts?.preference('daily-learning-inbox', '')) && (
+            <DeferredLearning active={view.kind === 'learning'} session={session} memos={snapshot.memos} open={handleOpen} />
+          )}
 
           {view.kind === 'insight' ? (
             <InsightView

@@ -334,6 +334,10 @@ export function Sidebar({
         <NavLabel icon="✦" text="每日回顾" />
       </button>
 
+      <button {...rowProps({ kind: 'learning' })}>
+        <NavLabel icon="✧" text="每日认知" />
+      </button>
+
       <button {...rowProps({ kind: 'insight' })}>
         <NavLabel icon="◎" text="AI 洞察" />
       </button>

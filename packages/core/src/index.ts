@@ -29,6 +29,12 @@ export {
 } from './crypto.ts'
 export type { KdfParams, NewVault, Sealed } from './crypto.ts'
 
+export {
+  LEARNING_FORMAT, LEARNING_LIMIT, RATINGS, lessonDay, lessonMemo, parseLesson, readingOf,
+  readings, recentReadings, validLessonDay, withReflection,
+} from './learning.ts'
+export type { Lesson, Question, Rating, Reading, Reflection } from './learning.ts'
+
 export { nextTodoDate, occurrenceDate, todoLinks, sourceRow, validRepeat } from './todo-schedule.ts'
 export {
   calloutHeader, codeFence, codeFenceRanges, decodeTableCell, fenceDepthAt, insideInlineSpan, isInsideFence,
