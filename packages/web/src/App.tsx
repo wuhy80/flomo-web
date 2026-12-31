@@ -8,7 +8,7 @@ import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { createR2MediaStore } from '@flomo/core'
-import { FlomoApp, GitHubVaultSession, browserCacheArea, tokenDaysLeft } from '@flomo/ui'
+import { FlomoApp, GitHubVaultSession, browserCacheArea, tokenDaysLeft, type FlomoAppProps } from '@flomo/ui'
 
 import { clearConfig, configFromLogin, loadConfig, saveConfig } from './config.ts'
 import type { StorageConfig, WebConfig } from './config.ts'
@@ -31,6 +31,8 @@ import { MediaRecompress } from './MediaRecompress.tsx'
  * that the token in hand is still the useful one.
  */
 const REFRESH_MARGIN_MS = 5 * 60 * 1000
+
+declare const __FLOMO_RELEASES__: FlomoAppProps['releases']
 
 /**
  * Whether a stored token is worth renewing before use.
@@ -245,6 +247,7 @@ export function App(): React.ReactElement {
     <FlomoApp
       session={session}
       routing="hash"
+      releases={typeof __FLOMO_RELEASES__ === 'undefined' ? undefined : __FLOMO_RELEASES__}
       onResetConnection={handleResetConnection}
       tokenExpiresAt={config?.tokenExpiresAt ?? null}
       onEditConnection={() => setEditing(true)}

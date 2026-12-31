@@ -47,6 +47,7 @@ export interface SidebarProps {
    */
   todoCount?: number
   draftCount?: number
+  releaseVersion?: string
   /** Brand text shown at the top. */
   brand?: string
   /** Hide the settings row when the host owns configuration instead. */
@@ -88,6 +89,7 @@ export function Sidebar({
   diaryCount,
   todoCount,
   draftCount,
+  releaseVersion,
   brand = 'flomo',
   showSettings = true,
 }: SidebarProps): React.ReactElement {
@@ -356,6 +358,11 @@ export function Sidebar({
       <button {...rowProps({ kind: 'random' })}>
         <NavLabel icon="🎲" text="随机漫步" />
       </button>
+
+      {releaseVersion && <button {...rowProps({ kind: 'updates' })}>
+        <NavLabel icon="◴" text="版本更新" />
+        <span className="fl-nav-count">{releaseVersion}</span>
+      </button>}
 
       {tags.length > 0 ? (
         <>

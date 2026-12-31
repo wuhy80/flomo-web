@@ -28,6 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The web build generates release notes from the commit history.
+          fetch-depth: 0
 
       # No `version` input: pnpm/action-setup reads packageManager from
       # package.json, the one place that can not drift against the lockfile.

@@ -16,6 +16,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { webReleases } from './scripts/releases.ts'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -44,6 +45,9 @@ function offlineShell(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [react(), offlineShell()],
+  define: {
+    __FLOMO_RELEASES__: JSON.stringify(webReleases(fileURLToPath(new URL('../../', import.meta.url)))),
+  },
   resolve: {
     alias: {
       '@flomo/core': fileURLToPath(new URL('../core/src/index.ts', import.meta.url)),

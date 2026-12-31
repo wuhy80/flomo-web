@@ -52,6 +52,7 @@ import { Feed } from './Feed.tsx'
 import { SearchHelp } from './FeedSearch.tsx'
 import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-pages.ts'
 import { Sidebar } from './Sidebar.tsx'
+import { ReleaseNotes, releaseVersion, type DailyRelease } from './ReleaseNotes.tsx'
 import { HeatmapView } from './HeatmapView.tsx'
 import { InsightView } from './InsightView.tsx'
 import { DeferredLearning } from './DeferredLearning.tsx'
@@ -86,6 +87,8 @@ import type { FlomoSession, UnlockOptions } from './session.ts'
 export interface FlomoAppProps {
   /** The data backend. */
   session: FlomoSession
+  /** Version history bundled by the web host. */
+  releases?: readonly DailyRelease[]
   /** Brand text in the sidebar and gate. */
   brand?: string
   /** Hide the settings row when the host owns configuration. */
@@ -145,7 +148,7 @@ function savedLabel(iso: string | null): string {
 }
 
 /** The views the column title's dropdown offers, in flomo's order. */
-const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'drafts' | 'review' | 'journal' | 'learning' | 'random' | 'settings'; label: string }> = [
+const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'drafts' | 'review' | 'journal' | 'learning' | 'random' | 'updates' | 'settings'; label: string }> = [
   { kind: 'todo', label: 'TODO' },
   { kind: 'all', label: '全部笔记' },
   { kind: 'drafts', label: '草稿' },
@@ -153,6 +156,7 @@ const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'drafts' | 'review' | 'journal' 
   { kind: 'review', label: '每日回顾' },
   { kind: 'learning', label: '每日认知' },
   { kind: 'random', label: '随机漫步' },
+  { kind: 'updates', label: '版本更新' },
   { kind: 'settings', label: '设置' },
 ]
 
@@ -163,6 +167,7 @@ const VIEW_MENU: Array<{ kind: 'todo' | 'all' | 'drafts' | 'review' | 'journal' 
  */
 export function FlomoApp({
   session,
+  releases,
   brand = 'flomo',
   showSettings = true,
   renderSettingsExtra,
@@ -730,6 +735,7 @@ export function FlomoApp({
         tags={snapshot.tags}
         todoCount={activeTodoCount(snapshot.todos)}
         draftCount={savedDrafts?.length}
+        releaseVersion={releases?.[0] && releaseVersion(releases[0].day)}
         onSelect={(next) => {
           setView(next)
           setQuery('')
@@ -765,7 +771,10 @@ export function FlomoApp({
               </h1>
               {menuOpen ? (
                 <div className="fl-title-menu" role="menu" aria-label="切换视图">
-                  {VIEW_MENU.filter(item => item.kind !== 'drafts' || session.drafts).map((item) => (
+                  {VIEW_MENU.filter(item =>
+                    (item.kind !== 'drafts' || session.drafts) &&
+                    (item.kind !== 'updates' || releases?.length)
+                  ).map((item) => (
                     <button
                       key={item.kind}
                       type="button"
@@ -790,21 +799,22 @@ export function FlomoApp({
             (view.kind === 'all' ||
               view.kind === 'tag' ||
               view.kind === 'day' ||
-              view.kind === 'link') ? (
+              view.kind === 'link' ||
+              view.kind === 'updates') ? (
               <div className="fl-search" style={{ position: 'relative', width: searching ? 'min(52%, 450px)' : undefined }}>
                 <input
                   ref={searchInput}
                   type="search"
                   value={query}
-                  placeholder="搜索…"
-                  aria-label="搜索 MEMO"
+                  placeholder={view.kind === 'updates' ? '搜索版本或更新内容' : '搜索…'}
+                  aria-label={view.kind === 'updates' ? '搜索版本更新' : '搜索 MEMO'}
                   onChange={(event) => changeSearch(event.target.value)}
                 />
                 {!searching && <span className="fl-search-kbd" aria-hidden="true">
                   <kbd>Ctrl</kbd>
                   <kbd>K</kbd>
                 </span>}
-                <SearchHelp input={searchInput} change={changeSearch} />
+                {view.kind !== 'updates' && <SearchHelp input={searchInput} change={changeSearch} />}
               </div>
             ) : null}
           </div>
@@ -1198,6 +1208,8 @@ export function FlomoApp({
               />
             </>
           ) : null}
+
+          {view.kind === 'updates' && <ReleaseNotes releases={releases ?? []} query={query} />}
 
           {view.kind === 'heatmap' ? (
             <HeatmapView

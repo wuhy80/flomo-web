@@ -100,6 +100,7 @@ export type FlomoView =
   | { kind: 'heatmap' }
   /** One note at a time, drawn at random. */
   | { kind: 'random' }
+  | { kind: 'updates' }
   /** Repository and vault settings. */
   | { kind: 'settings' }
 
@@ -151,6 +152,8 @@ export function viewTitle(view: FlomoView): string {
       return '记录统计'
     case 'random':
       return '随机漫步'
+    case 'updates':
+      return '版本更新'
     case 'settings':
       return '设置'
   }
@@ -193,6 +196,7 @@ export function encodeViewParam(view: FlomoView): string | null {
     case 'insight':
     case 'heatmap':
     case 'random':
+    case 'updates':
     case 'settings':
       return view.kind
     case 'tag':
@@ -241,6 +245,7 @@ export function decodeViewParam(value: string | null): FlomoView | null {
     case 'insight':
     case 'heatmap':
     case 'random':
+    case 'updates':
     case 'settings':
       return { kind } as FlomoView
     case 'tag':

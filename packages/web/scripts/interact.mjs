@@ -1065,6 +1065,25 @@ try {
   check(await app.evaluate('window.__flomoWrites.filter(w => w.path === "todo.json").every(w => { const doc = JSON.parse(atob(JSON.parse(w.body).content)); return doc.v === 1 && !!doc.ct && !!doc.iv })'),
     'the task document uses the encrypted envelope')
 
+  await app.clickLabel('版本更新')
+  await app.waitFor('!!document.querySelector(".fl-releases details[open]")', 'release history')
+  check(await app.evaluate(`(() => {
+    const days = [...document.querySelectorAll('.fl-releases time')].map(el => el.dateTime)
+    return location.hash.includes('view=updates') && days.length > 1 &&
+      days.every((day, i) => i === 0 || days[i - 1] > day) &&
+      document.querySelectorAll('.fl-releases details[open]').length === 1 &&
+      !!document.querySelector('.fl-releases details[open] .fl-release-current')
+  })()`), 'release notes show one version per day, latest first and expanded')
+  await app.evaluate('document.querySelectorAll(".fl-releases summary")[1].click()')
+  check(await app.evaluate('document.querySelectorAll(".fl-releases details[open]").length === 2'),
+    'older release notes can be expanded')
+  await app.replaceText('.fl-search input', 'v2026.12.27')
+  await app.waitFor('document.querySelectorAll(".fl-releases details").length === 1', 'version filter')
+  check(await app.evaluate('document.querySelector(".fl-releases details[open] time")?.dateTime === "2026-12-27"'),
+    'version search expands matching release notes')
+  check(await app.evaluate('document.querySelector(".fl-releases").scrollWidth <= document.querySelector(".fl-releases").clientWidth + 1'),
+    'release notes fit the viewport')
+
   // Explicit drafts live outside the automatic recovery slot and the synced feed.
   await app.clickLabel('全部')
   await app.waitFor('!!document.querySelector(".fl-save-draft")', 'draft action')

@@ -36,6 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Group web changes since the curated archive into daily release notes.
+          fetch-depth: 0
 
       # No `version` input: pnpm/action-setup reads packageManager from
       # package.json, the one place that can not drift against the lockfile.
