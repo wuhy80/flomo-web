@@ -5,6 +5,7 @@ import { HeadingContext, LiveNotes, MarkdownBody, renderTokens } from './Markdow
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import { imageRowKeys, inlineOffset, liveCaret, liveInline, liveRange, quoteCaret } from './markdown-live.ts'
 import { changeBlock, sectionEnd, tableCell, shiftSection } from './markdown-document.ts'
+import { focusBlock } from './focus-block.ts'
 import type { LiveRow } from './markdown-live.ts'
 import { ImageSizeContext } from './ImageSize.tsx'
 import { moveImage } from './image-size.ts'
@@ -14,6 +15,7 @@ interface Props {
   diaryActions?: (line: number) => ReactNode
   paragraphActions?: (line: number) => ReactNode
   center: boolean
+  focus: boolean
   dropImage: (data: DataTransfer, at?: number) => void
   rows: LiveRow[]
   commit: (value: string, caret: number) => void
@@ -167,7 +169,7 @@ export function markdownScroller(field: HTMLTextAreaElement) {
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, dropImage, diaryActions, paragraphActions }: Props) {
+export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(12)
   const long = enabled && rows.length > 240
@@ -175,9 +177,12 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     const el = panel.current
     if (!el || !enabled) return
     const measure = () => {
-      const size = parseFloat(getComputedStyle(el).fontSize)
+      const style = getComputedStyle(el)
+      const size = parseFloat(style.fontSize)
       setColumns(Math.max(0, Math.floor((el.clientWidth - 60) / (size * 1.15))))
-      if (center) el.style.setProperty('--typewriter-pad', Math.max(0, el.clientHeight / 2 - 15) + 'px')
+      // The line being typed sits in the middle: half the panel, less half a line.
+      const line = parseFloat(style.lineHeight) || size * 1.8
+      if (center) el.style.setProperty('--typewriter-pad', Math.max(0, el.clientHeight / 2 - line / 2) + 'px')
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -223,6 +228,32 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   }, [enabled, field, sync])
   const { first, last } = liveRange(rows, cursor.from, cursor.to)
   const active = enabled && (cursor.focused || !value)
+  // Focus mode dims everything but the block being edited. Kept as a set of
+  // line numbers on the panel and resolved in CSS, so a row re-rendering and
+  // the caret moving are independent: long documents reuse most row elements.
+  const focusLines = useMemo(() => (focus && active ? new Set(focusBlock(rows, first).map(i => rows[i]!.line)) : undefined),
+    [focus, active, rows, first])
+  // Marking rows in the DOM rather than through their props: rows are reused
+  // between renders on purpose (see RenderedRow), and a moved caret must not
+  // re-render every one of them. Runs after every render — it only sets and
+  // clears an attribute, so it cannot cause one — and watches for rows that
+  // scroll in later, which a long document renders only when they are near.
+  const markFocus = useCallback(() => {
+    const el = panel.current
+    if (!el) return
+    for (const node of el.querySelectorAll<HTMLElement>('.fl-md-row')) {
+      if (focusLines?.has(Number(node.dataset.line))) node.dataset.inFocus = 'true'
+      else delete node.dataset.inFocus
+    }
+  }, [focusLines])
+  useLayoutEffect(markFocus)
+  useLayoutEffect(() => {
+    const el = panel.current
+    if (!focusLines || !el || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(markFocus)
+    observer.observe(el, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [focusLines, markFocus])
   const folded = useMemo(() => {
     const hidden = new Set<number>()
     if (folds.size) rows.forEach((row, i) => {
@@ -475,7 +506,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     if (next) { setMenu(undefined); setFolds(new Set()); commit(next.value, next.caret) }
   }
   return (
-    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-center={center}
+    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-center={center} data-focus={focusLines ? 'true' : undefined}
       onCompositionStart={e => { if (e.target === field.current) setComposing(true) }}
       onCompositionEnd={e => { if (e.target === field.current) { setComposing(false); sync() } }}
       onInput={enabled ? e => { if (e.target === field.current) sync() } : undefined}

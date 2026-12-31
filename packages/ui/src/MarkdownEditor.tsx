@@ -85,6 +85,10 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   }
   const [preview, setPreview] = useState(false)
   const [center, setCenter] = useState(() => drafts?.preference<boolean>('typewriter', false) === true)
+  // Focus: everything but the block under the caret fades. A per-editor
+  // preference like the typewriter, because it suits the long diary and not a
+  // two-line note.
+  const [focus, setFocus] = useState(() => drafts?.preference<boolean>('focus', false) === true)
   const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
   const live = inline && !preview
   const [selection, setSelection] = useState<{ top: number; x: number; start: number; end: number }>()
@@ -497,6 +501,15 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
           void drafts?.savePreference('typewriter', !center)
           field.current?.focus({ preventScroll: true })
         }}>打字机</button>}
+      {/* Only where there is something to be distracted by: a note of a few
+          lines has no other paragraphs to fade. Offered in every editor, not
+          only under 专注写作 — editing a long note is exactly when it helps. */}
+      {live && value.split('\n').length > 5 && <button type="button" aria-pressed={focus} title="淡化当前段落以外的内容"
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          setFocus(!focus)
+          void drafts?.savePreference('focus', !focus)
+          field.current?.focus({ preventScroll: true })
+        }}>专注</button>}
       {value && <button type="button" title="查找与替换 (Ctrl+F)" aria-label="查找本篇" onClick={() => search(false)}>
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 4.5 4.5"/>
@@ -562,7 +575,8 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) { select(); syncScroll(); track() } }}>
         <HeadingContext.Provider value={targets}>
           <MarkdownLive field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions} paragraphActions={paragraphActions}
-            resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}>
+            resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}
+            focus={live && focus}>
             {children}
           </MarkdownLive>
         </HeadingContext.Provider>
