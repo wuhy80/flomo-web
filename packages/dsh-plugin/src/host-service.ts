@@ -123,6 +123,15 @@ export class FlomoHostService {
    */
   private hasVault: boolean | null = null
   private error: string | null = null
+  /**
+   * Why the last save failed, until one succeeds.
+   *
+   * Kept apart from `error` because {@link FlomoHostService.apply} clears that
+   * on every action: a failed save reported through it would vanish at the
+   * next tick of a checkbox, while the notes it was meant to save stayed
+   * unsaved.
+   */
+  private saveError: string | null = null
   private recoveryCode: string | null = null
   private lastSavedAt: string | null = null
   private autoSaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -299,7 +308,7 @@ export class FlomoHostService {
       hasToken: this.token !== null,
       hasStoredPassword: false,
       memos: this.vault ? this.vault.all() : [],
-      error: this.error,
+      error: this.saveError ?? this.error,
       recoveryCode: this.recoveryCode,
       toolsRegistered: this.toolsRegistered,
       toolsError: this.toolsError,
@@ -504,20 +513,31 @@ export class FlomoHostService {
     if (this.autoSaveTimer !== null) clearTimeout(this.autoSaveTimer)
     this.autoSaveTimer = setTimeout(() => {
       this.autoSaveTimer = null
-      void this.save()
+      // Nobody awaits an auto-save. Without the catch its failure is only an
+      // unhandled rejection — which, in Node, ends the process — and the panel
+      // never learns that the notes are still unsaved. save() records the
+      // failure on the state; there is nothing left to do with it here.
+      void this.save().catch(() => undefined)
     }, AUTOSAVE_MS)
   }
 
   /**
    * Push pending shards.
    * @returns the months written.
+   * @throws when the write failed, the failure having been recorded on the state.
    */
   async save(): Promise<string[]> {
     if (!this.vault || !this.vault.hasPendingWrites) return []
-    const written = await this.vault.flush()
-    this.lastSavedAt = new Date().toISOString()
-    this.error = null
-    return written
+    try {
+      const written = await this.vault.flush()
+      this.lastSavedAt = new Date().toISOString()
+      this.error = null
+      this.saveError = null
+      return written
+    } catch (error) {
+      this.saveError = `保存失败：${describe(error)}`
+      throw error
+    }
   }
 
   /**
@@ -602,9 +622,17 @@ export class FlomoHostService {
     return corpusStats(this.memos(), this.tags().length)
   }
 
-  /** Release the auto-save timer. */
+  /**
+   * Release the auto-save timer, writing out what it was still holding.
+   *
+   * A memo added a moment before the plugin is closed exists only in memory
+   * until the debounced save runs. The web app keeps an encrypted draft as a
+   * backstop for exactly that; the host has none, so the write is simply made
+   * now. The host process normally outlives this call, so it has time to land.
+   */
   dispose(): void {
     if (this.autoSaveTimer !== null) clearTimeout(this.autoSaveTimer)
     this.autoSaveTimer = null
+    if (this.vault?.hasPendingWrites) void this.save().catch(() => undefined)
   }
 }

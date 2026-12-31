@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { describe, it, after } from 'node:test'
 
 import { memosToJson, monthOf } from '@flomo/core'
-import type { Memo } from '@flomo/core'
+import type { Memo, TextStore } from '@flomo/core'
 import { MemoryStore } from '@flomo/core/testing'
 
 import { FlomoHostService, PASSWORD_REF, TOKEN_REF } from '../src/host-service.ts'
@@ -107,6 +107,61 @@ describe('memos and shards', () => {
     await second.apply({ kind: 'configure', owner: 'me', repo: 'r', token: 't' })
     await second.apply({ kind: 'unlock', password: 'pw' })
     assert.deepEqual(second.memos().map((m) => m.content), ['第一条 #测试'])
+  })
+
+  it('reports a save that failed, and keeps reporting it until one succeeds', async () => {
+    const dir = await makeTempDir()
+    const backing = new MemoryStore()
+    let broken = false
+    const flaky: TextStore = {
+      readText: (path) => backing.readText(path),
+      listDir: (name) => backing.listDir(name),
+      writeText: async (path, text, options) => {
+        if (broken) throw new Error('写入冲突：远端文件已被其他设备修改。')
+        return backing.writeText(path, text, options)
+      },
+    }
+    const host = new FlomoHostService({
+      credentials: fakeCredentials(),
+      configPath: join(dir, 'flomo.json'),
+      createStore: () => flaky,
+    })
+    await host.ensureStarted()
+    await host.apply({ kind: 'configure', owner: 'me', repo: 'r', token: 't' })
+    await host.apply({ kind: 'create', password: 'pw' })
+
+    broken = true
+    await host.apply({ kind: 'add', content: '存不出去的笔记' })
+    const failed = await host.apply({ kind: 'save' })
+    assert.match(failed.error ?? '', /保存失败/, 'a failed save says so on the state')
+
+    // The next action replaces the error of the action before it — but a note
+    // that is still unsaved is not that action's error to replace.
+    const after = await host.apply({ kind: 'pin', id: host.memos()[0]!.id, pinned: true })
+    assert.match(after.error ?? '', /保存失败/, 'the unsaved note is still news')
+
+    broken = false
+    const saved = await host.apply({ kind: 'save' })
+    assert.equal(saved.error, null, 'and no longer news once it has landed')
+    assert.ok(backing.raw(`data/${monthOf(new Date())}.json`))
+  })
+
+  it('writes what the auto-save was still holding when it is disposed', async () => {
+    const dir = await makeTempDir()
+    const backing = new MemoryStore()
+    const { host } = await makeHost(dir, backing)
+    await host.apply({ kind: 'configure', owner: 'me', repo: 'r', token: 't' })
+    await host.apply({ kind: 'create', password: 'pw' })
+
+    await host.apply({ kind: 'add', content: '关窗前刚加的笔记' })
+    const path = `data/${monthOf(new Date())}.json`
+    assert.equal(backing.raw(path), undefined, 'the debounced save has not run yet')
+
+    host.dispose()
+    for (let i = 0; i < 100 && backing.raw(path) === undefined; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.ok(backing.raw(path), 'disposing wrote the pending memo instead of dropping it')
   })
 })
 
