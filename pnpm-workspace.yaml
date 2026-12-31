@@ -5,3 +5,11 @@ packages:
 # blocks by default. It is a build-time-only dependency of the DSH panel bundle.
 allowBuilds:
   esbuild: true
+
+# @babel/core → helper-compilation-targets asks for `semver@^6.3.1`, which the
+# lockfile had resolved to 6.3.1 — a version with a ReDoS in range parsing
+# (GHSA-rfgr-cjwv-66j6). The patched 6.3.2 satisfies that same range, but
+# `pnpm update` leaves an in-range resolution alone, so the patch is pinned here.
+# Drop this once @babel/core resolves 6.3.2 on its own.
+overrides:
+  "semver@6": 6.3.2
