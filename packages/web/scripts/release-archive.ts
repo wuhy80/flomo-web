@@ -1,14 +1,24 @@
 import type { DailyRelease } from '../../ui/src/ReleaseNotes.tsx'
 
-// First second after the last curated change (ea24981). A time boundary also
+// First second after the last curated change (276a09b). A time boundary also
 // works in forks that imported the source without the original commit IDs.
-export const collectFrom = '2026-12-30T14:58:16+08:00'
+export const collectFrom = '2026-12-31T21:36:52+08:00'
 export const archive: DailyRelease[] = [
+  { day: '2026-12-31', changes: [
+    ['新增', '「版本更新」页面按天整理更新记录，可以按版本号、日期或关键词搜索。'],
+    ['优化', '记录统计、版本历史、标签管理等页面改为用到时再加载，样式表随包压缩，首次打开需要下载的内容更少。'],
+    ['优化', '搜索大量笔记时输入保持流畅，编辑时减少草稿的重复存盘。'],
+    ['修复', '网络不稳或 GitHub 配额用尽时，保存会说明原因并提示恢复时间；多台设备同时修改时自动合并，单个月份保存失败也不影响其他内容。'],
+  ] },
   { day: '2026-12-30', changes: [
     ['新增', '快速记录可存为草稿，保留最近 7 条，支持继续编辑和一键转为笔记。'],
     ['新增', '「每日认知」支持图文阅读、自测和七日回顾，解锁后可接收并归档加密内容。'],
+    ['新增', '信息流搜索支持组合条件：空格、OR、括号、排除词、完整短语、标签和日期范围。'],
+    ['新增', '卡片正文单击即可在原位编辑，段落可以复制引用或嵌入到其他笔记。'],
     ['优化', '笔记编辑框随正文增高，行数上限和底部留白都能在设置里调整。'],
     ['优化', '表格编辑器支持最大化，滚动时表头保持可见。'],
+    ['优化', '表格支持公式汇总、框选复制、移动行列和填充序列。'],
+    ['优化', '选中文字切换格式时正确处理嵌套和半选的标记，新增中文排版清理命令。'],
     ['优化', '网页优先从本机启动，后台更新。解锁时只同步有变化的月份，已缓存的图片也能更快打开。'],
   ] },
   { day: '2026-12-27', changes: [
