@@ -18,6 +18,13 @@ on:
       - 'packages/web/**'
       - 'packages/ui/**'
       - 'packages/core/**'
+      # The build reads these too: tsconfig for emit-affecting compiler
+      # options, package.json for the build script and the pnpm pin,
+      # pnpm-workspace.yaml for dependency overrides. Without them a change
+      # here lands on main with CI green and the published site silently stale.
+      - 'tsconfig.json'
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
       - 'pnpm-lock.yaml'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
