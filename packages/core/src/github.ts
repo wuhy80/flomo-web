@@ -18,6 +18,25 @@ const API_VERSION = '2022-11-28'
 /** Soft ceiling past which the Contents API gets slow; shards should stay under it. */
 export const RECOMMENDED_MAX_BYTES = 1_000_000
 
+/** How long a read may take before the client gives up on it. */
+const READ_TIMEOUT_MS = 30_000
+
+/**
+ * Writes upload up to a megabyte of base64 and GitHub commits server-side, so
+ * they get more room than reads — but still a bound.
+ */
+const WRITE_TIMEOUT_MS = 120_000
+
+/** Pauses before the second and third attempts at a read a retry could fix. */
+const RETRY_DELAYS_MS: readonly number[] = [500, 1_500]
+
+/**
+ * The longest wait the client sits out before trying a read again. GitHub asks
+ * for far longer ones once the hourly quota is gone, and that is a case for
+ * telling the user when to come back, not for a timer.
+ */
+const MAX_RETRY_WAIT_MS = 5_000
+
 /** Any non-2xx response from GitHub. */
 export class GitHubError extends Error {
   override readonly name: string = 'GitHubError'
@@ -32,9 +51,10 @@ export class GitHubError extends Error {
    * @param message - human-readable summary.
    * @param status - the HTTP status code.
    * @param path - the repository path involved.
+   * @param options - `cause`, when this error stands in for another.
    */
-  constructor(message: string, status: number, path: string) {
-    super(message)
+  constructor(message: string, status: number, path: string, options?: ErrorOptions) {
+    super(message, options)
     this.status = status
     this.path = path
   }
@@ -48,6 +68,87 @@ export class GitHubError extends Error {
  */
 export class GitHubConflictError extends GitHubError {
   override readonly name: string = 'GitHubConflictError'
+}
+
+/**
+ * Whether a rejected request was the deadline firing rather than the network.
+ * @param error - what `fetch` rejected with.
+ * @returns true for a timeout or an abort.
+ */
+function isDeadline(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name
+  return name === 'TimeoutError' || name === 'AbortError'
+}
+
+/**
+ * Pause before trying again.
+ * @param ms - how long.
+ * @returns a promise that settles when the pause is over.
+ */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * How long GitHub asked the client to wait, when it did.
+ * @param response - the failed response.
+ * @returns the wait in milliseconds, or undefined when no header said.
+ */
+function retryAfterMs(response: Response): number | undefined {
+  const header = response.headers.get('retry-after')
+  if (header === null) return undefined
+  const seconds = Number(header)
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined
+}
+
+/**
+ * When GitHub's hourly quota comes back, in units a person reads.
+ * @param response - the 403 or 429 that carried the rate-limit headers.
+ * @returns the wait, or undefined when the headers do not describe an exhausted quota.
+ */
+function quotaWait(response: Response): string | undefined {
+  if (response.headers.get('x-ratelimit-remaining') !== '0') return undefined
+  const reset = Number(response.headers.get('x-ratelimit-reset'))
+  if (!Number.isFinite(reset)) return undefined
+  const minutes = Math.max(1, Math.round((reset * 1000 - Date.now()) / 60_000))
+  return minutes < 60 ? `${minutes} 分钟` : `${Math.round(minutes / 60)} 小时`
+}
+
+/**
+ * Send one request under a deadline.
+ *
+ * Without one, a connection that simply stops answering holds the save — and
+ * the refresh queued behind it — for as long as the browser cares to wait. The
+ * timeout turns that into an ordinary failure the callers already know how to
+ * show; for a write whose request may nonetheless have landed, it is followed
+ * by the 409 that the conflict path recovers from.
+ * @param doFetch - the fetch to use.
+ * @param url - the absolute URL.
+ * @param init - method, headers and body.
+ * @param timeout - how long to wait, in milliseconds.
+ * @param path - the repository path, for the error.
+ * @returns the response, whatever its status.
+ * @throws {GitHubError} when the deadline passed.
+ */
+async function deadline(
+  doFetch: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeout: number,
+  path: string,
+): Promise<Response> {
+  try {
+    return await doFetch(url, { ...init, signal: AbortSignal.timeout(timeout) })
+  } catch (error) {
+    if (isDeadline(error)) {
+      throw new GitHubError(
+        `请求 GitHub 超时（${Math.round(timeout / 1000)} 秒），请检查网络后重试。`,
+        0,
+        path,
+      )
+    }
+    throw error
+  }
 }
 
 /** One entry in a repository directory listing. */
@@ -99,6 +200,11 @@ export interface GitHubContentsOptions {
   apiBase?: string
   /** Injection point for tests. */
   fetchImpl?: typeof fetch
+  /**
+   * Pauses before the second and third attempts at a read that a retry could
+   * fix. Injection point for tests; the production schedule is the default.
+   */
+  retryDelays?: readonly number[]
 }
 
 /**
@@ -160,6 +266,7 @@ export class GitHubContentsStore {
   private readonly branch: string | undefined
   private readonly apiBase: string
   private readonly doFetch: typeof fetch
+  private readonly retryDelays: readonly number[]
 
   /**
    * @param options - token, repository coordinates, branch and API base.
@@ -171,6 +278,7 @@ export class GitHubContentsStore {
     this.branch = options.branch
     this.apiBase = options.apiBase ?? API_BASE
     this.doFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
+    this.retryDelays = options.retryDelays ?? RETRY_DELAYS_MS
   }
 
   /** @returns the repository coordinates as `owner/repo`. */
@@ -218,6 +326,67 @@ export class GitHubContentsStore {
   }
 
   /**
+   * Read, retrying what a retry can fix.
+   *
+   * Reads only: a write that failed may still have landed, so repeating one is
+   * the conflict path's decision rather than this layer's. A dropped
+   * connection, a 5xx or a 429 gets up to two more attempts, honouring a short
+   * `Retry-After`; the last response comes back for the caller to interpret.
+   * @param url - the absolute URL.
+   * @param path - the repository path, for errors.
+   * @param headers - request headers; defaults to {@link GitHubContentsStore.headers}.
+   * @returns the response, whatever its status.
+   */
+  private async read(
+    url: string,
+    path: string,
+    headers: Record<string, string> = this.headers(),
+  ): Promise<Response> {
+    const delays = this.retryDelays
+    for (let attempt = 0; ; attempt += 1) {
+      const last = attempt >= delays.length
+      let response: Response
+      try {
+        response = await deadline(this.doFetch, url, { headers }, READ_TIMEOUT_MS, path)
+      } catch (error) {
+        // `fetch` reports a dropped connection as a TypeError. Anything else —
+        // a deadline, an abort — already says exactly what went wrong.
+        if (last || !(error instanceof TypeError)) throw error
+        await sleep(delays[attempt] ?? 0)
+        continue
+      }
+      if (last || (response.status !== 429 && response.status < 500)) return response
+      const wait = retryAfterMs(response) ?? delays[attempt] ?? 0
+      if (wait > MAX_RETRY_WAIT_MS) return response
+      await sleep(wait)
+    }
+  }
+
+  /**
+   * The error for a failed response.
+   *
+   * GitHub's own text is kept — it is what makes a 401 or a 422 actionable —
+   * except for an exhausted quota, which GitHub phrases as a paragraph about
+   * authenticated requests rather than as a time to come back.
+   * @param response - the failed response.
+   * @param path - the repository path involved.
+   * @returns the error to throw.
+   */
+  private async failure(response: Response, path: string): Promise<GitHubError> {
+    if (response.status === 403 || response.status === 429) {
+      const wait = quotaWait(response)
+      if (wait !== undefined) {
+        return new GitHubError(
+          `GitHub API 配额已用完，约 ${wait}后恢复；未保存的修改会留在当前页面，请到时重试。`,
+          response.status,
+          path,
+        )
+      }
+    }
+    return new GitHubError(await this.describe(response), response.status, path)
+  }
+
+  /**
    * Connect-time check: one metadata read of the repository, so a wrong or
    * expired token is refused at the connect form instead of haunting the user
    * at unlock with a `Bad credentials` that looks like a password problem.
@@ -236,14 +405,13 @@ export class GitHubContentsStore {
     try {
       // The repo endpoint takes no ref: build the URL directly rather than
       // through url(), which appends the branch.
-      response = await this.doFetch(`${this.apiBase}/repos/${this.owner}/${this.repo}`, {
-        headers: this.headers(),
-      })
-    } catch {
+      response = await this.read(`${this.apiBase}/repos/${this.owner}/${this.repo}`, '')
+    } catch (error) {
       return {
         ok: false,
         reason: 'network',
-        message: '无法连接 GitHub，请检查网络后重试。',
+        // A deadline already explains itself; only a dropped connection needs the generic text.
+        message: error instanceof GitHubError ? error.message : '无法连接 GitHub，请检查网络后重试。',
       }
     }
     if (response.ok) {
@@ -280,7 +448,7 @@ export class GitHubContentsStore {
     return {
       ok: false,
       reason: 'http',
-      message: `GitHub 校验失败（HTTP ${response.status}）：${await this.describe(response)}`,
+      message: `GitHub 校验失败（HTTP ${response.status}）：${(await this.failure(response, '')).message}`,
     }
   }
 
@@ -290,13 +458,10 @@ export class GitHubContentsStore {
    * @returns the file, or `null` when it does not exist yet.
    */
   async readText(path: string): Promise<GitHubFile | null> {
-    const response = await this.doFetch(
-      this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`),
-      { headers: this.headers() },
-    )
+    const response = await this.read(this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`), path)
     if (response.status === 404) return null
     if (!response.ok) {
-      throw new GitHubError(await this.describe(response), response.status, path)
+      throw await this.failure(response, path)
     }
     const body = (await response.json()) as { content?: string; sha?: string }
     if (typeof body.content !== 'string' || typeof body.sha !== 'string') {
@@ -334,9 +499,12 @@ export class GitHubContentsStore {
     if (options.sha) payload.sha = options.sha
     if (this.branch) payload.branch = this.branch
 
-    const response = await this.doFetch(
+    const response = await deadline(
+      this.doFetch,
       `${this.apiBase}/repos/${this.owner}/${this.repo}/contents/${path}`,
       { method: 'PUT', headers: this.headers(), body: JSON.stringify(payload) },
+      WRITE_TIMEOUT_MS,
+      path,
     )
     if (response.status === 409 || response.status === 422) {
       throw new GitHubConflictError(
@@ -346,7 +514,7 @@ export class GitHubContentsStore {
       )
     }
     if (!response.ok) {
-      throw new GitHubError(await this.describe(response), response.status, path)
+      throw await this.failure(response, path)
     }
     const body = (await response.json()) as { content?: { sha?: string } }
     const sha = body.content?.sha
@@ -373,15 +541,18 @@ export class GitHubContentsStore {
     }
     if (this.branch) payload.branch = this.branch
 
-    const response = await this.doFetch(
+    const response = await deadline(
+      this.doFetch,
       `${this.apiBase}/repos/${this.owner}/${this.repo}/contents/${path}`,
       { method: 'DELETE', headers: this.headers(), body: JSON.stringify(payload) },
+      WRITE_TIMEOUT_MS,
+      path,
     )
     if (response.status === 409 || response.status === 422) {
       throw new GitHubConflictError('删除冲突：远端文件已被其他设备修改。', response.status, path)
     }
     if (!response.ok) {
-      throw new GitHubError(await this.describe(response), response.status, path)
+      throw await this.failure(response, path)
     }
   }
 
@@ -392,13 +563,14 @@ export class GitHubContentsStore {
    * @throws {GitHubError} on any non-404 failure.
    */
   async readBlob(path: string): Promise<GitHubBlob | null> {
-    const response = await this.doFetch(
+    const response = await this.read(
       this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`),
-      { headers: { ...this.headers(), Accept: 'application/vnd.github+json' } },
+      path,
+      { ...this.headers(), Accept: 'application/vnd.github+json' },
     )
     if (response.status === 404) return null
     if (!response.ok) {
-      throw new GitHubError(await this.describe(response), response.status, path)
+      throw await this.failure(response, path)
     }
     const body = (await response.json()) as { content?: string; sha?: string; encoding?: string }
     if (typeof body.sha !== 'string') {
@@ -412,13 +584,14 @@ export class GitHubContentsStore {
     // — then end up decoded as if they were the picture). The Git Blobs API is
     // keyed by the sha we already hold and always answers base64, so use that.
     if (typeof body.content !== 'string' || body.content === '' || body.encoding === 'none') {
-      const blob = await this.doFetch(
+      const blob = await this.read(
         this.url(`/repos/${this.owner}/${this.repo}/git/blobs/${body.sha}`),
-        { headers: { ...this.headers(), Accept: 'application/vnd.github+json' } },
+        path,
+        { ...this.headers(), Accept: 'application/vnd.github+json' },
       )
       if (blob.status === 404) return null
       if (!blob.ok) {
-        throw new GitHubError(await this.describe(blob), blob.status, path)
+        throw await this.failure(blob, path)
       }
       const blobBody = (await blob.json()) as { content?: string; encoding?: string }
       if (typeof blobBody.content !== 'string' || blobBody.encoding !== 'base64') {
@@ -450,15 +623,18 @@ export class GitHubContentsStore {
     if (options.sha) payload.sha = options.sha
     if (this.branch) payload.branch = this.branch
 
-    const response = await this.doFetch(
+    const response = await deadline(
+      this.doFetch,
       `${this.apiBase}/repos/${this.owner}/${this.repo}/contents/${path}`,
       { method: 'PUT', headers: this.headers(), body: JSON.stringify(payload) },
+      WRITE_TIMEOUT_MS,
+      path,
     )
     if (response.status === 409 || response.status === 422) {
       throw new GitHubConflictError('写入冲突：远端文件已被其他设备修改。', response.status, path)
     }
     if (!response.ok) {
-      throw new GitHubError(await this.describe(response), response.status, path)
+      throw await this.failure(response, path)
     }
     const body = (await response.json()) as { content?: { sha?: string } }
     const sha = body.content?.sha
@@ -472,13 +648,10 @@ export class GitHubContentsStore {
    * @returns its entries, or an empty array when the directory is absent.
    */
   async listDir(dir: string): Promise<GitHubDirEntry[]> {
-    const response = await this.doFetch(
-      this.url(`/repos/${this.owner}/${this.repo}/contents/${dir}`),
-      { headers: this.headers() },
-    )
+    const response = await this.read(this.url(`/repos/${this.owner}/${this.repo}/contents/${dir}`), dir)
     if (response.status === 404) return []
     if (!response.ok) {
-      throw new GitHubError(await this.describe(response), response.status, dir)
+      throw await this.failure(response, dir)
     }
     const body = (await response.json()) as unknown
     if (!Array.isArray(body)) {
@@ -519,21 +692,27 @@ export async function createPrivateRepo(
   options: CreateRepoOptions,
 ): Promise<{ owner: string; repo: string }> {
   const doFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
-  const response = await doFetch(`${options.apiBase ?? API_BASE}/user/repos`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${options.token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': API_VERSION,
-      'Content-Type': 'application/json',
+  const response = await deadline(
+    doFetch,
+    `${options.apiBase ?? API_BASE}/user/repos`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${options.token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': API_VERSION,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: options.name,
+        private: true,
+        auto_init: true,
+        description: 'flomo-sim encrypted memo store',
+      }),
     },
-    body: JSON.stringify({
-      name: options.name,
-      private: true,
-      auto_init: true,
-      description: 'flomo-sim encrypted memo store',
-    }),
-  })
+    WRITE_TIMEOUT_MS,
+    options.name,
+  )
   if (!response.ok) {
     let message = response.statusText
     try {

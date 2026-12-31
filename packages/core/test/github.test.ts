@@ -181,10 +181,12 @@ const github = new FakeGitHub()
 
 /**
  * Build a client pointed at the fake.
- * @param options - branch and fetch overrides.
+ * @param options - branch, fetch and retry-schedule overrides.
  * @returns the client.
  */
-function client(options: { branch?: string; fetchImpl?: typeof fetch } = {}): GitHubContentsStore {
+function client(
+  options: { branch?: string; fetchImpl?: typeof fetch; retryDelays?: readonly number[] } = {},
+): GitHubContentsStore {
   return new GitHubContentsStore({
     token: 'ghp_secret',
     owner: 'me',
@@ -192,6 +194,7 @@ function client(options: { branch?: string; fetchImpl?: typeof fetch } = {}): Gi
     apiBase: github.base,
     ...(options.branch ? { branch: options.branch } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.retryDelays ? { retryDelays: options.retryDelays } : {}),
   })
 }
 
@@ -350,6 +353,7 @@ describe('contents client', () => {
 
   it('reports an unreachable GitHub as a network problem', async () => {
     const offline = client({
+      retryDelays: [],
       fetchImpl: (async () => {
         throw new TypeError('fetch failed')
       }) as unknown as typeof fetch,
@@ -447,5 +451,174 @@ describe('contents client', () => {
     assert.equal(blob?.sha, 'sha-big', 'the sha still comes from the contents answer')
     assert.equal(urls.length, 2, 'contents JSON first, git blob second')
     assert.match(urls[1] ?? '', /\/git\/blobs\/sha-big$/)
+  })
+})
+
+describe('deadlines and retries', () => {
+  /** A response as GitHub sends one on a bad day.
+   * @param status - the status code.
+   * @param headers - any rate-limit headers.
+   * @returns the response. */
+  const failure = (status: number, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify({ message: `GitHub said ${status}` }), { status, headers })
+
+  /** The good answer to a read.
+   * @returns a 200 with a file in it. */
+  const ok = () =>
+    new Response(JSON.stringify({ content: Buffer.from('回来了').toString('base64'), sha: 'sha-1' }))
+
+  it('gives every request a deadline, and reports the deadline when it fires', async () => {
+    let calls = 0
+    const hung = client({
+      retryDelays: [0],
+      fetchImpl: ((_input: unknown, init: RequestInit) => {
+        calls += 1
+        assert.ok(init.signal instanceof AbortSignal, 'a request without a signal can hang forever')
+        // What fetch rejects with when AbortSignal.timeout fires. Waiting the
+        // real 30 s to see it would be the only alternative.
+        return Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+      }) as unknown as typeof fetch,
+    })
+
+    await assert.rejects(
+      () => hung.readText('vault.json'),
+      (error: unknown) => {
+        assert.ok(error instanceof GitHubError, 'a deadline is an ordinary GitHubError to the caller')
+        assert.equal(error.status, 0)
+        assert.match(error.message, /超时/)
+        return true
+      },
+    )
+    assert.equal(calls, 1, 'a read that already waited out its deadline is not tried again')
+  })
+
+  it('tells an exhausted quota when it comes back, in units a person reads', async () => {
+    const limited = client({
+      fetchImpl: (async () => failure(403, {
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 20 * 60),
+        'retry-after': '1200',
+      })) as unknown as typeof fetch,
+    })
+
+    await assert.rejects(
+      () => limited.readText('vault.json'),
+      (error: unknown) => {
+        assert.ok(error instanceof GitHubError)
+        assert.equal(error.status, 403)
+        assert.match(error.message, /配额/)
+        assert.match(error.message, /20 分钟/)
+        return true
+      },
+    )
+  })
+
+  it('retries a read that failed transiently, then returns the good answer', async () => {
+    let calls = 0
+    const flaky = client({
+      retryDelays: [0],
+      fetchImpl: (async () => {
+        calls += 1
+        return calls === 1 ? failure(503) : ok()
+      }) as unknown as typeof fetch,
+    })
+
+    assert.equal((await flaky.readText('vault.json'))?.text, '回来了')
+    assert.equal(calls, 2, 'one retry, then the good answer')
+  })
+
+  it('retries a dropped connection', async () => {
+    let calls = 0
+    const flaky = client({
+      retryDelays: [0],
+      fetchImpl: (async () => {
+        calls += 1
+        if (calls === 1) throw new TypeError('fetch failed')
+        return ok()
+      }) as unknown as typeof fetch,
+    })
+
+    assert.equal((await flaky.readText('vault.json'))?.sha, 'sha-1')
+    assert.equal(calls, 2)
+  })
+
+  it('honours a Retry-After GitHub actually sent', { timeout: 3_000 }, async () => {
+    let calls = 0
+    const limited = client({
+      retryDelays: [60_000],
+      fetchImpl: (async () => {
+        calls += 1
+        return calls === 1 ? failure(429, { 'retry-after': '0' }) : ok()
+      }) as unknown as typeof fetch,
+    })
+
+    // The schedule says a minute; the header says now. The test finishing
+    // inside its three-second budget is the proof of which one was used.
+    assert.equal((await limited.readText('vault.json'))?.sha, 'sha-1')
+    assert.equal(calls, 2)
+  })
+
+  it('does not sit out a long Retry-After', async () => {
+    let calls = 0
+    const limited = client({
+      fetchImpl: (async () => {
+        calls += 1
+        return failure(429, { 'retry-after': '120' })
+      }) as unknown as typeof fetch,
+    })
+
+    await assert.rejects(
+      () => limited.readText('vault.json'),
+      (error: unknown) => error instanceof GitHubError && error.status === 429,
+    )
+    assert.equal(calls, 1, 'two minutes of silence is the user’s to spend, not the client’s')
+  })
+
+  it('surfaces the last failure once its retries are spent', async () => {
+    let calls = 0
+    const broken = client({
+      retryDelays: [0, 0],
+      fetchImpl: (async () => {
+        calls += 1
+        return failure(500)
+      }) as unknown as typeof fetch,
+    })
+
+    await assert.rejects(
+      () => broken.readText('vault.json'),
+      (error: unknown) => error instanceof GitHubError && error.status === 500,
+    )
+    assert.equal(calls, 3, 'the first attempt plus two retries')
+  })
+
+  it('never retries a write on its own', async () => {
+    let calls = 0
+    const broken = client({
+      retryDelays: [0, 0],
+      fetchImpl: (async () => {
+        calls += 1
+        return failure(503)
+      }) as unknown as typeof fetch,
+    })
+
+    await assert.rejects(
+      () => broken.writeText('a.json', 'x', { message: 'flomo: seed' }),
+      (error: unknown) => error instanceof GitHubError && error.status === 503,
+    )
+    assert.equal(calls, 1, 'a write that failed may still have landed; repeating it is the conflict path’s call')
+  })
+
+  it('does not retry a 4xx that says what is wrong', async () => {
+    let calls = 0
+    const denied = client({
+      retryDelays: [0, 0],
+      fetchImpl: (async () => {
+        calls += 1
+        return failure(401)
+      }) as unknown as typeof fetch,
+    })
+
+    await assert.rejects(() => denied.readText('vault.json'), GitHubError)
+    assert.equal(calls, 1, 'a bad token is not going to become a good one in two seconds')
   })
 })
