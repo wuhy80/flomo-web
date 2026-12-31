@@ -117,6 +117,10 @@ mock 的 `PUT` 不再丢弃请求体，而是记到 `window.__flomoWrites` —�
 
 ## 坑
 
+> 第 6、7、9、10 条记的是**公司开发电脑**的环境（PowerShell 5.1、沙箱、透明加密、网络）。
+> 在个人电脑上它们不成立，或者不一定成立：shell 是 Git Bash，源码落盘就是明文。
+> 其余各条和机器无关。
+
 ### 1. 样式表是模板字符串 —— 注释里不能有反引号
 
 `packages/ui/src/styles.ts` 把整份 CSS 放在一个模板字符串里（这样两个宿主注入方式
@@ -179,7 +183,7 @@ DSH 自己的 `defineTool` **还会展开 `{ type: 'json' }` 这个 output 简�
 所以 `@deepseek-ai/dsh-tools` 是**惰性导入 + try/catch**：拿不到就降级成自备实现，
 代价只是工具，不是整个插件。
 
-### 6. 本机 shell 是 Windows PowerShell 5.1，不是 pwsh 7
+### 6. 公司电脑的 shell 是 Windows PowerShell 5.1，不是 pwsh 7
 
 - 不支持 `&&`、`??`、三元 `? :`
 - `Set-Content` **按 ANSI 写** —— 用它改含中文的源码会**全部变成乱码**（犯过一次，
@@ -198,9 +202,12 @@ DSH 自己的 `defineTool` **还会展开 `{ type: 'json' }` 这个 output 简�
 **但插件自己注册的路由不需要** —— 它们只要求回环 + 同源标记。这就是插件路由可以被
 `Invoke-WebRequest` 直接检查的原因，也是为什么诊断信息应该放在插件自己的状态路由里。
 
-### 9. 这台机器上有透明加密（DLP），`.ts` / `.js` / `.css` 落盘会被加密
+### 9. 公司开发电脑上有透明加密（DLP），`.ts` / `.js` / `.css` 落盘会被加密
 
-写 `.ts` 文件后，**git 和 harness 的读取工具看到的是密文**（`%TSD-Header-###%`
+**个人电脑上没有这回事**：源码不管用什么工具写，落盘都是明文，这一整节可以跳过。
+下面留作在公司电脑上开发时的说明。
+
+在公司电脑上写 `.ts` 文件后，**git 和 harness 的读取工具看到的是密文**（`%TSD-Header-###%`
 开头，长度补齐到 4096 的整数倍），而 `node` / `tsc` 看到的是明文。表现是：
 
 - `read` / `edit` 工具报 `binary file`，`git diff` 显示 `Bin 14878 -> 24576 bytes`
@@ -216,7 +223,7 @@ DSH 自己的 `defineTool` **还会展开 `{ type: 'json' }` 这个 output 简�
 
 三条规矩：
 
-1. **源码用文件工具写，不要用 shell 写。** harness 的 `write` / `edit` 落盘是明文
+1. **在公司电脑上，源码用文件工具写，不要用 shell 写。** harness 的 `write` / `edit` 落盘是明文
    （实测 `git hash-object` 与 `dotnet` 哈希一致），而 `[IO.File]::WriteAllBytes`、
    `Set-Content`、`Out-File` 写出来是密文。
 2. **发现某文件被加密了，别用 shell 修。** 用临时索引 + `git checkout-index`
@@ -228,7 +235,7 @@ DSH 自己的 `defineTool` **还会展开 `{ type: 'json' }` 这个 output 简�
    git -c core.autocrlf=false checkout-index -f -- <path>
    Remove-Item Env:\GIT_INDEX_FILE
    ```
-3. **提交前自查**：下面这条命令应当输出 `same=True`。不一致就是密文。
+3. **在公司电脑上提交前自查**：下面这条命令应当输出 `same=True`。不一致就是密文。
    ```powershell
    $b=[IO.File]::ReadAllBytes($f)
    $h=[Text.Encoding]::ASCII.GetBytes("blob $($b.Length)`0")
@@ -236,9 +243,9 @@ DSH 自己的 `defineTool` **还会展开 `{ type: 'json' }` 这个 output 简�
    $d -eq (git hash-object --no-filters -- $f).Trim()
    ```
 
-### 10. 这台机器到 github.com 的 HTTPS 被 TLS 层拖慢，SSH 正常
+### 10. 公司电脑到 github.com 的 HTTPS 被 TLS 层拖慢，SSH 正常
 
-实测（同一时刻、同一台机器）：
+实测（公司电脑，同一时刻）：
 
 | 目标 | TCP 443 | 实际 HTTP / 握手 | 稳定性 |
 |---|---|---|---|
