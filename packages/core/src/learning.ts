@@ -43,6 +43,7 @@ export function lessonDay(memo: Pick<Memo, 'tags'>): string | undefined {
     const day = tag.slice(5).replaceAll('/', '-')
     if (validLessonDay(day) && tag === '每日认知/' + day.replaceAll('-', '/')) return day
   }
+  return undefined
 }
 
 function record(value: unknown): Record<string, unknown> {

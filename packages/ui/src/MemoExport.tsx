@@ -37,11 +37,12 @@ function Picture({ url, alt, readImage }: { url: string; alt: string; readImage?
 type Output = { blob?: Blob; pages: number; missing: number }
 
 function shareImage(blob: Blob, name: string) {
-  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return undefined
   try {
     const data = { files: [new File([blob], name, { type: blob.type })] }
     if (navigator.canShare(data)) return data
   } catch { /* Browser policy can disable file sharing. Saving is still available. */ }
+  return undefined
 }
 
 export function MemoExport({ memo, outline, readImage, type, close, fragment }: Props) {

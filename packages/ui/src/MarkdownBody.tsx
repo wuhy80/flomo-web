@@ -10,9 +10,7 @@
  */
 
 import type * as React from 'react'
-import { Fragment, createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react'
-
-import type { KeyboardEvent, MouseEvent } from 'react'
+import { Fragment, createContext, useCallback, useContext, useId, useMemo, useState } from 'react'
 
 import { calloutHeader, headingLabel, parseBlocks, quoteParts, readNodeRef, tokenizeInline, wikiAnchor, wikiEmbed, wikiExcerpt } from '@flomo/core'
 import type { InlineToken, ListItem, Memo } from '@flomo/core'

@@ -87,9 +87,10 @@ export function wikiAnchor(line: string) {
 }
 
 export function wikiEmbed(line: string) {
-  if (!/^ {0,3}!\[\[[^\[\]\n]+\]\]\s*$/.test(line)) return
+  if (!/^ {0,3}!\[\[[^\[\]\n]+\]\]\s*$/.test(line)) return undefined
   const token = tokenizeInline(line.trim().slice(1))[0]
   if (token?.type === 'link' && token.value) return token
+  return undefined
 }
 
 export function wikiParagraphs(content: string) {

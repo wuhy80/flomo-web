@@ -108,14 +108,15 @@ export function canReceive(session: FlomoSession, signal: AbortSignal) {
 // Only enrich an exact, unedited text edition. Preserve the entire feedback
 // suffix, and never change a memo with an open draft or user-written content.
 function originalEdition(session: FlomoSession, issue: Lesson) {
-  if (!issue.illustrations?.length) return
+  if (!issue.illustrations?.length) return undefined
   const bare = lessonMemo(issue)
   const memo = session.getSnapshot().memos.find(m => m.id === bare.id)
-  if (!memo || session.drafts?.get('memo:' + bare.id) || memo.editorMode === 'outline') return
+  if (!memo || session.drafts?.get('memo:' + bare.id) || memo.editorMode === 'outline') return undefined
   const feedback = readingOf(memo)?.feedback
   if (memo.content === bare.content || (feedback && memo.content === withReflection(readingOf(bare)!, feedback))) {
     return { memo, suffix: memo.content.slice(bare.content.length) }
   }
+  return undefined
 }
 
 export async function archiveLessons(session: FlomoSession, issues: Lesson[], signal: AbortSignal,

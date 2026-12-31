@@ -51,9 +51,10 @@ export function hasFormula(rows: readonly (readonly string[])[]) {
 
 function numeric(source: string) {
   const s = source.trim()
-  if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s)) return
+  if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s)) return undefined
   const value = Number(s.replaceAll(',', ''))
   if (Number.isFinite(value)) return value
+  return undefined
 }
 
 /** Compute a separate display matrix. Cells being edited and saved always use

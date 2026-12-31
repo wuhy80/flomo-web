@@ -10,7 +10,7 @@ const continuation = /^(?: {4}| {0,3}\t)/
  * definitions whose text starts on a later line. */
 function readDefinition(line: string, at: number, get: (index: number) => string | undefined) {
   const match = definition.exec(line)
-  if (!match) return
+  if (!match) return undefined
   const body = match[2]!
   const lines = body ? [body] : []
   let first = at
@@ -32,6 +32,7 @@ function readDefinition(line: string, at: number, get: (index: number) => string
     end = index
   }
   if (lines.length) return { label: match[1]!, text: lines.join('\n'), first, column, end }
+  return undefined
 }
 
 export function liveFootnotes(rows: readonly LiveRow[]) {

@@ -45,4 +45,5 @@ export function repeatedTopic(lesson: Lesson, history: readonly TopicRecord[]) {
       return { record, reason: '正文与往期高度相似' }
     }
   }
+  return undefined
 }

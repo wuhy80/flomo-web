@@ -105,6 +105,7 @@ export function cardCaret(element: HTMLElement, rows: LiveRow[], x: number, y: n
   }
   const row = rows.find(r => r.line === line)
   if (row) return hit(element, row, x, y)
+  return undefined
 }
 
 function hit(element: HTMLElement, row: LiveRow, x: number, y: number) {

@@ -464,7 +464,7 @@ function TodoRow({
   onCancelSubQuick: () => void
   handlers: TodoHandlers
 }): React.ReactElement {
-  const { onToggle, onRemove, onUpdate, onAdd } = handlers
+  const { onToggle, onUpdate, onAdd } = handlers
   const done = todo.completedAt !== undefined
   const children = todo.children ?? []
   const hasChildren = children.length > 0

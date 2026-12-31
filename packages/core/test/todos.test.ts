@@ -668,7 +668,7 @@ describe('vault tree operations', () => {
     const store = new MemoryStore()
     const { vault } = await openVault(store)
     const a = vault.addTodo('迁移 Node 版本')
-    const b = vault.addTodo('时序分析')
+    vault.addTodo('时序分析')
     const c = vault.addTodo('检查 influx')
 
     vault.moveTodoUnder(c.id, a.id)
