@@ -16,9 +16,12 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { webReleases } from './scripts/releases.ts'
+import { build as esbuildBuild } from 'esbuild'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
+
+import { webReleases } from './scripts/releases.ts'
+import { cssMinifier, minifyStyles } from '../ui/minify-styles.mjs'
 
 /** Bind navigation HTML to the entry files it references. The browser checks
  * sw.js for updates in the background, even when navigation was fully local. */
@@ -42,9 +45,26 @@ function offlineShell(): Plugin {
   }
 }
 
+/** The stylesheet is a string inside a TypeScript module — see README, "一个刻意的设计" —
+ * so no CSS pipeline ever sees it and it ships with its comments and indentation.
+ * In the production build, minify it in place; the source file stays as it is. */
+function minifiedStyles(): Plugin {
+  const stylesheet = fileURLToPath(new URL('../ui/src/styles.ts', import.meta.url)).replace(/\\/g, '/')
+  const minify = cssMinifier({ build: esbuildBuild })
+  return {
+    name: 'flomo-minify-styles',
+    apply: 'build',
+    enforce: 'pre',
+    async transform(code, id) {
+      if (id.replace(/\\/g, '/').split('?')[0] !== stylesheet) return null
+      return { code: await minifyStyles(code, minify), map: null }
+    },
+  }
+}
+
 export default defineConfig({
   base: './',
-  plugins: [react(), offlineShell()],
+  plugins: [react(), offlineShell(), minifiedStyles()],
   define: {
     __FLOMO_RELEASES__: JSON.stringify(webReleases(fileURLToPath(new URL('../../', import.meta.url)))),
   },

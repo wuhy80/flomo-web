@@ -24,6 +24,8 @@ import { fileURLToPath } from 'node:url'
 
 import * as esbuild from 'esbuild'
 
+import { cssMinifier, minifyStyles } from '../ui/minify-styles.mjs'
+
 const here = dirname(fileURLToPath(import.meta.url))
 const pkg = JSON.parse(await readFile(resolve(here, 'package.json'), 'utf8'))
 const watch = process.argv.includes('--watch')
@@ -116,12 +118,29 @@ const wrapPlugin = {
   },
 }
 
+/** The stylesheet minification the web build runs, for the panel bundle.
+ * Production only: a watch build should show the CSS as it is written. */
+const minifyStylesPlugin = watch ? undefined : {
+  name: 'flomo-minify-styles',
+  setup(build) {
+    const stylesheet = resolve(here, '../ui/src/styles.ts').replace(/\\/g, '/')
+    const minify = cssMinifier(esbuild)
+    build.onLoad({ filter: /[/\\]ui[/\\]src[/\\]styles\.ts$/ }, async ({ path }) => {
+      if (path.replace(/\\/g, '/') !== stylesheet) return null
+      return { contents: await minifyStyles(await readFile(path, 'utf8'), minify), loader: 'ts' }
+    })
+  },
+}
+
+/** The plugins the browser half builds with. */
+const clientPlugins = [...(minifyStylesPlugin ? [minifyStylesPlugin] : []), wrapPlugin]
+
 async function main() {
   await mkdir(lib, { recursive: true })
 
   if (watch) {
     const hostCtx = await esbuild.context(hostOptions)
-    const clientCtx = await esbuild.context({ ...clientOptions, plugins: [wrapPlugin] })
+    const clientCtx = await esbuild.context({ ...clientOptions, plugins: clientPlugins })
     await hostCtx.watch()
     await clientCtx.watch()
     console.log('[flomo] watching for changes…')
@@ -129,7 +148,7 @@ async function main() {
   }
 
   await esbuild.build(hostOptions)
-  await esbuild.build({ ...clientOptions, plugins: [wrapPlugin] })
+  await esbuild.build({ ...clientOptions, plugins: clientPlugins })
   console.log('[flomo] build complete: lib/index.js, lib/client.js')
 }
 
