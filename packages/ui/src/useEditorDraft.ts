@@ -47,7 +47,9 @@ export function useEditorDraft(
     }
     const entry = { value: text, base: base.current, ...(editorMode ? { editorMode } : {}) }
     setStatus(capture ? '正在备份输入…' : '正在保存草稿…')
-    void drafts.put(slot, entry).then((ok) => {
+    // Paused, not immediate: see EditorDrafts.backup. The entry itself is live
+    // at once, so restoring, conflict checks and the discard guard all read it.
+    drafts.backup(slot, entry, (ok) => {
       if (drafts.get(slot) !== entry) return
       if (capture) setStatus(ok ? '输入已自动备份' : '输入仅保留在当前页面')
       else setStatus(ok ? '草稿已存本机' : '草稿仅保留在当前页面')

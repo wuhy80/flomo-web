@@ -4,12 +4,19 @@
  * The body is rendered from the core tokenizer, so a `#tag` or a `[[link]]` here
  * is guaranteed to be exactly what the tag index and the link resolver saw.
  *
+ * Memoised on purpose. A page holds up to a hundred cards, and without this
+ * every one of them re-rendered — re-tokenising every block — for each
+ * keystroke in the search box and every other unrelated state change in the
+ * shell. Everything a card depends on from outside arrives as a prop: the memo,
+ * the handlers, the draft store. So it renders when one of those changes, and
+ * not otherwise.
+ *
  * @module @flomo/ui/MemoItem
  */
 
 import type * as React from 'react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode, ModeIcon } from './EditorMode.tsx'
@@ -91,7 +98,7 @@ function AttachedImage({
   return <ZoomableImage className="fl-memo-image" src={src} alt="笔记附件" />
 }
 
-export function MemoItem({
+export const MemoItem = memo(function MemoItem({
   readOnly,
   recyclable,
   drafts,
@@ -615,4 +622,4 @@ export function MemoItem({
       ) : null}
     </article>
   )
-}
+})

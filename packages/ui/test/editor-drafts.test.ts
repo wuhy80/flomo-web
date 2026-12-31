@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 
 import { FlomoVault, MemoryCacheArea } from '@flomo/core'
 import { MemoryStore } from '@flomo/core/testing'
-import { EditorDrafts, emptyDiary, memoModeSlot } from '../src/editor-drafts.ts'
+import { BACKUP_PAUSE_MS, EditorDrafts, emptyDiary, memoModeSlot } from '../src/editor-drafts.ts'
 import { diaryTemplate, withTemplate } from '../src/outline-settings.ts'
 
 const entry = { value: '最新内容 #私密', base: '原来的文字' }
@@ -207,6 +207,77 @@ describe('encrypted editor drafts', () => {
     await Promise.all([first, other])
     assert.deepEqual(area.keys().map((key) => area.getItem(key)), ['new-ciphertext'])
     assert.equal(drafts.get('capture'), entry)
+  })
+
+  it('backs a draft up once typing pauses, not on every keystroke', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const area = new MemoryCacheArea()
+    const drafts = new EditorDrafts(area, 'me/data')
+    let seals = 0
+    await drafts.load({
+      sealDraft: async (slot, text) => { seals += 1; return vault.sealDraft(slot, text) },
+      openDraft: (slot, data) => vault.openDraft(slot, data),
+    }, [])
+
+    const results: boolean[] = []
+    for (const text of ['一', '一二', '一二三']) {
+      drafts.backup('capture', { value: text, base: '' }, (ok) => results.push(ok))
+    }
+    assert.equal(drafts.get('capture')?.value, '一二三', 'the live entry never waits')
+    assert.equal(seals, 0, 'nothing is sealed while the typing continues')
+
+    await new Promise((resolve) => setTimeout(resolve, BACKUP_PAUSE_MS + 50))
+    assert.equal(seals, 1, 'one seal for three keystrokes')
+    assert.deepEqual(results, [true], 'and only the newest revision reports back')
+    await drafts.load(vault, [])
+    assert.equal(drafts.get('capture')?.value, '一二三')
+  })
+
+  it('writes a paused backup out at once when the page goes away or the session closes', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const drafts = new EditorDrafts(new MemoryCacheArea(), 'me/data')
+    let seals = 0
+    const counted = {
+      sealDraft: async (slot: string, text: string) => { seals += 1; return vault.sealDraft(slot, text) },
+      openDraft: (slot: string, data: string) => vault.openDraft(slot, data),
+    }
+    await drafts.load(counted, [])
+
+    drafts.backup('memo:1', { value: '切走标签页前的输入', base: '' })
+    drafts.flushBackups()
+    assert.equal(seals, 1, 'flushing does not wait for the pause')
+
+    drafts.backup('memo:2', { value: '关窗前的输入', base: '' })
+    drafts.close()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    await drafts.load(vault, [])
+    assert.equal(drafts.get('memo:1')?.value, '切走标签页前的输入')
+    assert.equal(drafts.get('memo:2')?.value, '关窗前的输入', 'closing the session wrote the paused backup out')
+  })
+
+  it('lets a submit supersede a paused backup, and a discard drop one', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const area = new MemoryCacheArea()
+    const drafts = new EditorDrafts(area, 'me/data')
+    let seals = 0
+    await drafts.load({
+      sealDraft: async (slot, text) => { seals += 1; return vault.sealDraft(slot, text) },
+      openDraft: (slot, data) => vault.openDraft(slot, data),
+    }, [])
+
+    drafts.backup('capture', { value: '刚输入', base: '' })
+    await drafts.put('capture', { value: '刚输入', base: '', submitted: { id: 'm1', content: '刚输入' } })
+    drafts.backup('memo:2', { value: '放弃的输入', base: '' })
+    drafts.discard('memo:2')
+
+    await new Promise((resolve) => setTimeout(resolve, BACKUP_PAUSE_MS + 50))
+    assert.equal(seals, 1, 'the submit’s write alone; neither paused write ran')
+    assert.equal(area.keys().length, 1, 'one key in storage')
+    await drafts.load(vault, [])
+    // A reload hands an unacknowledged submit back as a plain draft, as before.
+    assert.deepEqual(drafts.get('capture'), { value: '刚输入', base: '' })
+    assert.equal(drafts.get('memo:2'), undefined)
   })
 
   it('recovers an interrupted submit but never restores a confirmed one', async () => {

@@ -2,9 +2,12 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { emptyDiary } from './editor-drafts.ts'
-import { History } from './History.tsx'
 import type { HistoryProps } from './History.tsx'
 import { presets, templateBook, templateIndex, withTemplate } from './outline-settings.ts'
+import { deferredView } from './deferredView.tsx'
+
+/** Consulted rarely, and it brings the diff engine along. */
+const History = deferredView(() => import('./History.tsx'), (module) => module.History, '版本历史')
 
 interface Props {
   history?: HistoryProps

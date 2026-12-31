@@ -9,7 +9,7 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import {
   activeTodoCount,
@@ -53,13 +53,11 @@ import { SearchHelp } from './FeedSearch.tsx'
 import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-pages.ts'
 import { Sidebar } from './Sidebar.tsx'
 import { ReleaseNotes, releaseVersion, type DailyRelease } from './ReleaseNotes.tsx'
-import { HeatmapView } from './HeatmapView.tsx'
-import { InsightView } from './InsightView.tsx'
 import { DeferredLearning } from './DeferredLearning.tsx'
 import { DeferredTodoView } from './DeferredTodoView.tsx'
+import { deferredView } from './deferredView.tsx'
 import { useTodoReminders } from './useTodoReminders.ts'
 import { MarkdownKeySettings } from './MarkdownKeySettings.tsx'
-import { TagManager } from './TagManager.tsx'
 import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
 import { loadMemoEditLayout } from './memo-edit-layout.ts'
@@ -83,6 +81,12 @@ import {
 } from './views.ts'
 import type { FlomoView } from './views.ts'
 import type { FlomoSession, UnlockOptions } from './session.ts'
+
+// Reached through a deliberate click, never on the first screen: fetched the
+// first time they are shown rather than shipped to every visitor up front.
+const HeatmapView = deferredView(() => import('./HeatmapView.tsx'), (module) => module.HeatmapView, '热力图')
+const InsightView = deferredView(() => import('./InsightView.tsx'), (module) => module.InsightView, '洞察')
+const TagManager = deferredView(() => import('./TagManager.tsx'), (module) => module.TagManager, '标签管理')
 
 export interface FlomoAppProps {
   /** The data backend. */
@@ -209,7 +213,12 @@ export function FlomoApp({
     return { kind: 'all' }
   })
   const [query, setQuery] = useState('')
-  const expression = useMemo(() => compileMemoSearch(query), [query])
+  // The box shows `query` at once; the list follows at lower priority. Searching
+  // runs over every memo, and doing that in the same render as the keystroke
+  // made typing lag on a large vault. Until the deferred value catches up the
+  // list is one keystroke behind, which is what the eye expects anyway.
+  const deferredQuery = useDeferredValue(query)
+  const expression = useMemo(() => compileMemoSearch(deferredQuery), [deferredQuery])
   const [locator, setLocator] = useState<Destination>()
   const [journal, setJournal] = useState(() => journalState())
   const [fromJournal, setFromJournal] = useState(false)
@@ -222,7 +231,8 @@ export function FlomoApp({
 
   // Search terms and search-result pages stay local. Ordinary list pages can
   // be bookmarked, refreshed and revisited with the browser's Back button.
-  const changePage = (next: number, size: number, replace = false): void => {
+  // Stable, because the feed is handed it inside a memoised object.
+  const changePage = useCallback((next: number, size: number, replace = false): void => {
     if (size !== pageSize) {
       setPageSize(size)
       savePageSize(size)
@@ -236,7 +246,7 @@ export function FlomoApp({
     if (location.hash === hash) return
     if (replace) history.replaceState(null, '', hash)
     else location.hash = hash
-  }
+  }, [pageSize, routing, query])
 
   const changeSearch = (text: string): void => {
     setQuery(text)
@@ -348,11 +358,12 @@ export function FlomoApp({
 
   // Consumed once the capture box has mounted with the preset in hand.
   useEffect(() => {
-    if (composePreset === null) return
+    if (composePreset === null) return undefined
     if (!preview && snapshot.status === 'unlocked' && showsComposer(view)) {
       const timer = setTimeout(() => setComposePreset(null), 0)
       return () => clearTimeout(timer)
     }
+    return undefined
   }, [composePreset, snapshot.status, view, preview])
 
   // The title dropdown closes on any click outside it and on Escape. Both listen
@@ -651,6 +662,26 @@ export function FlomoApp({
 
   useShortcuts(handleShortcut)
 
+  // The panels below return early while the vault is locked, and hooks have to
+  // run in the same order on every pass — so everything hooked is called up
+  // here, even where only the unlocked tree reads it. (Three useMemos placed
+  // after those returns blanked the whole app the moment the vault unlocked.)
+  const lastSync = snapshot.lastSyncAt ? new Date(snapshot.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : ''
+  const listStatus = snapshot.saving ? '保存中…' : !snapshot.lastSavedAt && lastSync ? '已同步' : savedLabel(snapshot.lastSavedAt)
+  // Memoised, not built inline: a fresh object here re-rendered the feed on
+  // every pass of the shell, which is every keystroke in the search box.
+  const paging = useMemo(() => ({ page, size: pageSize, change: changePage }), [page, pageSize, changePage])
+  const feedPaging = useMemo(
+    () => ({ ...paging, status: preview ? '本机只读' : listStatus }),
+    [paging, preview, listStatus],
+  )
+  // A context value is compared by identity: a new function here re-rendered
+  // every outline editor under the provider on every pass of the shell.
+  const extractBranch = useMemo(
+    () => (preview ? null : (text: string) => { session.add(text, undefined, 'outline'); void session.save() }),
+    [preview, session],
+  )
+
   if (snapshot.status === 'probing') {
     return (
       <div className="fl-root">
@@ -709,11 +740,8 @@ export function FlomoApp({
   }
 
   const searching = query.trim().length > 0
-  const lastSync = snapshot.lastSyncAt ? new Date(snapshot.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : ''
-  const listStatus = snapshot.saving ? '保存中…' : !snapshot.lastSavedAt && lastSync ? '已同步' : savedLabel(snapshot.lastSavedAt)
   const previewMemos = preview && view.kind === 'learning' ? snapshot.memos.filter(lessonDay)
     : isDiaryView ? visible : null
-  const paging = { page, size: pageSize, change: changePage }
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
   const diaryStatus = snapshot.saving ? '同步中…'
     : snapshot.error ? '同步失败'
@@ -750,7 +778,7 @@ export function FlomoApp({
 
       {/* Same width on every view (set by .fl-main), so switching between the
           memo feed and TODO never shifts the sidebar or reflows the page. */}
-      <ExtractBranch.Provider value={preview ? null : text => { session.add(text, undefined, 'outline'); void session.save() }}>
+      <ExtractBranch.Provider value={extractBranch}>
       <main className="fl-main">
         <div className="fl-column">
           <div className="fl-column-head">
@@ -1037,7 +1065,7 @@ export function FlomoApp({
               memos={visible}
               search={expression}
               searchInput={searchInput}
-              paging={{ ...paging, status: preview ? '本机只读' : listStatus }}
+              paging={feedPaging}
 
               emptyText={
                 searching || view.kind === 'tag'

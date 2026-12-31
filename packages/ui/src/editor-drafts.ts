@@ -24,6 +24,9 @@ function validSaveTime(time: unknown): time is number {
 
 export const DIARY_SAVE_MS = 2000
 
+/** How long after the last keystroke the editor's encrypted backup is written. */
+export const BACKUP_PAUSE_MS = 400
+
 /** Save and history comparison must use the same day tag. In an unfinished
  * code block a trailing tag would be code, so put it first in that case. */
 export function diaryContent(content: string, tag: string) {
@@ -65,6 +68,10 @@ export function emptyDiary(slot: string, text: string): boolean {
 export class EditorDrafts {
   private readonly entries = new Map<string, EditorDraft>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Backups waiting for typing to pause, one per slot. */
+  private readonly backups = new Map<string, { timer: ReturnType<typeof setTimeout>; done?: (ok: boolean) => void }>()
+  /** The newest write asked for per slot. Encryption finishes out of order, so a write checks its number before it lands. */
+  private readonly writes = new Map<string, number>()
   private readonly stored = new Map<string, string>()
   private readonly area?: CacheArea
   private readonly prefix: string
@@ -101,6 +108,15 @@ export class EditorDrafts {
     }
   }
 
+  /**
+   * The page may be about to go away — hidden, closed, navigated from — and a
+   * paused backup is only in memory until then. `pagehide` and a hidden
+   * `visibilitychange` are the last moments that still run script reliably.
+   */
+  private onLeaving = (): void => {
+    if (document.visibilityState === 'hidden') this.flushBackups()
+  }
+
   private changedElsewhere(slot: string) {
     if (slot.startsWith('pref:') || !this.area) return false
     if (!this.staleSlots.has(slot) && this.area.getItem(this.prefix + slot) === (this.stored.get(slot) ?? null)) return false
@@ -125,6 +141,8 @@ export class EditorDrafts {
     this.vault = vault
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', this.onStorage)
+      window.addEventListener('pagehide', this.onLeaving)
+      document.addEventListener('visibilitychange', this.onLeaving)
       if (typeof window.BroadcastChannel === 'function') {
         this.channel = new BroadcastChannel(this.prefix)
         this.channel.onmessage = ({ data }) => {
@@ -192,6 +210,8 @@ export class EditorDrafts {
   private async refreshSavedDraft(slot: string) {
     const { area, vault, generation } = this
     if (!area || !vault) return
+    // Whatever this tab still had in flight for the slot predates the other tab's copy.
+    this.writes.delete(slot)
     const key = this.prefix + slot
     const data = area.getItem(key)
     if (data === null) {
@@ -401,22 +421,91 @@ export class EditorDrafts {
     return this.put(slot, { value: JSON.stringify(value), base: '' })
   }
 
-  /** Encryption can finish out of order. Only the latest revision may touch storage. */
+  /** Write a draft to storage now. Supersedes any paused backup of the slot. */
   async put(slot: string, draft: EditorDraft, canWrite?: () => boolean): Promise<boolean> {
     this.cancel(slot)
+    this.cancelBackup(slot)
     this.entries.set(slot, draft)
+    return this.write(slot, draft, this.nextWrite(slot), canWrite)
+  }
+
+  /**
+   * Remember a draft now and back it up once typing pauses.
+   *
+   * `put` seals and writes on every call. Called for every keystroke — which is
+   * what the editors do — that was an AES-GCM seal of the whole text plus a
+   * synchronous localStorage write and read-back per character, and a long
+   * diary can feel that on a slow phone. The in-memory entry is set at once,
+   * exactly as `put` sets it; only the encrypted copy waits, until
+   * {@link BACKUP_PAUSE_MS} after the last keystroke. Whatever needs the copy
+   * on disk sooner — a submit, the page going away, the session closing —
+   * calls {@link EditorDrafts.flushBackups}, and any `put` of the slot
+   * supersedes the paused write outright.
+   * @param slot - the editor slot.
+   * @param draft - the draft.
+   * @param done - told whether this revision reached storage, when it was still the newest.
+   */
+  backup(slot: string, draft: EditorDraft, done?: (ok: boolean) => void): void {
+    this.cancel(slot)
+    this.cancelBackup(slot)
+    this.entries.set(slot, draft)
+    const timer = setTimeout(() => {
+      this.backups.delete(slot)
+      void this.write(slot, draft, this.nextWrite(slot), undefined, done)
+    }, BACKUP_PAUSE_MS)
+    this.backups.set(slot, { timer, done })
+  }
+
+  /** Write every paused backup now. */
+  flushBackups(): void {
+    for (const [slot, paused] of this.backups) {
+      clearTimeout(paused.timer)
+      this.backups.delete(slot)
+      const draft = this.get(slot)
+      if (draft) void this.write(slot, draft, this.nextWrite(slot), undefined, paused.done)
+    }
+  }
+
+  private cancelBackup(slot: string): void {
+    clearTimeout(this.backups.get(slot)?.timer)
+    this.backups.delete(slot)
+  }
+
+  private nextWrite(slot: string): number {
+    const revision = (this.writes.get(slot) ?? 0) + 1
+    this.writes.set(slot, revision)
+    return revision
+  }
+
+  /**
+   * Seal and store one revision.
+   *
+   * Encryption finishes out of order, so a write checks afterwards that it is
+   * still the newest asked for; a discarded slot has no number left to match.
+   * The session's generation is captured too: a write flushed out by
+   * {@link EditorDrafts.close} has no session left to protect or to notify,
+   * and must not read the cleared state as "another tab wrote here".
+   */
+  private async write(
+    slot: string, draft: EditorDraft, revision: number, canWrite?: () => boolean, done?: (ok: boolean) => void,
+  ): Promise<boolean> {
+    const { area, vault, generation } = this
     const key = this.prefix + slot
-    if (!this.area || !this.vault) return false
+    const finish = (ok: boolean): boolean => {
+      done?.(ok)
+      return ok
+    }
+    if (!area || !vault) return finish(false)
     try {
-      const data = await this.vault.sealDraft(key, JSON.stringify(draft))
-      if (this.get(slot) !== draft || (canWrite && !canWrite())) return false
-      if (this.changedElsewhere(slot)) return false
-      this.area.setItem(key, data)
-      if (this.area.getItem(key) !== data) return false
-      this.stored.set(slot, data)
-      return true
+      const data = await vault.sealDraft(key, JSON.stringify(draft))
+      if (this.writes.get(slot) !== revision || (canWrite && !canWrite())) return finish(false)
+      if (generation === this.generation && this.changedElsewhere(slot)) return finish(false)
+      area.setItem(key, data)
+      if (area.getItem(key) !== data) return finish(false)
+      if (generation === this.generation) this.stored.set(slot, data)
+      return finish(true)
     } catch {
-      return false
+      return finish(false)
     }
   }
 
@@ -452,8 +541,10 @@ export class EditorDrafts {
 
   discard(slot: string): void {
     this.cancel(slot)
+    this.cancelBackup(slot)
     this.staleSlots.delete(slot)
     this.entries.delete(slot)
+    this.writes.delete(slot)
     const key = this.prefix + slot
     // Don't remove a newer draft written by a second tab.
     if (this.area && this.area.getItem(key) === this.stored.get(slot)) this.area.removeItem(key)
@@ -461,8 +552,15 @@ export class EditorDrafts {
   }
 
   close(): void {
+    // A backup paused mid-keystroke is written out before the session goes;
+    // the writes are keyed to the old generation so they still land afterwards.
+    this.flushBackups()
     this.generation++
-    if (typeof window !== 'undefined') window.removeEventListener('storage', this.onStorage)
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', this.onStorage)
+      window.removeEventListener('pagehide', this.onLeaving)
+      document.removeEventListener('visibilitychange', this.onLeaving)
+    }
     this.channel?.close()
     this.channel = undefined
     this.tabNotice = this.historyWarning = ''

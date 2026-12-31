@@ -13,9 +13,12 @@ import type { Memo, TagStat, TagTreeNode } from '@flomo/core'
 import { loadFoldedTags, saveFoldedTags } from './folded-tags.ts'
 import { Heatmap } from './Heatmap.tsx'
 import { loadPinnedTags, savePinnedTags } from './pinned-tags.ts'
-import { StatsModal } from './StatsModal.tsx'
 import { sameView } from './views.ts'
 import type { FlomoView } from './views.ts'
+import { deferredView } from './deferredView.tsx'
+
+/** Opened from one link in the footer; nothing needs it until then. */
+const StatsModal = deferredView(() => import('./StatsModal.tsx'), (module) => module.StatsModal, '统计')
 
 /**
  * Weeks of heatmap shown in the column.
