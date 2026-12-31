@@ -39,7 +39,7 @@ import {
   seal,
   CHECK_PLAINTEXT,
 } from './crypto.ts'
-import type { GitHubDirEntry, GitHubFile } from './github.ts'
+import { GitHubConflictError, GitHubError, type GitHubDirEntry, type GitHubFile } from './github.ts'
 import { EXTERNAL_MEDIA_PREFIX, isExternalMediaRef } from './r2.ts'
 import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, collectCompleted, flattenTodos, insertAfterTodoAt, reopenAncestors, TODO_FILE, updateTodoAt } from './todos.ts'
@@ -141,6 +141,47 @@ export async function readVaultFiles(
     return [month, file] as const
   })
   return { months: Object.fromEntries(pairs), todo, tags }
+}
+
+/**
+ * Reconcile two copies of one memo made on different devices.
+ *
+ * The text is whichever copy was edited last. The trash is applied on top, but
+ * only when the memo was moved there after that last edit: an edit made after
+ * the other device's delete brings the memo back, with the edit, and a delete
+ * made after the other device's edit keeps that edit in the trash for a
+ * restore to find. Ties go to the remote copy — the committed state, and on a
+ * tie usually housekeeping that leaves the timestamp alone.
+ * @param mine - this device's copy.
+ * @param remote - the other device's.
+ * @returns the copy to keep.
+ */
+function mergeMemos(mine: Memo, remote: Memo): Memo {
+  const mineEdited = Date.parse(mine.updatedAt)
+  const remoteEdited = Date.parse(remote.updatedAt)
+  const body = remoteEdited >= mineEdited ? remote : mine
+  const trashed = Math.max(mine.deletedAt ?? 0, remote.deletedAt ?? 0)
+  if (trashed > Math.max(mineEdited, remoteEdited)) return { ...body, deletedAt: trashed }
+  const active: Memo = { ...body }
+  delete active.deletedAt
+  return active
+}
+
+/**
+ * Whether a failed write says nothing about the file it was writing.
+ *
+ * Offline, a deadline, a bad token or an exhausted quota would fail the next
+ * file the same way, so a flush stops instead of waiting each one out. A
+ * conflict, an oversized shard or a malformed file is about *that* file; the
+ * others still deserve their turn.
+ * @param error - what a write threw.
+ * @returns true when the remaining writes should not be attempted.
+ */
+function aboutTheConnection(error: unknown): boolean {
+  if (error instanceof GitHubConflictError) return false
+  if (!(error instanceof GitHubError)) return true
+  const { status } = error
+  return status === 0 || status === 401 || status === 403 || status === 429 || status >= 500
 }
 
 /** Raised when a vault already exists where one was about to be created. */
@@ -1465,6 +1506,18 @@ export class FlomoVault {
    * Writes are chained so overlapping calls cannot interleave. The dirty set is
    * snapshotted up front and cleared only after a shard lands, so a failure
    * leaves the unsaved work pending rather than silently dropping it.
+   *
+   * Every file gets its own turn: a month that will not write — too large, or
+   * still contested after {@link FlomoVault.mergeRemoteShard} — no longer holds
+   * back the months after it or the checklist. Only a failure that is about the
+   * connection rather than the file stops the run early, since everything left
+   * would only fail the same way.
+   *
+   * A write that lost a race with another device is recovered from rather than
+   * reported: the remote copy is folded in and the write tried once more. Until
+   * this existed a stale sha failed every save, and every retry, until the next
+   * unlock.
+   *
    * @returns the months that were written.
    */
   async flush(): Promise<string[]> {
@@ -1480,66 +1533,32 @@ export class FlomoVault {
       // previous run already landed.
       const months = this.dirtyMonths
       const written: string[] = []
-      for (const month of months) {
-        const revision = this.dirty.get(month)
-        const inMonth = [...this.memos.values()].filter(
-          (memo) => monthOf(memo.createdAt) === month,
-        )
-        inMonth.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
-        const plain = JSON.stringify(inMonth)
-        const body = await seal(this.key, plain)
-        const shard: Shard = {
-          v: 1,
-          month,
-          iv: body.iv,
-          ct: body.ct,
-          updatedAt: new Date().toISOString(),
+      let failure: { error: unknown } | undefined
+      const attempt = async (write: () => Promise<void>): Promise<void> => {
+        if (failure !== undefined && aboutTheConnection(failure.error)) return
+        try {
+          await write()
+        } catch (error) {
+          failure ??= { error }
         }
-        const sha = await this.store.writeText(
-          `${DATA_DIR}/${month}.json`,
-          `${JSON.stringify(shard)}\n`,
-          {
-            sha: this.shardShas.get(month),
-            message: `flomo: update ${month}`,
-          },
-        )
-        this.shardShas.set(month, sha)
-        if (this.dirty.get(month) === revision) this.dirty.delete(month)
-        written.push(month)
+      }
+
+      for (const month of months) {
+        await attempt(async () => {
+          await this.writeShard(month)
+          written.push(month)
+        })
       }
 
       // The checklist lands in its own file — a ticked box never rewrites a
       // month of notes. The write joins the same chained run as the shards, so
       // overlapping flushes still cannot interleave.
-      if (this.todosDirty) {
-        const active = this.todoItems
-        const removed = this.removedTodos
-        const body = await seal(this.key, JSON.stringify([...active, ...removed]))
-        const doc: TodoDocument = {
-          v: 1,
-          iv: body.iv,
-          ct: body.ct,
-          updatedAt: new Date().toISOString(),
-        }
-        const sha = await this.store.writeText(TODO_FILE, `${JSON.stringify(doc)}\n`, {
-          sha: this.todoSha ?? undefined,
-          message: 'flomo: update todo',
-        })
-        this.todoSha = sha
-        this.todosDirty = active !== this.todoItems || removed !== this.removedTodos
-      }
+      if (this.todosDirty) await attempt(() => this.writeTodos())
 
       // The hand-added tag vocabulary, same envelope as the checklist.
-      if (this.tagsDirty) {
-        const body = await seal(this.key, JSON.stringify(this.manualTags))
-        const doc = { v: 1, iv: body.iv, ct: body.ct, updatedAt: new Date().toISOString() }
-        const sha = await this.store.writeText(TAGS_FILE, `${JSON.stringify(doc)}\n`, {
-          sha: this.tagsSha ?? undefined,
-          message: 'flomo: update tags',
-        })
-        this.tagsSha = sha
-        this.tagsDirty = false
-      }
+      if (this.tagsDirty) await attempt(() => this.writeTags())
+
+      if (failure !== undefined) throw failure.error
       return written
     }
 
@@ -1549,6 +1568,195 @@ export class FlomoVault {
       () => undefined,
     )
     return result
+  }
+
+  /**
+   * Write one month's shard, folding in another device's copy if it landed first.
+   *
+   * The dirty revision is captured before the upload, so that an edit made
+   * while it is in the air still gets a write of its own.
+   * @param month - the shard month.
+   */
+  private async writeShard(month: string): Promise<void> {
+    const revision = this.dirty.get(month)
+    const sealShard = async (): Promise<string> => {
+      const inMonth = [...this.memos.values()].filter(
+        (memo) => monthOf(memo.createdAt) === month,
+      )
+      inMonth.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
+      const body = await seal(this.key, JSON.stringify(inMonth))
+      const shard: Shard = {
+        v: 1,
+        month,
+        iv: body.iv,
+        ct: body.ct,
+        updatedAt: new Date().toISOString(),
+      }
+      return `${JSON.stringify(shard)}\n`
+    }
+    const path = `${DATA_DIR}/${month}.json`
+    const options = () => ({ sha: this.shardShas.get(month), message: `flomo: update ${month}` })
+    let sha: string
+    try {
+      sha = await this.store.writeText(path, await sealShard(), options())
+    } catch (error) {
+      if (!(error instanceof GitHubConflictError)) throw error
+      // Only a copy that opens is replaced. One that does not may be a damaged
+      // upload or not this vault's at all, so the conflict stands.
+      await this.mergeRemoteShard(month).catch((cause: unknown) => {
+        throw new GitHubConflictError(
+          `${error.message}远端内容无法读取，未覆盖。`,
+          error.status,
+          path,
+          { cause },
+        )
+      })
+      sha = await this.store.writeText(path, await sealShard(), options())
+    }
+    this.shardShas.set(month, sha)
+    if (this.dirty.get(month) === revision) this.dirty.delete(month)
+  }
+
+  /**
+   * Fold the remote copy of a month into this one, and take its sha.
+   *
+   * Another device saved this month since it was read here. Memos present on
+   * both sides are reconciled by {@link mergeMemos}; the rest are kept as they
+   * are, so nothing local is dropped: a memo the remote copy lacks is either
+   * newer than that device's last sync, or was purged from its trash after
+   * this device had deleted it too.
+   * @param month - the shard month.
+   */
+  private async mergeRemoteShard(month: string): Promise<void> {
+    const file = await this.store.readText(`${DATA_DIR}/${month}.json`)
+    if (!file) {
+      // Gone from the repository altogether: the retry recreates it.
+      this.shardShas.delete(month)
+      return
+    }
+    const plain = await openSealed(this.key, parseShard(file.text, month))
+    const remote = JSON.parse(plain) as Memo[]
+    if (!Array.isArray(remote)) throw new VaultHeaderError('分片内容无法识别。')
+    for (const memo of remote) {
+      // A memo filed under the wrong month would be re-sealed into its own
+      // month by writeShard and then never written; it is not merged at all.
+      if (monthOf(memo.createdAt) !== month) continue
+      const mine = this.memos.get(memo.id)
+      this.memos.set(memo.id, mine === undefined ? memo : mergeMemos(mine, memo))
+    }
+    this.shardShas.set(month, file.sha)
+  }
+
+  /**
+   * Write the checklist, folding in what another device added if it landed first.
+   */
+  private async writeTodos(): Promise<void> {
+    const write = async (): Promise<void> => {
+      const active = this.todoItems
+      const removed = this.removedTodos
+      const body = await seal(this.key, JSON.stringify([...active, ...removed]))
+      const doc: TodoDocument = {
+        v: 1,
+        iv: body.iv,
+        ct: body.ct,
+        updatedAt: new Date().toISOString(),
+      }
+      this.todoSha = await this.store.writeText(TODO_FILE, `${JSON.stringify(doc)}\n`, {
+        sha: this.todoSha ?? undefined,
+        message: 'flomo: update todo',
+      })
+      // A tick made while this write was in the air still needs a write of its own.
+      this.todosDirty = active !== this.todoItems || removed !== this.removedTodos
+    }
+    try {
+      await write()
+    } catch (error) {
+      if (!(error instanceof GitHubConflictError)) throw error
+      await this.mergeRemoteTodos()
+      await write()
+    }
+  }
+
+  /**
+   * Fold the tasks another device created into this checklist.
+   *
+   * A task carries no modified-at, so two devices that edited the *same* task
+   * cannot be ranked; this copy wins there, being the one the user is saving
+   * right now. What the merge does guarantee is that no task either device
+   * created disappears, and that the save lands.
+   */
+  private async mergeRemoteTodos(): Promise<void> {
+    const file = await this.store.readText(TODO_FILE)
+    this.todoSha = file?.sha ?? null
+    if (!file) return
+    const remote = parseTodoPlain(await openSealed(this.key, parseTodoDocument(file.text)))
+    const known = new Set(
+      flattenTodos([...this.todoItems, ...this.removedTodos]).map(({ todo }) => todo.id),
+    )
+    // The part of a remote task this copy does not already hold.
+    const novel = (todo: Todo): Todo | null => {
+      if (known.has(todo.id)) return null
+      known.add(todo.id)
+      if (todo.children === undefined) return todo
+      const children = todo.children.map(novel).filter((child): child is Todo => child !== null)
+      if (children.length === todo.children.length) return todo
+      if (children.length === 0) {
+        const bare = { ...todo }
+        delete bare.children
+        return bare
+      }
+      return { ...todo, children }
+    }
+    const added: Todo[] = []
+    const trashed: Todo[] = []
+    for (const todo of remote) {
+      const part = novel(todo)
+      if (part === null) continue
+      (part.removed ? trashed : added).push(part)
+    }
+    if (added.length) this.todoItems = [...this.todoItems, ...added]
+    if (trashed.length) this.removedTodos = [...this.removedTodos, ...trashed]
+  }
+
+  /**
+   * Write the hand-added tag vocabulary, merging it with another device's if it
+   * landed first. A vocabulary is a set, so the union is the merge; which
+   * device dropped a spare tag is not recoverable, and costs nothing.
+   */
+  private async writeTags(): Promise<void> {
+    const write = async (): Promise<void> => {
+      const body = await seal(this.key, JSON.stringify(this.manualTags))
+      const doc = { v: 1, iv: body.iv, ct: body.ct, updatedAt: new Date().toISOString() }
+      this.tagsSha = await this.store.writeText(TAGS_FILE, `${JSON.stringify(doc)}\n`, {
+        sha: this.tagsSha ?? undefined,
+        message: 'flomo: update tags',
+      })
+      this.tagsDirty = false
+    }
+    try {
+      await write()
+    } catch (error) {
+      if (!(error instanceof GitHubConflictError)) throw error
+      await this.mergeRemoteTags()
+      await write()
+    }
+  }
+
+  /** Take the remote vocabulary's sha, and its tags that this copy lacks. */
+  private async mergeRemoteTags(): Promise<void> {
+    const file = await this.store.readText(TAGS_FILE)
+    this.tagsSha = file?.sha ?? null
+    if (!file) return
+    const doc = JSON.parse(file.text)
+    if (doc?.v !== 1 || !isSealed(doc)) throw new VaultHeaderError('tags.json 结构无法识别。')
+    const list: unknown = JSON.parse(await openSealed(this.key, doc))
+    if (!Array.isArray(list)) return
+    for (const item of list) {
+      const key = typeof item === 'string' ? tagKey(item) : undefined
+      if (key !== undefined && !this.manualTags.some((name) => tagKey(name) === key)) {
+        this.manualTags.push(item)
+      }
+    }
   }
 
   /**
