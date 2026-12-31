@@ -15,6 +15,9 @@ export type { FlomoAppProps } from './FlomoApp.tsx'
 
 export { browserCacheArea } from './cache-area.ts'
 
+export { DEFAULT_APPEARANCE, loadAppearance } from './appearance.ts'
+export type { Appearance, LineWidth, ResolvedTheme, ThemePreference } from './appearance.ts'
+
 export { clearTrust, loadTrust, saveTrust, TRUST_DAYS } from './device-trust.ts'
 export type { DeviceTrust, TrustArea } from './device-trust.ts'
 

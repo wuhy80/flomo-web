@@ -62,6 +62,9 @@ import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
 import { loadMemoEditLayout } from './memo-edit-layout.ts'
 import { MemoEditSettings } from './MemoEditSettings.tsx'
+import { AppearanceSettings } from './AppearanceSettings.tsx'
+import { applyAppearance } from './appearance.ts'
+import { useAppearance } from './useAppearance.ts'
 import { UnlockGate } from './UnlockGate.tsx'
 import { injectFlomoStyles } from './styles.ts'
 import { GITHUB_TOKEN_URL, describeTokenExpiry } from './token-status.ts'
@@ -314,10 +317,11 @@ export function FlomoApp({
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig())
   const [memoEditLayout, setMemoEditLayout] = useState(loadMemoEditLayout)
   /** Which settings tab is showing; only ever set by clicking a tab button. */
-  const [settingsTab, setSettingsTab] = useState<'general' | 'media' | 'tags'>('general')
+  const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'media' | 'tags'>('general')
   const hasTagManager = session.addTag !== undefined && session.removeTag !== undefined
-  const settingsTabs: Array<{ id: 'general' | 'media' | 'tags'; label: string }> = [
+  const settingsTabs: Array<{ id: 'general' | 'appearance' | 'media' | 'tags'; label: string }> = [
     { id: 'general', label: '通用' },
+    { id: 'appearance', label: '外观' },
     ...(renderMediaSettings !== undefined ? [{ id: 'media' as const, label: '图片处理' }] : []),
     ...(hasTagManager ? [{ id: 'tags' as const, label: '标签管理' }] : []),
   ]
@@ -338,9 +342,14 @@ export function FlomoApp({
   const searchInput = useRef<HTMLInputElement>(null)
   const titleMenu = useRef<HTMLDivElement>(null)
 
+  const [appearance] = useAppearance()
+
   useEffect(() => {
     if (injectStyles) injectFlomoStyles()
-  }, [injectStyles])
+    // The web shell puts the appearance on the page before this bundle runs;
+    // a host that mounts the panel into its own page has only this.
+    applyAppearance(appearance)
+  }, [injectStyles, appearance])
 
   // The address bar should not keep the note: strip the fragment as soon as the
   // app has read it, so a refresh or a shared bookmark starts clean.
@@ -740,6 +749,10 @@ export function FlomoApp({
   }
 
   const searching = query.trim().length > 0
+  // Views that lay out their own width — a calendar, a chart grid, settings —
+  // keep the whole column. Everything else is the reading column.
+  const wideView = view.kind === 'todo' || view.kind === 'journal' || view.kind === 'learning' ||
+    view.kind === 'insight' || view.kind === 'heatmap' || view.kind === 'settings' || view.kind === 'updates'
   const previewMemos = preview && view.kind === 'learning' ? snapshot.memos.filter(lessonDay)
     : isDiaryView ? visible : null
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
@@ -779,7 +792,7 @@ export function FlomoApp({
       {/* Same width on every view (set by .fl-main), so switching between the
           memo feed and TODO never shifts the sidebar or reflows the page. */}
       <ExtractBranch.Provider value={extractBranch}>
-      <main className="fl-main">
+      <main className="fl-main" data-wide={wideView || undefined}>
         <div className="fl-column">
           <div className="fl-column-head">
             <div className="fl-title-wrap" ref={titleMenu}>
@@ -1445,6 +1458,15 @@ export function FlomoApp({
                   {aiSaved ? <span className="fl-recovery-hint">已保存 ✓</span> : null}
                 </div>
               </div>
+                </div>
+              ) : null}
+              {activeSettingsTab === 'appearance' ? (
+                <div
+                  role="tabpanel"
+                  id="settings-panel-appearance"
+                  aria-labelledby="settings-tab-appearance"
+                >
+                  <AppearanceSettings />
                 </div>
               ) : null}
               {activeSettingsTab === 'media' && renderMediaSettings !== undefined ? (

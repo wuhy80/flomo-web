@@ -3,7 +3,6 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#18a058" />
     <meta name="robots" content="noindex, nofollow" />
     <meta
@@ -15,13 +14,32 @@
     <!-- iOS ignores the manifest's icons and reads this one instead. -->
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>flomo</title>
+    <script>
+      // Put the theme on the page before anything is painted, from the saved
+      // preference, so that a dark setup does not flash white while the app
+      // bundle downloads. Kept in step with packages/ui/src/appearance.ts: the
+      // same storage key and the same "system" rule. The app re-applies this
+      // once it runs; this is only the head start.
+      ;(function () {
+        var dark = false
+        try {
+          var saved = JSON.parse(localStorage.getItem('flomo-sim:appearance:v1') || 'null')
+          dark = saved && saved.theme === 'dark' ||
+            (!saved || !saved.theme || saved.theme === 'system') &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches
+        } catch (e) {}
+        document.documentElement.dataset.flomoTheme = dark ? 'dark' : 'light'
+      })()
+    </script>
     <style>
       html, body, #root { height: 100%; margin: 0; padding: 0; }
-      body { background: #fff; overscroll-behavior-y: none; }
+      :root { color-scheme: light; --boot-bg: #fafafa; --boot-ink: #626c69; --boot-accent: #12724a; }
+      :root[data-flomo-theme="dark"] { color-scheme: dark; --boot-bg: #151719; --boot-ink: #a3abaa; --boot-accent: #6fd59f; }
+      body { background: var(--boot-bg); overscroll-behavior-y: none; }
       #root { display: flex; }
-      #boot { margin: auto; text-align: center; color: #626c69; font: 14px/1.7 system-ui, sans-serif; }
+      #boot { margin: auto; text-align: center; color: var(--boot-ink); font: 14px/1.7 system-ui, sans-serif; }
       #boot strong { display: block; color: #18a058; font-size: 22px; margin-bottom: 8px; }
-      #boot button { color: #12724a; background: none; border: 0; cursor: pointer; font: inherit; text-decoration: underline; }
+      #boot button { color: var(--boot-accent); background: none; border: 0; cursor: pointer; font: inherit; text-decoration: underline; }
     </style>
   </head>
   <body>

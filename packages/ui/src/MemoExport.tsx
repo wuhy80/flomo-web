@@ -152,7 +152,9 @@ export function MemoExport({ memo, outline, readImage, type, close, fragment }: 
         action === 'save' ? '下载失败，请重试。' : '当前浏览器无法完成操作，请保存到本机。')
     }
   }
-  return <dialog ref={dialog} className="fl-export" aria-label="导出笔记"
+  /* Always the light set: the sheet is printed on white, so the dialog around
+     it is too, whatever the page behind it is showing. */
+  return <dialog ref={dialog} className="fl-export fl-force-light" aria-label="导出笔记"
     onCancel={event => { event.preventDefault(); close() }}
     onKeyDown={event => event.stopPropagation()}
     onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) close() }}>

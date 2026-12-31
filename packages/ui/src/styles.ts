@@ -7,8 +7,11 @@
  * syntax highlighting here; the benefit is that there is exactly one styling
  * path to debug.
  *
- * Every colour is a custom property on `.fl-root`. The DSH panel overrides them
- * to follow the host theme, and the web app simply takes the defaults.
+ * Every colour is a custom property on `.fl-root`, and every rule uses only
+ * those — which is what makes the dark palette below a single block: it gives
+ * each token its dark value and nothing in the sheet has to be written twice.
+ * The DSH panel may override the tokens to follow the host theme, and the web
+ * app simply takes the defaults.
  *
  * @module @flomo/ui/styles
  */
@@ -18,12 +21,20 @@ export const STYLE_ELEMENT_ID = 'flomo-sim-styles'
 
 /** The complete stylesheet. */
 export const FLOMO_CSS = `
-.fl-root {
+/* The tokens, and nothing else, so that a surface can opt back into the light
+   set from inside a dark page — the export preview does, because a shared
+   image or a printed PDF is expected on white. */
+.fl-root, .fl-force-light {
   --flomo-bg: #ffffff;
   --flomo-bg-sunken: #fafafa;
   --flomo-text: #2b2b2b;
-  --flomo-text-soft: #8a8a8a;
-  --flomo-text-faint: #b8b8b8;
+  /* Secondary text is 12–13px in places, so it has to clear 4.5:1 on every
+     background it sits on — cards are white but the sidebar is on #fafafa and
+     rows hover at #f7f7f7. #666 clears all three (5.4:1 at worst); #707070
+     clears them at 4.6:1. The old #8a8a8a / #b8b8b8 pair was 3.5:1 and 2:1,
+     which is why timestamps vanished outdoors. */
+  --flomo-text-soft: #666666;
+  --flomo-text-faint: #707070;
   --flomo-border: #efefef;
   --flomo-border-strong: #e3e3e3;
   --flomo-green: #18a058;
@@ -34,11 +45,56 @@ export const FLOMO_CSS = `
   --flomo-blue-strong: #2f62d8;
   --flomo-blue-soft: #ecf2fe;
   --flomo-input-bg: #f2f2f2;
+
+  /* Fills that carry light text — the active nav row, the send button, a
+     checked box — and the light text itself. Kept apart from --flomo-green,
+     the brand green that colours links and icons, because white on #18a058 is
+     only 3.4:1; #128349 is the nearest shade that clears 4.5:1, and the two
+     read as the same green side by side. */
+  --flomo-accent: #128349;
+  --flomo-accent-hover: #0f743b;
+  --flomo-on-accent: #ffffff;
+  --flomo-danger-soft: #fdf0f3;
+  --flomo-danger-fill: #d03050;
+  --flomo-danger-fill-hover: #b4405c;
+
+  /* The soft tints: a pale background with a dark tone of the same hue. */
+  --flomo-highlight: #fff3a3;
+  --flomo-highlight-text: #8a6d00;
+  --flomo-ref-hover: #ffe566;
+  --flomo-mark-blue: #dfe9fd;
+  --flomo-warn-soft: #fdf1dd;
+  --flomo-warn-text: #b06a00;
+  --flomo-warn-box: #fff8e8;
+  --flomo-warn-strong: #8a5a00;
+  --flomo-warm-soft: #fff3df;
+  --flomo-warm-text: #945818;
+  --flomo-good-text: #107445;
+  --flomo-info-text: #305fba;
+  --flomo-heat-1: #c6e7d5;
+  --flomo-heat-2: #8ed3ae;
+  --flomo-heat-3: #47b881;
+  --flomo-chip-dark: #2b2b2b;
+
+  /* What the page shows through a dialog, and what a floating surface casts. */
+  --flomo-scrim: rgba(19, 36, 31, 0.33);
+  --flomo-scrim-strong: rgba(0, 0, 0, 0.32);
+  --flomo-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+
+  /* Reading text. The three --flomo-* the appearance puts on the document
+     are inherited; everything else is derived from them here. */
+  --flomo-size: var(--flomo-font-size, 15px);
+  --flomo-line: calc(var(--flomo-size) * var(--flomo-leading, 1.78));
+
   --flomo-radius: 10px;
   --flomo-radius-sm: 6px;
   --flomo-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
   --flomo-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+.fl-root {
 
   /* flomo centres the whole two-column block as one unit: sidebar and feed sit
      shoulder to shoulder over the grey page, and the page scrolls together.
@@ -60,9 +116,68 @@ export const FLOMO_CSS = `
   -webkit-font-smoothing: antialiased;
 }
 
+/* Dark. The attribute is put on the document by the appearance module, which
+   resolves "follow the system" itself, so the palette exists exactly once.
+   Text on card 12.6:1; secondary 6.7:1 and tertiary 4.6:1 at their worst, on
+   the hover row; white on the accent fill 4.9:1; the green 5.4:1 on its tint. */
+:root[data-flomo-theme="dark"] .fl-root:not(.fl-force-light) {
+  color-scheme: dark;
+  --flomo-bg: #202326;
+  --flomo-bg-sunken: #151719;
+  --flomo-text: #e3e6e5;
+  --flomo-text-soft: #a3abaa;
+  --flomo-text-faint: #929b9a;
+  --flomo-border: #30363a;
+  --flomo-border-strong: #3d4449;
+  --flomo-green: #3cc07a;
+  --flomo-green-soft: rgba(47, 181, 111, 0.14);
+  --flomo-hover: #272b2f;
+  --flomo-danger: #e9637c;
+  --flomo-blue: #7aa2ff;
+  --flomo-blue-strong: #9ab6ff;
+  --flomo-blue-soft: rgba(122, 162, 255, 0.14);
+  --flomo-input-bg: #2a2f33;
+  --flomo-accent: #1b8050;
+  --flomo-accent-hover: #1f8f5a;
+  --flomo-on-accent: #ffffff;
+  --flomo-danger-soft: rgba(233, 99, 124, 0.14);
+  --flomo-danger-fill: #c43c58;
+  --flomo-danger-fill-hover: #d2455f;
+  /* Tints invert: a dark wash of the hue with a bright tone of it on top. */
+  --flomo-highlight: #6a5c14;
+  --flomo-highlight-text: #f1dc82;
+  --flomo-ref-hover: #7a6914;
+  --flomo-mark-blue: #2b3d63;
+  --flomo-warn-soft: rgba(240, 170, 90, 0.14);
+  --flomo-warn-text: #f0b35c;
+  --flomo-warn-box: rgba(240, 170, 90, 0.1);
+  --flomo-warn-strong: #f5c56a;
+  --flomo-warm-soft: rgba(240, 170, 90, 0.16);
+  --flomo-warm-text: #f0b066;
+  --flomo-good-text: #6fd59f;
+  --flomo-info-text: #9db9ff;
+  --flomo-heat-1: #1d5a3b;
+  --flomo-heat-2: #2a8f5c;
+  --flomo-heat-3: #3fc281;
+  --flomo-chip-dark: #383d42;
+  --flomo-scrim: rgba(0, 0, 0, 0.6);
+  --flomo-scrim-strong: rgba(0, 0, 0, 0.65);
+  --flomo-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
 .fl-root *,
 .fl-root *::before,
 .fl-root *::after { box-sizing: border-box; }
+
+@media (prefers-reduced-motion: reduce) {
+  /* The one place that asked before was the caret. This covers the rest —
+     hovers, menus, the spinner — without having to find them one by one. */
+  .fl-root *, .fl-root *::before, .fl-root *::after {
+    transition-duration: 0.01ms;
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+  }
+}
 
 /* ── sidebar ─────────────────────────────────────────────────────────── */
 
@@ -133,14 +248,14 @@ export const FLOMO_CSS = `
 .fl-nav-item:hover { background: var(--flomo-hover); }
 
 .fl-nav-item[aria-current="true"] {
-  background: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  color: var(--flomo-on-accent);
   font-weight: 600;
 }
 
-.fl-nav-item[aria-current="true"]:hover { background: var(--flomo-green); }
+.fl-nav-item[aria-current="true"]:hover { background: var(--flomo-accent); }
 
-.fl-nav-item[aria-current="true"] .fl-nav-count { color: rgba(255, 255, 255, 0.8); }
+.fl-nav-item[aria-current="true"] .fl-nav-count { color: color-mix(in srgb, var(--flomo-on-accent) 80%, transparent); }
 
 .fl-nav-count {
   font-size: 12px;
@@ -266,6 +381,16 @@ export const FLOMO_CSS = `
 
 .fl-column {
   padding: 24px 0 120px;
+}
+
+/* The reading column. A line of more than about forty-five characters is hard
+   to find one's way back from, so notes are kept to a measure and centred in
+   the space the sidebar leaves. Views that lay out their own width — a
+   calendar, a chart grid, settings — mark the main element wide and are left
+   alone. "宽" in the appearance sets the measure to none. */
+.fl-main:not([data-wide]) > .fl-column {
+  max-width: var(--flomo-measure, 690px);
+  margin-inline: auto;
 }
 
 .fl-column-head {
@@ -406,8 +531,8 @@ export const FLOMO_CSS = `
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 15px;
-  line-height: 1.75;
+  font-size: var(--flomo-size);
+  line-height: var(--flomo-leading, 1.78);
 }
 
 .fl-composer textarea::placeholder { color: var(--flomo-text-faint); }
@@ -477,7 +602,7 @@ export const FLOMO_CSS = `
 
 .fl-aa-u { text-decoration: underline; text-underline-offset: 2px; }
 
-.fl-aa-hl { padding: 0 3px; border-radius: 3px; background: #fff3a3; }
+.fl-aa-hl { padding: 0 3px; border-radius: 3px; background: var(--flomo-highlight); }
 
 .fl-tool {
   display: flex;
@@ -548,12 +673,12 @@ export const FLOMO_CSS = `
   flex: none;
   border: 0;
   border-radius: 50%;
-  background: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  color: var(--flomo-on-accent);
   cursor: pointer;
 }
 
-.fl-send:hover { background: #14904f; }
+.fl-send:hover { background: var(--flomo-accent-hover); }
 
 .fl-send:disabled { background: var(--flomo-input-bg); color: var(--flomo-text-faint); cursor: default; }
 .fl-send:disabled:hover { background: var(--flomo-input-bg); }
@@ -627,18 +752,18 @@ export const FLOMO_CSS = `
 .fl-button:disabled:hover { background: var(--flomo-bg); }
 
 .fl-button-primary {
-  background: var(--flomo-green);
-  border-color: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  border-color: var(--flomo-accent);
+  color: var(--flomo-on-accent);
 }
 
-.fl-button-primary:hover { background: #14904f; }
-.fl-button-primary:disabled:hover { background: var(--flomo-green); }
+.fl-button-primary:hover { background: var(--flomo-accent-hover); }
+.fl-button-primary:disabled:hover { background: var(--flomo-accent); }
 
 .fl-button-ghost { border-color: transparent; color: var(--flomo-text-soft); }
 .fl-button-ghost:hover { background: var(--flomo-hover); color: var(--flomo-text); }
 .fl-button-danger { color: var(--flomo-danger); border-color: transparent; }
-.fl-button-danger:hover { background: #fdf0f3; }
+.fl-button-danger:hover { background: var(--flomo-danger-soft); }
 
 /* ── feed ────────────────────────────────────────────────────────────── */
 
@@ -654,8 +779,8 @@ export const FLOMO_CSS = `
 }
 
 .fl-memo-body {
-  font-size: 15px;
-  line-height: 1.78;
+  font-size: var(--flomo-size);
+  line-height: var(--flomo-leading, 1.78);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -696,7 +821,7 @@ ul.fl-md-list > li:has(> .fl-task) { list-style: none; margin-left: -1.4em; }
 .fl-md-list button.fl-task-box::before {
   content: ''; width: 14px; height: 14px; border: 1.5px solid var(--flomo-text-faint); border-radius: 4px;
 }
-.fl-md-list button.fl-task-box[aria-checked=true]::before { background: var(--flomo-green); border-color: var(--flomo-green); }
+.fl-md-list button.fl-task-box[aria-checked=true]::before { background: var(--flomo-accent); border-color: var(--flomo-accent); }
 .fl-md-list button.fl-task-box[aria-checked=true]::after {
   content: ''; position: absolute; top: 8px; left: 7px; width: 4px; height: 8px; border: solid white; border-width: 0 2px 2px 0;
   transform: translateY(-1px) rotate(45deg);
@@ -782,7 +907,7 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 .fl-root .fl-gallery-dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--flomo-green); }
 .fl-root .fl-image-dialog.fl-gallery-dialog footer { margin: 14px 0 0; }
 .fl-root .fl-image-dialog.fl-gallery-dialog footer button:last-child {
-  background: var(--flomo-green); color: white; margin-left: auto; padding-inline: 14px;
+  background: var(--flomo-accent); color: var(--flomo-on-accent); margin-left: auto; padding-inline: 14px;
 }
 .fl-gallery-dialog small { color: var(--flomo-text-soft); }
 .fl-image-size {
@@ -795,7 +920,7 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 }
 .fl-root .fl-image-size > button, .fl-root .fl-image-size .fl-size-badge {
   position: absolute; display: grid; place-items: center; color: white; border-radius: 6px;
-  margin: 0; padding: 0; background: #163229c9; border: 0; opacity: 0; transition: opacity .12s;
+  margin: 0; padding: 0; background: color-mix(in srgb, var(--flomo-accent) 85%, transparent); border: 0; opacity: 0; transition: opacity .12s;
   box-shadow: 0 1px 5px #0002;
 }
 .fl-root .fl-image-size .fl-size-handle {
@@ -832,7 +957,10 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 .fl-root .fl-block-menu { flex-wrap: wrap; max-width: calc(100% - 26px); }
 .fl-root .fl-block-menu button:disabled { opacity: .45; cursor: default; }
 .fl-md-live[data-center=true] { padding-block: var(--typewriter-pad, 0); }
-.fl-journal, .fl-archive, .fl-walk {
+/* Focus mode. Rows inside the block being edited carry data-in-focus from the
+   editor; every other row steps back. Dimmed, not hidden: the shape of the
+   text is what tells the writer how much is left. */
+.fl-md-live[data-focus="true"] .fl-md-row:not([data-in-focus="true"]) { opacity: 0.26; transition: opacity .18s; }.fl-journal, .fl-archive, .fl-walk {
   background: var(--flomo-bg); border: 1px solid var(--flomo-border); border-radius: 12px;
   padding: 18px 22px; margin-bottom: 16px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere;
 }
@@ -918,7 +1046,7 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 .fl-root [data-keyboard=true] .fl-memo-edit-bar {
   position: fixed; z-index: 30; left: 0; width: 100%; bottom: var(--flomo-kb); background: var(--flomo-bg); padding: 6px;
 }
-.fl-root :is(.fl-image-dialog,.fl-history)::backdrop { background: #13241f55; }
+.fl-root :is(.fl-image-dialog,.fl-history)::backdrop { background: var(--flomo-scrim); }
 .fl-root :is(.fl-image-dialog,.fl-history) :is(header,footer,label) {
   display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 6px 0;
 }
@@ -1003,7 +1131,7 @@ del { color: var(--flomo-text-faint); }
 
 /* flomo's highlight: a warm yellow band behind the text. */
 .fl-md-mark {
-  background: #fff3a3;
+  background: var(--flomo-highlight);
   color: inherit;
   padding: 0 2px;
   border-radius: 3px;
@@ -1124,7 +1252,7 @@ del { color: var(--flomo-text-faint); }
 }
 
 .fl-memo-tag:hover {
-  background: #dfe9fd;
+  background: var(--flomo-mark-blue);
   color: var(--flomo-blue-strong);
 }
 
@@ -1135,14 +1263,14 @@ del { color: var(--flomo-text-faint); }
   padding: 1px 7px;
   margin: 0 1px;
   border-radius: 999px;
-  background: #fff3a3;
-  color: #8a6d00;
+  background: var(--flomo-highlight);
+  color: var(--flomo-highlight-text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
-.fl-memo-ref:hover { background: #ffe566; }
+.fl-memo-ref:hover { background: var(--flomo-ref-hover); }
 
 /* A [[link]] is prose that happens to be navigable, so it reads as emphasis
    rather than as a tag: green and underlined on hover, not grey. */
@@ -1237,7 +1365,7 @@ del { color: var(--flomo-text-faint); }
 .fl-memo-menu-item-danger,
 .fl-memo-menu-item-danger:hover { color: var(--flomo-danger); background: transparent; }
 
-.fl-memo-menu-item-danger:hover { background: #fdf0f3; }
+.fl-memo-menu-item-danger:hover { background: var(--flomo-danger-soft); }
 
 .fl-memo-menu-divider {
   border: 0;
@@ -1269,8 +1397,8 @@ del { color: var(--flomo-text-faint); }
   border-radius: var(--flomo-radius-sm);
   padding: 8px 10px;
   font: inherit;
-  font-size: 15px;
-  line-height: 1.75;
+  font-size: var(--flomo-size);
+  line-height: var(--flomo-leading, 1.78);
   resize: none;
   /* Past the cap the draft scrolls: the rail stays subtle but is visible, so
      a long note shows that there is more below the fold. */
@@ -1459,12 +1587,12 @@ del { color: var(--flomo-text-faint); }
 .fl-root [data-keyboard=true] .fl-outline-tools { flex-wrap: nowrap; white-space: nowrap; overflow-x: auto; }
 .fl-root [data-keyboard=true] :is(.fl-md-live,.fl-outline-body) { max-height: var(--flomo-work-height); scroll-padding-bottom: 50px; }
 .fl-md-plain, .fl-md-plain .fl-md-clip { display: contents; }
-.fl-md-plain textarea { display: block; line-height: 1.78; tab-size: 2; }
+.fl-md-plain textarea { display: block; line-height: var(--flomo-leading, 1.78); tab-size: 2; }
 .fl-composer:not(.fl-composer-tall) .fl-md-plain textarea { max-height: 320px; }
 .fl-md-live {
   position: relative; overflow: auto; min-height: 150px; max-height: 320px; padding: 2px;
   cursor: text; scrollbar-width: thin; overflow-anchor: none; color: var(--flomo-text);
-  font: 15px/27px var(--flomo-font); tab-size: 2;
+  font: var(--flomo-size)/var(--flomo-leading, 1.8) var(--flomo-font); tab-size: 2;
 }
 .fl-composer-tall .fl-md-live, .fl-composer[data-writing=true] .fl-md-live { height: 70vh; max-height: 70vh; }
 .fl-memo-edit .fl-md-live {
@@ -1504,7 +1632,7 @@ del { color: var(--flomo-text-faint); }
 .fl-md-measure { visibility: hidden; pointer-events: none; user-select: none; }
 .fl-md-clip[data-inline=true] .fl-md-measure[data-start] { position: absolute; inset: 0; }
 .fl-root .fl-md-clip[data-inline=true] textarea { opacity: 0; pointer-events: none; }
-.fl-md-inline { position: relative; white-space: pre-wrap; cursor: text; min-height: 27px; }
+.fl-md-inline { position: relative; white-space: pre-wrap; cursor: text; min-height: var(--flomo-line, 27px); }
 .fl-md-inline:not(.fl-md-h) { font: inherit; }
 .fl-md-row > .fl-quote[data-alert] { margin-block: 3px; }
 .fl-md-inline.fl-md-h { margin: 0; padding: 4px 0; }
@@ -1522,7 +1650,7 @@ del { color: var(--flomo-text-faint); }
 .fl-md-prefix, .fl-root .fl-md-live .fl-md-clip textarea {
   position: absolute; top: 0; left: 0; overflow: hidden; background: transparent; border-radius: 0;
 }
-.fl-md-row { display: flow-root; min-height: 27px; font-size: inherit; line-height: inherit; }
+.fl-md-row { display: flow-root; min-height: var(--flomo-line, 27px); font-size: inherit; line-height: inherit; }
 .fl-md-row > :is(.fl-md-h, .fl-md-list, .fl-quote, .fl-code, .fl-md-table),
 .fl-md-row .fl-md-list > li { margin-block: 0; }
 .fl-md-row > .fl-md-h { padding: 4px 0; }
@@ -1546,7 +1674,7 @@ del { color: var(--flomo-text-faint); }
   font: 14px/1.5 var(--flomo-font); margin: auto; border: 1px solid var(--flomo-border);
   border-radius: 14px; box-shadow: 0 15px 55px #142a2426; max-height: 88dvh;
 }
-.fl-command-panel::backdrop { background: #142a243d; }
+.fl-command-panel::backdrop { background: var(--flomo-scrim); }
 .fl-command-panel header, .fl-command-panel footer {
   display: flex; align-items: center; gap: 10px; padding: 11px 15px; justify-content: space-between;
   border-bottom: 1px solid var(--flomo-border);
@@ -1736,7 +1864,7 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-outline-check:hover input[type=checkbox] { border-color: var(--flomo-green); }
 .fl-outline-check input[type=checkbox]:checked {
-  background-color: var(--flomo-green); border-color: var(--flomo-green);
+  background-color: var(--flomo-accent); border-color: var(--flomo-accent);
 }
 .fl-outline-check input[type=checkbox]:checked::after {
   content: ''; width: 4px; height: 8px; border: solid white; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
@@ -1801,7 +1929,7 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-day-actions button:disabled { opacity: .45; cursor: default; }
 .fl-day-actions .fl-day-primary, .fl-day-actions .fl-day-primary:enabled:hover {
-  background: var(--flomo-green); color: white;
+  background: var(--flomo-accent); color: var(--flomo-on-accent);
 }
 .fl-day-panel { padding: 10px 12px; background: var(--flomo-bg-sunken); border-radius: 8px; margin-bottom: 10px; overflow-wrap: anywhere; }
 .fl-day-panel strong, .fl-day-check { color: var(--flomo-text); }
@@ -1927,11 +2055,11 @@ del { color: var(--flomo-text-faint); }
 .fl-releases li + li { margin-top: 10px; }
 .fl-release-current, .fl-release-kind {
   flex: none; border-radius: 5px; padding: 1px 7px; font-size: 12px; line-height: 20px;
-  background: var(--flomo-green-soft); color: #107445;
+  background: var(--flomo-green-soft); color: var(--flomo-good-text);
 }
 .fl-release-kind { margin-top: 1px; }
-.fl-release-kind[data-kind="优化"] { background: var(--flomo-blue-soft); color: #305fba; }
-.fl-release-kind[data-kind="修复"] { background: #fff3df; color: #945818; }
+.fl-release-kind[data-kind="优化"] { background: var(--flomo-blue-soft); color: var(--flomo-info-text); }
+.fl-release-kind[data-kind="修复"] { background: var(--flomo-warm-soft); color: var(--flomo-warm-text); }
 @media (max-width: 540px) {
   .fl-releases details { margin-left: 0; }
   .fl-releases details::before, .fl-releases details::after { display: none; }
@@ -1976,18 +2104,26 @@ del { color: var(--flomo-text-faint); }
 .fl-composer-tools .fl-indent { padding: 0; }
 
 @media (max-width: 720px), (pointer: coarse) {
+  /* One row that scrolls sideways, the way a phone toolbar does. This was a
+     ten-column grid, which put the eleventh tool on a second line and took
+     that height from the text above the keyboard. Tools keep a fixed box so
+     the row has something steady to scroll, and the next one peeks in at the
+     edge to say so. */
   .fl-composer-bar .fl-composer-tools, .fl-memo-edit-bar .fl-composer-tools {
     width: 100%;
-    display: grid;
-    grid-template-columns: repeat(10, minmax(0, 1fr));
-    gap: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
+  .fl-composer-tools::-webkit-scrollbar { display: none; }
   .fl-composer-tools .fl-tool-divider { display: none; }
-  .fl-composer-tools .fl-tool { width: 100%; height: 38px; padding: 0; }
+  .fl-composer-tools .fl-tool { flex: none; width: 36px; height: 38px; padding: 0; justify-content: center; }
   .fl-composer-tools .fl-tool svg { width: 17px; height: 17px; }
   .fl-composer-bar .fl-composer-side { width: 100%; justify-content: flex-end; }
   .fl-composer-side .fl-draft-status, .fl-memo-edit-bar .fl-draft-status { margin-right: auto; }
-  .fl-composer textarea, .fl-memo-edit textarea { font-size: 16px; }
+  /* Below 16px iOS zooms the page on focus, so a smaller reading size is
+     not followed into the fields on a phone. */
+  .fl-composer textarea, .fl-memo-edit textarea { font-size: max(16px, var(--flomo-size)); }
 }
 
 /* ── empty / states ──────────────────────────────────────────────────── */
@@ -2014,7 +2150,7 @@ del { color: var(--flomo-text-faint); }
   color: var(--flomo-text-soft);
 }
 
-.fl-notice-error { background: #fdf0f3; color: var(--flomo-danger); }
+.fl-notice-error { background: var(--flomo-danger-soft); color: var(--flomo-danger); }
 
 /* A notice's buttons live in their own cluster so several can sit on one side. */
 .fl-notice-actions {
@@ -2094,7 +2230,7 @@ a.fl-button {
   margin-bottom: 12px;
   padding: 8px 11px;
   border-radius: var(--flomo-radius-sm);
-  background: #fdf0f3;
+  background: var(--flomo-danger-soft);
   color: var(--flomo-danger);
   font-size: 12.5px;
   line-height: 1.6;
@@ -2150,19 +2286,19 @@ a.fl-button {
   margin-bottom: 12px;
   padding: 9px 11px;
   border-radius: var(--flomo-radius-sm);
-  background: #fff8e8;
-  color: #8a5a00;
+  background: var(--flomo-warn-box);
+  color: var(--flomo-warn-strong);
   font-size: 12.5px;
   line-height: 1.65;
 }
 
 .fl-gate-submit-danger {
   border-color: transparent;
-  background: var(--flomo-danger);
-  color: #fff;
+  background: var(--flomo-danger-fill);
+  color: var(--flomo-on-accent);
 }
 
-.fl-gate-submit-danger:hover:not(:disabled) { background: #b4405c; }
+.fl-gate-submit-danger:hover:not(:disabled) { background: var(--flomo-danger-fill-hover); }
 
 /* The "this browser only" escape hatches: separated so they never read as part
    of the normal way in. */
@@ -2225,7 +2361,7 @@ a.fl-button {
   border-radius: var(--flomo-radius);
 }
 
-.fl-card-lg .fl-memo-body { font-size: 16px; }
+.fl-card-lg .fl-memo-body { font-size: calc(var(--flomo-size) + 1px); }
 
 .fl-review-note { margin-bottom: 18px; font-size: 13px; color: var(--flomo-text-soft); }
 
@@ -2282,8 +2418,8 @@ a.fl-button {
 }
 
 .fl-todo-head-add:hover {
-  background: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  color: var(--flomo-on-accent);
   transform: scale(1.05);
 }
 
@@ -2313,8 +2449,8 @@ a.fl-button {
 
 .fl-todo-section-dot[data-tone="overdue"] { background: var(--flomo-danger); }
 .fl-todo-section-dot[data-tone="today"] { background: var(--flomo-green); }
-.fl-todo-section-dot[data-tone="upcoming"] { background: #b06a00; }
-.fl-todo-section-dot[data-tone="someday"] { background: #c9c9ce; }
+.fl-todo-section-dot[data-tone="upcoming"] { background: var(--flomo-warn-text); }
+.fl-todo-section-dot[data-tone="someday"] { background: var(--flomo-text-faint); }
 
 .fl-todo-section-count {
   color: var(--flomo-text-faint);
@@ -2353,8 +2489,8 @@ a.fl-button {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--flomo-green), #43b97e);
-  color: #fff;
+  background: linear-gradient(135deg, var(--flomo-accent), var(--flomo-accent-hover));
+  color: var(--flomo-on-accent);
   font-size: 15px;
   line-height: 1;
   display: inline-flex;
@@ -2405,7 +2541,7 @@ a.fl-button {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(18, 26, 22, 0.42);
+  background: var(--flomo-scrim-strong);
 }
 
 .fl-todo-ai {
@@ -2555,8 +2691,8 @@ a.fl-button {
 
 .fl-todo-ai-run {
   border: 0;
-  background: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  color: var(--flomo-on-accent);
   font: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -2662,8 +2798,8 @@ a.fl-button {
 
 .fl-todo-quick .fl-todo-chip-p[data-p="P2"][data-active="true"] {
   border-color: rgba(176, 106, 0, 0.45);
-  color: #b06a00;
-  background: #fdf1dd;
+  color: var(--flomo-warn-text);
+  background: var(--flomo-warn-soft);
 }
 
 .fl-todo-quick .fl-todo-chip-p[data-p="P3"][data-active="true"] {
@@ -2923,8 +3059,8 @@ a.fl-button {
   line-height: 1;
   padding: 4px 9px;
   border-radius: 999px;
-  background: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  color: var(--flomo-on-accent);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -3176,7 +3312,7 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 }
 
 .fl-todo-priority[data-priority="P1"] { color: var(--flomo-danger); background: rgba(208, 48, 80, 0.12); }
-.fl-todo-priority[data-priority="P2"] { color: #b06a00; background: #fdf1dd; }
+.fl-todo-priority[data-priority="P2"] { color: var(--flomo-warn-text); background: var(--flomo-warn-soft); }
 .fl-todo-priority[data-priority="P3"] { color: var(--flomo-blue-strong); background: var(--flomo-blue-soft); }
 
 /* The due badge, Things way: plain text, not a pill — urgent days speak in
@@ -3193,7 +3329,7 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 
 .fl-todo-due[data-state="today"] { color: var(--flomo-danger); font-weight: 600; }
 .fl-todo-due[data-state="overdue"] { color: var(--flomo-danger); font-weight: 600; }
-.fl-todo-due[data-state="near"] { color: #b06a00; font-weight: 600; }
+.fl-todo-due[data-state="near"] { color: var(--flomo-warn-text); font-weight: 600; }
 
 .fl-todo-item[data-done="true"] .fl-todo-due { display: none; }
 
@@ -3293,8 +3429,8 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 }
 
 .fl-todo-pri-opt[data-p="P2"][data-active="true"] {
-  background: #fdf1dd;
-  color: #b06a00;
+  background: var(--flomo-warn-soft);
+  color: var(--flomo-warn-text);
 }
 
 .fl-todo-pri-opt[data-p="P3"][data-active="true"] {
@@ -3485,7 +3621,7 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
   background: var(--flomo-bg);
   color: var(--flomo-text);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--flomo-shadow);
 }
 
 /* The Eisenhower grid: two columns that collapse to one on a narrow screen. */
@@ -3512,7 +3648,7 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 
 .fl-quad[data-quad="do"] { border-top: 3px solid var(--flomo-danger); }
 .fl-quad[data-quad="plan"] { border-top: 3px solid var(--flomo-blue); }
-.fl-quad[data-quad="delegate"] { border-top: 3px solid #b06a00; }
+.fl-quad[data-quad="delegate"] { border-top: 3px solid var(--flomo-warn-text); }
 .fl-quad[data-quad="later"] { border-top: 3px solid var(--flomo-text-faint); }
 
 .fl-quad-head {
@@ -3590,7 +3726,7 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
   color: var(--flomo-text); flex: 1; min-width: 0; outline: none; resize: none;
 }
 .fl-todo-add .fl-task-create {
-  background: var(--flomo-green); color: white; font: inherit; font-size: 13px;
+  background: var(--flomo-accent); color: var(--flomo-on-accent); font: inherit; font-size: 13px;
   padding: 7px 12px; border: 0; border-radius: 6px; cursor: pointer; order: 3;
 }
 .fl-todo .fl-todo-quick { padding-left: 2px; }
@@ -3645,7 +3781,7 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 .fl-task-calendar [data-current=true] button:first-child { color: var(--flomo-green); font-weight: 700; }
 .fl-task-calendar small { margin-left: 4px; font-size: 10px; color: var(--flomo-green); }
 .fl-task-calendar [draggable] { cursor: grab; background: var(--flomo-green-soft); text-align: left; color: var(--flomo-green); margin-top: 2px; }
-.fl-task-calendar [data-deadline=true] { background: #fff3df; color: #a16100; }
+.fl-task-calendar [data-deadline=true] { background: var(--flomo-warm-soft); color: var(--flomo-warm-text); }
 .fl-task-stats { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 .fl-task-stats textarea { width: 100%; resize: vertical; font-size: 13px; line-height: 1.75; }
 .fl-task-chart { padding: 4px 14px 12px; background: var(--flomo-bg); border: 1px solid var(--flomo-border); border-radius: 10px; }
@@ -3718,9 +3854,9 @@ button.fl-todo-caret:hover { color: var(--flomo-text); }
 button.fl-heatmap-cell { cursor: pointer; }
 button.fl-heatmap-cell:hover { filter: brightness(0.9); }
 
-.fl-heatmap-cell[data-level="1"] { background: #c6e7d5; }
-.fl-heatmap-cell[data-level="2"] { background: #8ed3ae; }
-.fl-heatmap-cell[data-level="3"] { background: #47b881; }
+.fl-heatmap-cell[data-level="1"] { background: var(--flomo-heat-1); }
+.fl-heatmap-cell[data-level="2"] { background: var(--flomo-heat-2); }
+.fl-heatmap-cell[data-level="3"] { background: var(--flomo-heat-3); }
 .fl-heatmap-cell[data-level="4"] { background: var(--flomo-green); }
 
 .fl-stats-strip {
@@ -3840,7 +3976,7 @@ button.fl-heatmap-cell:hover { filter: brightness(0.9); }
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--flomo-scrim-strong);
 }
 
 .fl-modal {
@@ -3904,7 +4040,7 @@ dialog.fl-modal-overlay[data-table] {
   container-type: size;
 }
 dialog.fl-modal-overlay[data-table]:not([open]) { display: none; }
-dialog.fl-modal-overlay[data-table]::backdrop { background: rgb(16 24 21 / 35%); }
+dialog.fl-modal-overlay[data-table]::backdrop { background: var(--flomo-scrim); }
 
 .fl-table-modal {
   width: min(var(--table-width), 100%);
@@ -4125,7 +4261,7 @@ dialog.fl-modal-overlay[data-table=expanded] { padding: 0; }
   background: var(--flomo-bg);
   color: var(--flomo-text);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--flomo-shadow);
 }
 
 .fl-year-block { margin-bottom: 28px; }
@@ -4226,9 +4362,9 @@ button.fl-cal-cell { cursor: pointer; }
 button.fl-cal-cell:hover { filter: brightness(0.9); }
 
 /* The month cards shade by the same scale as the sidebar calendar. */
-.fl-cal-cell[data-level="1"] { background: #c6e7d5; }
-.fl-cal-cell[data-level="2"] { background: #8ed3ae; }
-.fl-cal-cell[data-level="3"] { background: #47b881; }
+.fl-cal-cell[data-level="1"] { background: var(--flomo-heat-1); }
+.fl-cal-cell[data-level="2"] { background: var(--flomo-heat-2); }
+.fl-cal-cell[data-level="3"] { background: var(--flomo-heat-3); }
 .fl-cal-cell[data-level="4"] { background: var(--flomo-green); }
 
 /* The three per-year charts: notes blue, characters green, days red — each
@@ -4324,9 +4460,9 @@ button.fl-cal-cell:hover { filter: brightness(0.9); }
 .fl-insight-scope-option:hover { background: var(--flomo-hover); }
 
 .fl-insight-scope-option[data-active="true"] {
-  background: var(--flomo-green);
-  border-color: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  border-color: var(--flomo-accent);
+  color: var(--flomo-on-accent);
 }
 
 .fl-insight-presets {
@@ -4524,9 +4660,9 @@ button.fl-cal-cell:hover { filter: brightness(0.9); }
 button.fl-ry-cell { cursor: pointer; }
 button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 
-.fl-ry-cell[data-level="1"] { background: #c6e7d5; }
-.fl-ry-cell[data-level="2"] { background: #8ed3ae; }
-.fl-ry-cell[data-level="3"] { background: #47b881; }
+.fl-ry-cell[data-level="1"] { background: var(--flomo-heat-1); }
+.fl-ry-cell[data-level="2"] { background: var(--flomo-heat-2); }
+.fl-ry-cell[data-level="3"] { background: var(--flomo-heat-3); }
 .fl-ry-cell[data-level="4"] { background: var(--flomo-green); }
 
 .fl-ry-cell[data-today="true"] { box-shadow: inset 0 0 0 1.5px var(--flomo-text-soft); }
@@ -4637,7 +4773,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
   font-weight: 700;
   letter-spacing: 0.5px;
   color: #f5c451;
-  background: #2b2b2b;
+  background: var(--flomo-chip-dark);
   padding: 1px 5px;
   border-radius: 4px;
 }
@@ -4670,7 +4806,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--flomo-scrim-strong);
 }
 
 .fl-chartbox {
@@ -4741,9 +4877,9 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 .fl-review-option:hover { background: var(--flomo-hover); }
 
 .fl-review-option[data-active="true"] {
-  background: var(--flomo-green);
-  border-color: var(--flomo-green);
-  color: #fff;
+  background: var(--flomo-accent);
+  border-color: var(--flomo-accent);
+  color: var(--flomo-on-accent);
 }
 
 .fl-review-tag {
@@ -4820,6 +4956,11 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 .fl-key-settings [role=status]:not(:empty) { margin-top: 10px; }
 
 .fl-edit-settings { margin-top: 16px; }
+
+/* The appearance panel: one choice per row, then the three text metrics. */
+.fl-appearance { margin-top: 16px; }
+.fl-appearance-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fl-appearance-row .fl-field-label { margin-bottom: 0; }
 .fl-edit-settings-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
@@ -4864,7 +5005,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
   background: var(--flomo-bg);
   color: var(--flomo-text);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--flomo-shadow);
 }
 
 /* Tag manager vocabulary: chips flow several to a line with no scroll box.
@@ -4911,8 +5052,8 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--flomo-danger);
-  color: #fff;
+  background: var(--flomo-danger-fill);
+  color: var(--flomo-on-accent);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
