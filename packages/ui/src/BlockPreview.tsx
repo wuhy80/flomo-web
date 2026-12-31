@@ -1,5 +1,31 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { ExportImage } from './export-context.ts'
+import { resolvedTheme } from './appearance.ts'
+import type { ResolvedTheme } from './appearance.ts'
+import { useAppearance } from './useAppearance.ts'
+
+/**
+ * Diagram colours per theme. The SVG is shown through a blob URL, so it is
+ * its own document: nothing inherits into it, and CSS variables are no use.
+ */
+interface DiagramColors {
+  bg: string
+  fg: string
+  line?: string
+  accent?: string
+  muted?: string
+  surface?: string
+  border?: string
+  font?: string
+}
+
+const MERMAID: Record<ResolvedTheme, DiagramColors> = {
+  light: { bg: '#fafcfb', fg: '#254438', font: 'sans-serif' },
+  dark: {
+    bg: '#1b1e20', fg: '#c9d3ce', line: '#5f6c66', accent: '#2fb56f',
+    muted: '#8b9493', surface: '#262a2d', border: '#454c50', font: 'sans-serif',
+  },
+}
 
 /** Avoid loading a renderer for every matching note in the vault at unlock.
  * Keep the source available until its preview is close to being visible. */
@@ -56,6 +82,9 @@ export function BlockPreview({ code, language, onError }: {
 }) {
   const host = useRef<HTMLSpanElement>(null)
   const { root, near, exporting } = useNearPreview()
+  const [appearance] = useAppearance()
+  // An export is always the light sheet, so its diagrams are too.
+  const theme: ResolvedTheme = exporting ? 'light' : resolvedTheme(appearance.theme)
   const [url, setUrl] = useState('')
   const [ready, setReady] = useState(false)
   useEffect(() => {
@@ -69,7 +98,7 @@ export function BlockPreview({ code, language, onError }: {
           !/^(?:graph|flowchart|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram|xychart(?:-beta)?)\b/i.test(code.trim())) return onError()
         const { renderMermaidSVG } = await import('beautiful-mermaid')
         if (closed) return
-        const svg = renderMermaidSVG(code, { bg: '#fafcfb', fg: '#254438', font: 'sans-serif' })
+        const svg = renderMermaidSVG(code, MERMAID[theme])
         blob = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
         setUrl(blob)
       } else {
@@ -84,7 +113,7 @@ export function BlockPreview({ code, language, onError }: {
       closed = true
       if (blob) URL.revokeObjectURL(blob)
     }
-  }, [code, language, onError, near])
+  }, [code, language, onError, near, theme])
   return <>
     {!ready && <pre className="fl-code" aria-busy="true">
       <small ref={root} role="status">正在加载预览…</small>{'\n'}<code>{code}</code>
