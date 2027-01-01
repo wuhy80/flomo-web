@@ -1,11 +1,16 @@
 import type { DailyRelease } from '../../ui/src/ReleaseNotes.tsx'
 
-// First second after the last curated change (276a09b). A time boundary also
+// First second after the last curated change (fb9ead0). A time boundary also
 // works in forks that imported the source without the original commit IDs.
-export const collectFrom = '2026-12-31T21:36:52+08:00'
+export const collectFrom = '2026-12-31T23:54:58+08:00'
 export const archive: DailyRelease[] = [
   { day: '2026-12-31', changes: [
+    ['新增', '支持深色模式，可跟随系统或手动选择，页面打开时不会先闪一下白屏。'],
+    ['新增', '设置里新增「外观」，可以调整字号、行高和行宽，改动即时生效并只保存在本机。'],
+    ['新增', '编辑较长的笔记时可以开启「专注」，淡化当前段落以外的内容。'],
     ['新增', '「版本更新」页面按天整理更新记录，可以按版本号、日期或关键词搜索。'],
+    ['优化', '笔记正文默认按舒适行宽显示，每行约四十六个字；信息流滚动较长的笔记时更容易读。'],
+    ['优化', '时间、计数等次要文字更清晰，手机上的编辑工具栏收成一行，可左右滑动。'],
     ['优化', '记录统计、版本历史、标签管理等页面改为用到时再加载，样式表随包压缩，首次打开需要下载的内容更少。'],
     ['优化', '搜索大量笔记时输入保持流畅，编辑时减少草稿的重复存盘。'],
     ['修复', '网络不稳或 GitHub 配额用尽时，保存会说明原因并提示恢复时间；多台设备同时修改时自动合并，单个月份保存失败也不影响其他内容。'],
