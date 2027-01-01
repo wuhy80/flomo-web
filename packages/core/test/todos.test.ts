@@ -18,6 +18,7 @@ import {
   insertAfterTodoAt,
   insertTodoAt,
   moveTodoAt,
+  monthOf,
   outdentTodoAt,
   parseDateOnly,
   parseTodoPlain,
@@ -139,12 +140,18 @@ describe('todo persistence', () => {
     const { vault } = await openVault(store)
     const memo: Memo = vault.add('#work A memo about work')
     await vault.flush()
-    const shardBefore = store.raw(`${DATA_DIR}/${memo.createdAt.slice(0, 7)}.json`)
+    // The shard key is the local-time month, as the vault works it out — not
+    // the UTC month at the start of the ISO string. Slicing it used to name a
+    // shard that did not exist here, so both reads were undefined and "they
+    // are equal" proved nothing.
+    const shard = `${DATA_DIR}/${monthOf(memo.createdAt)}.json`
+    assert.ok(store.raw(shard), 'the memo should have been written to its shard')
+    const shardBefore = store.raw(shard)
 
     vault.addTodo('a task')
     vault.toggleTodo(vault.todos()[0]!.id)
     await vault.flush()
-    const shardAfter = store.raw(`${DATA_DIR}/${memo.createdAt.slice(0, 7)}.json`)
+    const shardAfter = store.raw(shard)
 
     assert.equal(shardBefore, shardAfter)
     assert.ok(store.raw(TODO_FILE))

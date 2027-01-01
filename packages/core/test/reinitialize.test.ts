@@ -12,6 +12,7 @@ import {
   FlomoVault,
   GitHubConflictError,
   HEADER_FILE,
+  monthOf,
   TODO_FILE,
   VaultHeaderError,
   WrongPasswordError,
@@ -72,7 +73,11 @@ describe('FlomoVault.reinitialize', () => {
     const memo = vault.add('keep me #archive')
     await vault.flush()
 
-    const month = memo.createdAt.slice(0, 7)
+    // The shard key is the month in local time, which `monthOf` works out. It
+    // is not the first seven characters of the ISO timestamp, which are UTC:
+    // for the first eight hours of the first day of a month those disagree,
+    // and this test looked at a shard that was never going to be written.
+    const month = monthOf(memo.createdAt)
     const live = `${DATA_DIR}/${month}.json`
     assert.ok(store.raw(live), 'the shard should have been written')
 
