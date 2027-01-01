@@ -152,6 +152,9 @@ function bootstrap(data) {
     const url = String((input && input.url) || input);
     const path = url.slice(url.indexOf(prefix) + prefix.length).split('?')[0];
     const method = (init && init.method) || 'GET';
+    if (new URL(url, location.href).pathname === '/repos/' + OWNER + '/' + REPO) {
+      return reply({ full_name: OWNER + '/' + REPO, owner: { login: OWNER }, private: true });
+    }
 
     // AI 洞察 calls an OpenAI-compatible endpoint straight from the page; tests
     // assert against the recorded request instead of a live provider.

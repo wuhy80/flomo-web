@@ -59,8 +59,7 @@ import { DeferredTodoView } from './DeferredTodoView.tsx'
 import { deferredView } from './deferredView.tsx'
 import { useTodoReminders } from './useTodoReminders.ts'
 import { MarkdownKeySettings } from './MarkdownKeySettings.tsx'
-import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
-import type { AiConfig } from './ai-insights.ts'
+import { AiContext, AiSettings, useAiPreferences } from './AiPreferences.tsx'
 import { loadMemoEditLayout } from './memo-edit-layout.ts'
 import { MemoEditSettings } from './MemoEditSettings.tsx'
 import { ReadingView } from './ReadingView.tsx'
@@ -68,7 +67,9 @@ import { needsOutline, outlineOf } from './outline.ts'
 import { AppearanceSettings } from './AppearanceSettings.tsx'
 import { applyAppearance } from './appearance.ts'
 import { useAppearance } from './useAppearance.ts'
+import { useWorkspace } from './useWorkspace.ts'
 import { UnlockGate } from './UnlockGate.tsx'
+import { DeviceTrustSettings } from './DeviceTrustSettings.tsx'
 import { injectFlomoStyles } from './styles.ts'
 import { GITHUB_TOKEN_URL, describeTokenExpiry } from './token-status.ts'
 import { useFlomoSession } from './useFlomoSession.ts'
@@ -203,11 +204,18 @@ export function FlomoApp({
   const preview = !!snapshot.preview
   useTodoReminders(snapshot.todos, snapshot.status === 'unlocked' && !preview)
   useEffect(() => {
-    if (!preview || snapshot.syncing || !session.retrySync) return
+    if (!session.retrySync || snapshot.status !== 'unlocked' || snapshot.syncing || snapshot.authFailed ||
+        (!snapshot.offline && !snapshot.syncIssue && !preview)) return
     const retry = () => void session.retrySync?.()
     window.addEventListener('online', retry)
-    return () => window.removeEventListener('online', retry)
-  }, [preview, snapshot.syncing, session])
+    const timer = snapshot.offline ? window.setInterval(() => {
+      if (navigator.onLine && !document.hidden) retry()
+    }, 30000) : undefined
+    return () => {
+      window.removeEventListener('online', retry)
+      window.clearInterval(timer)
+    }
+  }, [preview, snapshot.status, snapshot.syncing, snapshot.authFailed, snapshot.syncIssue, snapshot.offline, session])
   const [view, setViewState] = useState<FlomoView>(() => {
     const memoId = typeof location === 'undefined' ? null : readMemoDeepLink(location.hash)
     if (memoId) return { kind: 'focus', id: memoId }
@@ -234,6 +242,11 @@ export function FlomoApp({
   const [pageSize, setPageSize] = useState(loadPageSize)
   const [page, setPage] = useState(() => routing === 'hash' && typeof location !== 'undefined'
     ? readPage(new URLSearchParams(location.hash.slice(1)).get('page')) : 1)
+
+  const { root, resumeMemoId } = useWorkspace(
+    routing === 'hash' && snapshot.status === 'unlocked' && !preview ? session.drafts : undefined,
+    view, page, !!query.trim(), setViewState, setPage,
+  )
 
   // Search terms and search-result pages stay local. Ordinary list pages can
   // be bookmarked, refreshed and revisited with the browser's Back button.
@@ -314,10 +327,7 @@ export function FlomoApp({
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [trash, setTrash] = useState(false)
-  // The #compose= deep link: parsed once at startup, held until the capture box
-  // has actually mounted with it, then dropped — so a later remount of the
-  // composer never resurrects text the user may already have sent or edited.
-  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig())
+  const ai = useAiPreferences(snapshot.status === 'unlocked' && !preview ? session : undefined)
   const [memoEditLayout, setMemoEditLayout] = useState(loadMemoEditLayout)
   /** Which settings tab is showing; only ever set by clicking a tab button. */
   const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'media' | 'tags'>('general')
@@ -336,8 +346,10 @@ export function FlomoApp({
       : settingsTab === 'tags' && !hasTagManager
         ? 'general'
         : settingsTab
-  const [aiSaved, setAiSaved] = useState(false)
   const [reviewScope, setReviewScope] = useState<ReviewScope>(() => loadReviewScope())
+  // The #compose= deep link: parsed once at startup, held until the capture box
+  // has actually mounted with it, then dropped — so a later remount of the
+  // composer never resurrects text the user may already have sent or edited.
   const [composePreset, setComposePreset] = useState<string | null>(() => {
     if (typeof location === 'undefined') return null
     return readComposeDeepLink(location.hash) ?? readShareTarget(location.search)
@@ -613,14 +625,17 @@ export function FlomoApp({
   const memoHandlers = useMemo(
     () => ({
       readOnly: preview,
+      resumeMemoId,
       recyclable: !!session.restoreMemo,
       drafts: session.drafts,
       recentMemos: snapshot.memos,
       knownTags: snapshot.tags,
-      onEdit: (id: string, content: string, mode?: EditorModeName) => {
+      onEdit: (id: string, content: string, mode?: EditorModeName, base?: string) => {
         const old = session.getSnapshot().memos.find(m => m.id === id)
-        if (old && old.content !== content) void session.drafts?.rememberVersion(id, old.content)
+        if (!old || (base !== undefined && old.content !== base)) return false
+        if (old.content !== content) void session.drafts?.rememberVersion(id, old.content, base !== undefined)
         session.edit(id, content, mode)
+        return true
       },
       onRemove: (id: string) => {
         const memo = session.getSnapshot().memos.find(m => m.id === id)
@@ -651,12 +666,32 @@ export function FlomoApp({
       readImage: handleReadImage,
       onAddImage: handleAddImage,
     }),
-    [session, preview, snapshot.memos, snapshot.tags, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
+    [session, preview, resumeMemoId, snapshot.memos, snapshot.tags, handleTagClick, handleLinkClick, handleOpen, handleAnnotate, handleReadImage, handleAddImage],
   )
+
+  const [locking, setLocking] = useState(false)
+  const [lockError, setLockError] = useState<string | null>(null)
+  const lock = useCallback(async () => {
+    if (locking || !session.lock || session.getSnapshot().status !== 'unlocked') return
+    setMenuOpen(false)
+    setTrash(false)
+    setLocking(true)
+    setLockError(null)
+    try {
+      await session.lock()
+    } catch (error) {
+      setLockError(error instanceof Error ? error.message : '未能锁定笔记，请重试。')
+    } finally {
+      setLocking(false)
+    }
+  }, [session, locking])
 
   const handleShortcut = useCallback(
     (action: ShortcutAction) => {
       switch (action.kind) {
+        case 'lock':
+          void lock()
+          return
         case 'search':
           searchInput.current?.focus()
           searchInput.current?.select()
@@ -674,17 +709,19 @@ export function FlomoApp({
           return
       }
     },
-    [view],
+    [view, lock],
   )
 
-  useShortcuts(handleShortcut)
+  useShortcuts(handleShortcut, snapshot.status === 'unlocked', !!session.lock)
 
   // The panels below return early while the vault is locked, and hooks have to
   // run in the same order on every pass — so everything hooked is called up
   // here, even where only the unlocked tree reads it. (Three useMemos placed
   // after those returns blanked the whole app the moment the vault unlocked.)
   const lastSync = snapshot.lastSyncAt ? new Date(snapshot.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : ''
-  const listStatus = snapshot.saving ? '保存中…' : !snapshot.lastSavedAt && lastSync ? '已同步' : savedLabel(snapshot.lastSavedAt)
+  const syncStatus = snapshot.localIssue ? '本机保存异常' : snapshot.saving || snapshot.syncing ? '同步中…'
+    : snapshot.pendingSync ? '待同步' : snapshot.offline ? '离线' : snapshot.syncIssue || snapshot.error ? '同步失败' : ''
+  const listStatus = syncStatus || (!snapshot.lastSavedAt && lastSync ? '已同步' : savedLabel(snapshot.lastSavedAt))
   // Memoised, not built inline: a fresh object here re-rendered the feed on
   // every pass of the shell, which is every keystroke in the search box.
   const paging = useMemo(() => ({ page, size: pageSize, change: changePage }), [page, pageSize, changePage])
@@ -774,6 +811,7 @@ export function FlomoApp({
         error={snapshot.error}
         recoveryCode={snapshot.recoveryCode}
         brand={brand}
+        canRemember={!!session.lock}
         onCreate={(password, options) => void session.create(password, options)}
         onUnlock={(password, options) => void session.unlock(password, options)}
         onUnlockWithRecovery={(code, options) => void session.unlockWithRecovery(code, options)}
@@ -796,14 +834,11 @@ export function FlomoApp({
   const previewMemos = preview && view.kind === 'learning' ? snapshot.memos.filter(lessonDay)
     : isDiaryView ? visible : null
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
-  const diaryStatus = snapshot.saving ? '同步中…'
-    : snapshot.error ? '同步失败'
-    : snapshot.offline ? '离线'
-    : session.drafts?.get(diarySlot)?.submitted ? '待同步'
-    : diaryViewMemo ? '已同步' : '新日记'
+  const diaryStatus = syncStatus || (session.drafts?.get(diarySlot)?.submitted ? '待同步'
+    : diaryViewMemo ? '已同步' : '新日记')
 
   return (
-    <div className="fl-root" style={{
+    <div ref={root} className="fl-root" style={{
       '--flomo-memo-max-lines': memoEditLayout.maxLines,
       '--flomo-memo-extra-lines': memoEditLayout.extraLines,
     } as React.CSSProperties}>
@@ -831,9 +866,10 @@ export function FlomoApp({
 
       {/* Same width on every view (set by .fl-main), so switching between the
           memo feed and TODO never shifts the sidebar or reflows the page. */}
+      <AiContext.Provider value={ai}>
       <ExtractBranch.Provider value={extractBranch}>
       <NoteActionsContext.Provider value={noteActions}>
-      <SyncContext.Provider value={snapshot.offline ? '离线' : snapshot.error ? '同步失败' : snapshot.saving ? '同步中…' : ''}>
+      <SyncContext.Provider value={syncStatus}>
       <main className="fl-main" data-wide={wideView || undefined}>
         <div className="fl-column">
           <div className="fl-column-head">
@@ -875,6 +911,10 @@ export function FlomoApp({
                   ))}
                   {!preview && session.restoreMemo && <button type="button" role="menuitem" className="fl-title-menu-item"
                     onClick={() => { setMenuOpen(false); setTrash(true) }}>回收站</button>}
+                  {session.lock && <button type="button" role="menuitem" className="fl-title-menu-item"
+                    title="Ctrl / ⌘ + Shift + L · 锁定当前页面并取消免密"
+                    aria-keyshortcuts="Control+Shift+L Meta+Shift+L" disabled={locking}
+                    onClick={() => void lock()}>{locking ? '锁定中…' : '锁定笔记'}</button>}
                 </div>
               ) : null}
             </div>
@@ -902,6 +942,10 @@ export function FlomoApp({
             ) : null}
           </div>
 
+          {lockError && <div role="alert" className="fl-notice fl-notice-error">
+            <span>{lockError}</span>
+            <button className="fl-button" type="button" onClick={() => setLockError(null)}>知道了</button>
+          </div>}
           {preview ? <>
             <div className="fl-notice" role="status" style={{ flexWrap: 'wrap' }}>
               <span>
@@ -927,18 +971,23 @@ export function FlomoApp({
                 <div className="fl-empty">同步完成后可使用此功能。现在可以在「全部笔记」中搜索。</div>}
           </> : <>
           {session.drafts && <TabNotice drafts={session.drafts} />}
-          {snapshot.offline ? (
-            <div className="fl-notice">
-              <span>
-                离线中：下面显示的是本机缓存的密文副本。改动要等联网后才会写进仓库。
-              </span>
-            </div>
-          ) : null}
+          {snapshot.localIssue && <div className="fl-notice fl-notice-error" role="alert">{snapshot.localIssue}</div>}
+          {!!snapshot.conflictCopies && <div className="fl-notice" role="status">
+            有 {snapshot.conflictCopies} 条内容在其他设备也被修改，已保留两份，请核对。
+          </div>}
+          {!snapshot.authFailed && !snapshot.error && (snapshot.offline || snapshot.syncIssue) &&
+            <div className="fl-notice" role="status" style={{ flexWrap: 'wrap' }}>
+              <span>{snapshot.offline ? session.retrySync ? '离线中，联网后自动同步。' : '离线中，改动要等联网后才会写进仓库。' : snapshot.syncIssue}
+                {snapshot.pendingSync && !snapshot.localIssue && ' 本机有待同步的改动。'}
+                {lastSync && ' 上次同步 ' + lastSync}</span>
+              {session.retrySync && <button type="button" className="fl-button" disabled={snapshot.syncing}
+                onClick={() => void session.retrySync?.()}>{snapshot.syncing ? '同步中…' : '重新同步'}</button>}
+            </div>}
 
           {snapshot.authFailed ? (
             <div className="fl-notice fl-notice-error">
               <span>
-                GitHub 拒绝了这个令牌，可能已过期或被撤销。笔记仍安全地存在仓库里，换一个新令牌就能恢复；换之前，请先把还没保存成功的改动复制出去。
+                GitHub 令牌已过期或被撤销。请修改连接并重新同步。
               </span>
               <span className="fl-notice-actions">
                 <a
@@ -957,7 +1006,7 @@ export function FlomoApp({
                 <button
                   type="button"
                   className="fl-button fl-button-ghost"
-                  onClick={() => void session.save()}
+                  onClick={() => void (snapshot.syncIssue ? session.retrySync?.() : session.save())}
                 >
                   重试保存
                 </button>
@@ -966,7 +1015,7 @@ export function FlomoApp({
           ) : snapshot.error ? (
             <div className="fl-notice fl-notice-error">
               <span>{snapshot.error}</span>
-              <button type="button" className="fl-button fl-button-ghost" onClick={() => void session.save()}>
+              <button type="button" className="fl-button fl-button-ghost" onClick={() => void (snapshot.syncIssue ? session.retrySync?.() : session.save())}>
                 重试保存
               </button>
             </div>
@@ -1097,8 +1146,8 @@ export function FlomoApp({
               })}
               onAdd={session.addTodo?.bind(session)}
               onAddFields={session.addTodoFields?.bind(session)}
-              aiConfig={aiConfig}
-              onOpenSettings={() => setView({ kind: 'settings' })}
+              aiConfig={ai.config}
+              onOpenSettings={() => { setSettingsTab('general'); setView({ kind: 'settings' }) }}
               onEdit={session.editTodo?.bind(session)}
               onUpdate={session.updateTodo?.bind(session)}
               onToggle={session.toggleTodo?.bind(session)}
@@ -1148,7 +1197,9 @@ export function FlomoApp({
 
           {view.kind === 'focus' ? (
             focused === null ? (
-              <div className="fl-empty">这条记录已经不在了。</div>
+              <div className="fl-empty">这条记录已经不在了。
+                <button type="button" className="fl-button" onClick={() => setView({ kind: 'all' })}>返回全部笔记</button>
+              </div>
             ) : (
               <ReadingView
                 content={focused.content}
@@ -1310,7 +1361,7 @@ export function FlomoApp({
           ) : null}
 
           {!preview && <>
-          {(session.receiveLearning || view.kind === 'learning' || session.drafts?.preference('daily-learning-inbox', '')) && (
+          {((!snapshot.syncing && !snapshot.syncIssue && session.receiveLearning) || view.kind === 'learning' || session.drafts?.preference('daily-learning-inbox', '')) && (
             <DeferredLearning active={view.kind === 'learning'} session={session} memos={snapshot.memos} open={handleOpen} />
           )}
 
@@ -1318,7 +1369,7 @@ export function FlomoApp({
             <InsightView
               memos={snapshot.memos}
               tags={snapshot.tags.map((tag) => tag.tag)}
-              onOpenSettings={() => setView({ kind: 'settings' })}
+              onOpenSettings={() => { setSettingsTab('general'); setView({ kind: 'settings' }) }}
               onSaveNote={(content) => session.add(content, undefined, 'markdown')}
             />
           ) : null}
@@ -1380,7 +1431,7 @@ export function FlomoApp({
                   <button
                     type="button"
                     className="fl-button fl-button-primary"
-                    onClick={() => void session.save()}
+                    onClick={() => void (snapshot.syncIssue ? session.retrySync?.() : session.save())}
                     disabled={snapshot.saving}
                   >
                     {snapshot.saving ? '保存中…' : '立即保存'}
@@ -1435,76 +1486,12 @@ export function FlomoApp({
                   <pre className="fl-import-report">{importMessage}</pre>
                 ) : null}
               </div>
+              {session.lock && <DeviceTrustSettings lock={lock} locking={locking} />}
               <MemoEditSettings layout={memoEditLayout} onChange={setMemoEditLayout} />
               {session.drafts && <MarkdownKeySettings drafts={session.drafts} />}
               <VaultBackup session={session} />
               {renderSettingsExtra?.()}
-              <div className="fl-card-lg" style={{ marginTop: 16 }}>
-                <h3 className="fl-settings-title">AI 洞察服务</h3>
-                <p className="fl-review-note">
-                  洞察会把所选笔记的明文发送给你自己的 AI 服务商。任何 OpenAI 兼容端点都可以：
-                  DeepSeek 官方、opencode 套餐的网关、GLM 开放平台等。密钥只存在本机。
-                </p>
-                <div className="fl-insight-presets">
-                  {AI_PRESETS.map((preset) => (
-                    <button
-                      key={preset.name}
-                      type="button"
-                      className="fl-insight-scope-option"
-                      title={preset.hint}
-                      onClick={() => setAiConfig({ ...aiConfig, baseUrl: preset.baseUrl, model: preset.model })}
-                    >
-                      {preset.name}
-                    </button>
-                  ))}
-                </div>
-                <div className="fl-field">
-                  <span className="fl-field-label">Base URL（不含 /chat/completions）</span>
-                  <input
-                    className="fl-input"
-                    value={aiConfig.baseUrl}
-                    onChange={(event) => setAiConfig({ ...aiConfig, baseUrl: event.target.value })}
-                    placeholder="https://api.deepseek.com"
-                    spellCheck={false}
-                  />
-                </div>
-                <div className="fl-field">
-                  <span className="fl-field-label">API Key</span>
-                  <input
-                    className="fl-input"
-                    type="password"
-                    value={aiConfig.apiKey}
-                    onChange={(event) => setAiConfig({ ...aiConfig, apiKey: event.target.value })}
-                    placeholder="sk-…"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </div>
-                <div className="fl-field">
-                  <span className="fl-field-label">模型</span>
-                  <input
-                    className="fl-input"
-                    value={aiConfig.model}
-                    onChange={(event) => setAiConfig({ ...aiConfig, model: event.target.value })}
-                    placeholder="deepseek-chat"
-                    spellCheck={false}
-                  />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <button
-                    type="button"
-                    className="fl-button fl-button-primary"
-                    disabled={aiConfig.apiKey.trim() === ''}
-                    onClick={() => {
-                      saveAiConfig(aiConfig)
-                      setAiSaved(true)
-                    }}
-                  >
-                    保存 AI 设置
-                  </button>
-                  {aiSaved ? <span className="fl-recovery-hint">已保存 ✓</span> : null}
-                </div>
-              </div>
+              <AiSettings />
                 </div>
               ) : null}
               {activeSettingsTab === 'appearance' ? (
@@ -1551,6 +1538,7 @@ export function FlomoApp({
       </SyncContext.Provider>
       </NoteActionsContext.Provider>
       </ExtractBranch.Provider>
+      </AiContext.Provider>
     </div>
   )
 }

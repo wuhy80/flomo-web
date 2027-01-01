@@ -5,7 +5,7 @@
  * Two secrets live in the browser, at two different strengths. The PAT is the
  * weaker one: a stolen token yields *ciphertext only*, because the vault key is
  * derived from the password on demand. The stronger one is the derived key
- * itself, which the device-trust store may hold for three days after a password
+ * itself, which the device-trust store may hold for a chosen period after a password
  * entry the user asked to remember — whoever can read the browser's storage can
  * then read the notes too. That is opt-in per unlock, which is what makes the
  * PAT-in-localStorage default acceptable.
@@ -30,7 +30,8 @@ import {
 } from '@flomo/core'
 import type { ArchiveWriter, CacheArea, ExternalMediaStore, GitHubFile, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
 
-import { clearTrust, loadTrust, saveTrust } from './device-trust.ts'
+import { PendingEdits } from './pending-edits.ts'
+import { clearTrust, loadTrust, rememberUnlock } from './device-trust.ts'
 import { VaultCache, type CachedVault } from './vault-cache.ts'
 import { EditorDrafts } from './editor-drafts.ts'
 import type { Bookmark } from './diary-review.ts'
@@ -50,6 +51,8 @@ export interface GitHubSessionOptions {
   owner: string
   repo: string
   token: string
+  /** Refresh an expiring login before the cloud probe, independently of local decryption. */
+  renew?: () => Promise<string | null>
   branch?: string
   /** Debounce window for auto-save, in milliseconds. */
   autoSaveMs?: number
@@ -85,6 +88,11 @@ function isAuthFailure(error: unknown): boolean {
   return error instanceof GitHubError && error.status === 401
 }
 
+function isOffline(error: unknown): boolean {
+  return (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) ||
+    (error instanceof GitHubError && error.status === 0)
+}
+
 /**
  * A {@link FlomoSession} backed by a git repository.
  */
@@ -96,7 +104,9 @@ export class GitHubVaultSession implements FlomoSession {
   private cached: CachedVault | null = null
   private probe?: { header: GitHubFile; at: number }
   private generation = 0
-  private preview: FlomoVault | null = null
+  private readonly pending?: PendingEdits
+  private unverified = false
+  private restoreWarning = ''
   private readonly images = new Map<string, Promise<{ bytes: Uint8Array; mime: string }>>()
   private readonly autoSaveMs: number
   private readonly listeners = new Set<() => void>()
@@ -126,22 +136,32 @@ export class GitHubVaultSession implements FlomoSession {
     this.repository = `${options.owner}/${options.repo}`
     this.drafts = new EditorDrafts(options.cache, `${this.repository}@${options.branch ?? ''}`)
 
-    const inner = new GitHubContentsStore({
-      token: options.token,
+    const connect = (token: string) => new GitHubContentsStore({
+      token,
       owner: options.owner,
       repo: options.repo,
       ...(options.branch ? { branch: options.branch } : {}),
     })
 
-    if (options.cache) this.cache = new VaultCache(options.cache, this.repository, options.branch)
+    let inner = connect(options.token)
+    if (options.cache) {
+      this.cache = new VaultCache(options.cache, this.repository, options.branch)
+      this.pending = new PendingEdits(options.cache, this.repository + '@' + (options.branch ?? ''))
+    }
     // Only acknowledged PUTs update the encrypted snapshot. Optimistic write
     // preconditions always come from the vault that supplied the edited text.
     this.store = {
-      readText: inner.readText.bind(inner),
-      listDir: inner.listDir.bind(inner),
-      readBlob: inner.readBlob.bind(inner),
-      writeBlob: inner.writeBlob.bind(inner),
-      deleteText: inner.deleteText.bind(inner),
+      readText: async path => {
+        if (path === HEADER_FILE && options.renew) {
+          const token = await options.renew()
+          if (token) inner = connect(token)
+        }
+        return inner.readText(path)
+      },
+      listDir: dir => inner.listDir(dir),
+      readBlob: path => inner.readBlob(path),
+      writeBlob: (...args) => inner.writeBlob(...args),
+      deleteText: (...args) => inner.deleteText(...args),
       writeText: async (path, text, options) => {
         const generation = this.generation
         const sha = await inner.writeText(path, text, options)
@@ -166,6 +186,11 @@ export class GitHubVaultSession implements FlomoSession {
     return this.repository
   }
 
+  /** Includes work that has not been decrypted yet, e.g. on the lock screen. */
+  get hasLocalEdits(): boolean {
+    return !!this.vault?.hasPendingWrites || !!this.pending?.hasStoredEdits()
+  }
+
   /**
    * Take ownership of an opened vault, wiring the media sink it should use.
    *
@@ -176,9 +201,12 @@ export class GitHubVaultSession implements FlomoSession {
    */
   private async adopt(vault: FlomoVault, generation = this.generation): Promise<void> {
     vault.attachMediaStore(this.media)
+    const complete = await this.pending?.restore(vault)
+    if (generation !== this.generation) return
+    this.restoreWarning = complete === false ? '有待同步的本机副本无法解密，已保留原始密文。请核对保险库。' : ''
     await this.drafts.load(vault, vault.all())
     if (generation !== this.generation) return
-    this.preview = null
+    this.unverified = false
     vault.canWriteTodoSource = (day, memo) => {
       for (const slot of ['diary:' + day, 'memo:' + memo.id]) {
         const draft = this.drafts.get(slot)
@@ -199,8 +227,10 @@ export class GitHubVaultSession implements FlomoSession {
    */
   clearCache(): void {
     this.drafts.clear()
+    this.pending?.clear()
+    this.pendingSaves = 0
     this.generation++
-    this.vault = this.preview = null
+    this.vault = null
     this.cached = null
     this.probe = undefined
     this.images.clear()
@@ -251,7 +281,8 @@ export class GitHubVaultSession implements FlomoSession {
       }
     }
     const todos: Todo[] = vault ? vault.todos() : []
-    this.update({ memos, tags, todos, todoTrash: vault?.todoTrash() ?? [],
+    this.update({ memos, tags, todos, pendingSync: !!vault?.hasPendingWrites,
+      conflictCopies: vault?.conflictCopies ?? 0, todoTrash: vault?.todoTrash() ?? [],
       canUndoTodos: vault?.canUndoTodos ?? false, trashed: vault?.trashed() ?? [], ...patch })
   }
 
@@ -260,11 +291,11 @@ export class GitHubVaultSession implements FlomoSession {
     if (this.vault?.hasPendingWrites || this.pendingSaves) return
     const generation = ++this.generation
     this.drafts.close()
-    this.vault = this.preview = null
+    this.vault = null
     this.probe = undefined
     this.images.clear()
     this.syncFromVault({ status: 'probing', error: null, authFailed: false, preview: false, lastSyncAt: null,
-      syncing: false, offline: false, lastSavedAt: null, recoveryCode: null, progress: '', startup: undefined })
+      syncing: false, offline: false, lastSavedAt: null, recoveryCode: null, progress: '', startup: undefined, localIssue: '', syncIssue: '' })
     const cached = await this.cache?.read() ?? null
     if (generation !== this.generation) return
     this.cached = cached
@@ -297,9 +328,8 @@ export class GitHubVaultSession implements FlomoSession {
     else this.update({ status: 'locked' })
   }
 
-  private async open(secret: string, mode: 'password' | 'code' | 'trust', remember = false) {
-    if (this.vault?.hasPendingWrites || this.pendingSaves) return
-    this.vault = null
+  private async open(secret: string, mode: 'password' | 'code' | 'trust', options?: UnlockOptions, retry = false) {
+    if (this.pendingSaves || (this.vault && !retry)) return
     const generation = ++this.generation
     const start = performance.now()
     const current = () => generation === this.generation
@@ -323,19 +353,19 @@ export class GitHubVaultSession implements FlomoSession {
         throw error
       }
     }
-    this.update({ status: this.preview ? 'unlocked' : mode === 'trust' ? 'probing' : 'unlocking',
-      syncing: !!this.preview, error: null,
+    this.update({ status: retry ? 'unlocked' : mode === 'trust' ? 'probing' : 'unlocking',
+      syncing: retry, error: null,
       progress: mode === 'password' ? '正在派生密钥…' : '正在验证密钥…', authFailed: false })
     const remote = (probe && Date.now() - probe.at < 30000
       ? Promise.resolve(probe.header)
       : this.store.readText(HEADER_FILE))
       .then(header => ({ header }), (error: unknown) => ({ error }))
 
-    let local: FlomoVault | null = null
+    let local = retry ? this.vault : null
     let readyMs: number | undefined
     let repair = !cached?.files
     try {
-      if (cached?.files) {
+      if (!retry && cached?.files) {
         try {
           local = await open(cached.header)
           if (!current()) return
@@ -343,10 +373,12 @@ export class GitHubVaultSession implements FlomoSession {
             progress('正在解密本机笔记', done, total)
           })
           if (!current()) return
-          local.attachMediaStore(this.media)
-          this.preview = local
+          await this.adopt(local, generation)
+          if (!current()) return
+          this.unverified = true
+          if (mode !== 'trust') rememberUnlock(local.rawKeyBase64, options)
           readyMs = Math.round(performance.now() - start)
-          this.syncFromVault({ status: 'unlocked', preview: true, syncing: true,
+          this.syncFromVault({ status: 'unlocked', preview: false, syncing: true, localIssue: this.restoreWarning,
             lastSyncAt: cached.syncedAt, syncIssue: '', progress: '正在核对云端版本…' }, local)
         } catch (error) {
           // Never reuse ciphertext that failed authentication, even if its recorded SHA matches.
@@ -362,8 +394,16 @@ export class GitHubVaultSession implements FlomoSession {
       if (!current()) return
       if ('error' in result) throw result.error
       const { header } = result
+      if (!header || (cached && cached.header.text !== header.text)) {
+        clearTrust()
+        if (local?.hasPendingWrites) {
+          this.update({ syncing: false, syncIssue: '云端保险库已移除或更换。为避免跨库写入，已暂停同步，请先备份本机笔记。', progress: '' })
+          return
+        }
+        this.vault = null
+        this.drafts.close()
+      }
       if (!header) {
-        this.preview = null
         this.cached = null
         clearTrust()
         await this.cache?.clear()
@@ -372,7 +412,7 @@ export class GitHubVaultSession implements FlomoSession {
       }
       if (cached && cached.header.text !== header.text) {
         // Another device reset the vault. Never authorize writes with the old key.
-        this.preview = local = null
+        local = null
         repair = true
         this.cached = { header, syncedAt: null }
         this.syncFromVault({ status: 'unlocking', preview: false, syncing: false })
@@ -398,28 +438,36 @@ export class GitHubVaultSession implements FlomoSession {
       if (!same) {
         await vault.loadFiles(files, (done, total) => {
           progress('正在解密笔记', done, total)
-        })
+        }, !!local)
       }
       if (!current()) return
+      if (local && !same) this.syncFromVault()
       const syncedAt = Date.now()
       await this.cache?.save({ header, files, syncedAt }, repair)
       // Keep only the header for subsequent writes. The full ciphertext can be
       // released as soon as the decrypted search corpus is ready.
       if (!current()) return
-      this.cached = this.cache ? { header, syncedAt } : null
-      await this.adopt(vault, generation)
-      if (!current()) return
-      if (remember) saveTrust(vault.rawKeyBase64)
+      this.cached = { header, syncedAt }
+      if (!local) {
+        await this.adopt(vault, generation)
+        if (!current()) return
+        if (mode !== 'trust') rememberUnlock(vault.rawKeyBase64, options)
+      }
+      this.unverified = false
+      this.persistEdits(vault)
       const syncMs = Math.round(performance.now() - start)
       const patch: Partial<SessionSnapshot> = { status: 'unlocked', preview: false,
         syncing: false, offline: false, syncIssue: '', progress: '', lastSyncAt: syncedAt,
         startup: { readyMs: readyMs ?? syncMs, syncMs, months, hits } }
       if (same) this.update(patch)
       else this.syncFromVault(patch)
+      if (vault.hasPendingWrites) await this.save()
+      else this.drafts.saved()
     } catch (error) {
       if (!current()) return
-      if (this.preview) {
-        this.update({ syncing: false, progress: '', offline: error instanceof TypeError && /fetch|network|load failed/i.test(error.message),
+      if (this.vault) {
+        this.unverified = true
+        this.update({ syncing: false, progress: '', offline: isOffline(error),
           authFailed: isAuthFailure(error), syncIssue: describeError(error) })
         return
       }
@@ -432,8 +480,8 @@ export class GitHubVaultSession implements FlomoSession {
   }
 
   async retrySync(): Promise<void> {
-    if (!this.preview || this.snapshot.syncing) return
-    await this.open(this.preview.rawKeyBase64, 'trust')
+    if (!this.vault || this.snapshot.syncing || this.pendingSaves || !this.unverified) return
+    await this.open(this.vault.rawKeyBase64, 'trust', undefined, true)
   }
 
   /** {@inheritDoc FlomoSession.create} */
@@ -445,7 +493,7 @@ export class GitHubVaultSession implements FlomoSession {
       if (generation !== this.generation) return
       await this.adopt(vault, generation)
       if (generation !== this.generation) return
-      if (options?.remember) saveTrust(vault.rawKeyBase64)
+      rememberUnlock(vault.rawKeyBase64, options)
       this.syncFromVault({ status: 'unlocked', error: null, authFailed: false, recoveryCode, lastSyncAt: Date.now() })
     } catch (error) {
       if (generation !== this.generation) return
@@ -463,12 +511,42 @@ export class GitHubVaultSession implements FlomoSession {
 
   /** {@inheritDoc FlomoSession.unlock} */
   async unlock(password: string, options?: UnlockOptions): Promise<void> {
-    await this.open(password, 'password', options?.remember)
+    await this.open(password, 'password', options)
   }
 
   /** {@inheritDoc FlomoSession.unlockWithRecovery} */
   async unlockWithRecovery(code: string, options?: UnlockOptions): Promise<void> {
-    await this.open(code, 'code', options?.remember)
+    await this.open(code, 'code', options)
+  }
+
+  async lock(): Promise<void> {
+    const vault = this.vault
+    if (!vault) return
+    this.drafts.flushEditors()
+    if (vault.hasPendingWrites && !this.pending) await this.save()
+    const backedUp = await this.drafts.drain()
+    if (vault !== this.vault) return
+    if (!backedUp) throw new Error('草稿尚未写入本机。请先保存或复制保留内容，再锁定笔记。')
+    if (vault.hasPendingWrites && (!this.pending || !await this.pending.ready)) {
+      this.update({ localIssue: '仍有改动无法保存。请先备份或恢复同步，再锁定。' })
+      return
+    }
+    if (vault !== this.vault) return
+    clearTrust()
+    if (loadTrust()) throw new Error('无法取消本机免密，请检查浏览器存储权限。')
+    const generation = ++this.generation
+    this.pendingSaves = 0
+    if (this.autoSaveTimer !== null) clearTimeout(this.autoSaveTimer)
+    this.autoSaveTimer = null
+    this.images.clear()
+    this.vault = null
+    this.drafts.close()
+    this.syncFromVault({ status: 'probing', saving: false, syncing: false, syncIssue: '', localIssue: '',
+      recoveryCode: null, error: null, authFailed: false, progress: '', lastSavedAt: null, startup: undefined })
+    const cached = await this.cache?.read()
+    if (generation !== this.generation) return
+    if (cached) this.cached = cached
+    this.update({ status: 'locked' })
   }
 
   /** {@inheritDoc FlomoSession.resetLocal} */
@@ -495,7 +573,7 @@ export class GitHubVaultSession implements FlomoSession {
       if (generation !== this.generation) return
       await this.adopt(vault, generation)
       if (generation !== this.generation) return
-      if (options?.remember) saveTrust(vault.rawKeyBase64)
+      rememberUnlock(vault.rawKeyBase64, options)
       this.syncFromVault({ status: 'unlocked', error: null, recoveryCode, lastSyncAt: Date.now() })
     } catch (error) {
       this.vault = null
@@ -509,6 +587,7 @@ export class GitHubVaultSession implements FlomoSession {
   ): Promise<{ migrated: number; failed: number }> {
     const vault = this.vault
     if (vault === null) throw new Error('请先解锁保险库。')
+    if (this.unverified) throw new Error('请在同步完成后迁移图片。')
     if (this.media === null) throw new Error('还没有配置对象存储。')
 
     const refs = vault.imageRefs().filter((ref) => !isExternalMediaRef(ref))
@@ -532,8 +611,12 @@ export class GitHubVaultSession implements FlomoSession {
     }
 
     if (replacements.size > 0) {
-      vault.rewriteMediaRefs(replacements)
-      await vault.flush()
+      if (vault !== this.vault || this.unverified) throw new Error('同步状态已变化，请重新迁移图片。')
+      this.mutate(current => current.rewriteMediaRefs(replacements))
+      await this.save()
+      if (vault !== this.vault || vault.hasPendingWrites || vault.conflictCopies) {
+        throw new Error('笔记尚未完全同步，请核对图片。原文件已保留。')
+      }
       // Only after the refs are persisted: deleting first would leave the body
       // pointing at a file that no longer exists if the flush failed.
       for (const item of moved) await vault.dropRepositoryMedia(item.ref, item.sha)
@@ -549,6 +632,7 @@ export class GitHubVaultSession implements FlomoSession {
     const vault = this.vault
     if (vault === null) throw new Error('请先解锁保险库。')
 
+    if (this.unverified) throw new Error('请在同步完成后压缩图片。')
     const refs = vault.imageRefs()
     let compressed = 0
     let skipped = 0
@@ -658,6 +742,7 @@ export class GitHubVaultSession implements FlomoSession {
   private mutate<T>(mutate: (vault: FlomoVault) => T): T {
     if (!this.vault) throw new Error('保险库尚未解锁。')
     const result = mutate(this.vault)
+    this.persistEdits(this.vault)
     this.syncFromVault()
     this.scheduleAutoSave()
     return result
@@ -681,6 +766,7 @@ export class GitHubVaultSession implements FlomoSession {
   /** {@inheritDoc FlomoSession.addImage} */
   async addImage(bytes: Uint8Array, mime: string): Promise<string> {
     if (!this.vault) throw new Error('保险库尚未解锁。')
+    if (this.unverified) throw new Error('上传图片需要联网，请在同步完成后重试。')
     // Uploaded eagerly rather than through the dirty-shard path: media lives in
     // its own day directory, and a paste should be in the repository before the
     // memo that references it can be saved.
@@ -721,7 +807,7 @@ export class GitHubVaultSession implements FlomoSession {
 
   /** {@inheritDoc FlomoSession.readImage} */
   async readImage(ref: string): Promise<{ bytes: Uint8Array; mime: string }> {
-    const vault = this.vault ?? this.preview
+    const vault = this.vault
     if (!vault) throw new Error('保险库尚未解锁。')
     const active = this.images.get(ref)
     if (active) return active
@@ -861,9 +947,9 @@ export class GitHubVaultSession implements FlomoSession {
 
   async receiveLearning(signal: AbortSignal) {
     const vault = this.vault
-    if (!vault || signal.aborted) return
+    if (!vault || this.unverified || signal.aborted) return
     const { receiveCloud } = await import('./learning-cloud.ts')
-    if (this.vault !== vault) return
+    if (this.vault !== vault || this.unverified) return
     return receiveCloud(this, vault, this.store, signal)
   }
 
@@ -871,21 +957,24 @@ export class GitHubVaultSession implements FlomoSession {
   async importJson(text: string): Promise<string> {
     if (!this.vault) throw new Error('保险库尚未解锁。')
     const result = parseMemosJson(text)
-    const { added, duplicates } = this.vault.merge(result.memos)
-    this.syncFromVault()
-    this.scheduleAutoSave()
+    const { added, duplicates } = this.mutate(vault => vault.merge(result.memos))
     // Import is the one edit worth persisting eagerly: the user just handed us
     // a file and will expect it to be safe without waiting out the debounce.
     await this.save()
     return describeImportResult(added, duplicates, result)
   }
 
-  /**
-   * Arm the debounced auto-save, replacing any pending timer.
-   *
-   * The write is optimistic: the UI already shows the edit, and a failure
-   * surfaces as the error banner while the dirty shard stays pending.
-   */
+  /** A local failure must remain visible independently of the network state. */
+  private persistEdits(vault: FlomoVault) {
+    const task = this.pending?.persist(vault)
+    if (!task) return
+    void task.then(ok => {
+      if (vault !== this.vault || this.pending?.ready !== task) return
+      const localIssue = ok ? this.restoreWarning : '未能在本机保存改动。请勿关闭页面，腾出浏览器存储空间或联网后重试。'
+      if (this.snapshot.localIssue !== localIssue) this.update({ localIssue })
+    })
+  }
+
   private scheduleAutoSave(): void {
     if (this.autoSaveTimer !== null) clearTimeout(this.autoSaveTimer)
     this.autoSaveTimer = setTimeout(() => {
@@ -906,31 +995,52 @@ export class GitHubVaultSession implements FlomoSession {
     }
     if (this.autoSaveTimer !== null) clearTimeout(this.autoSaveTimer)
     this.autoSaveTimer = null
+    if (this.unverified) {
+      await this.pending?.ready
+      if (this.snapshot.error && !this.snapshot.offline) await this.retrySync()
+      return
+    }
     this.pendingSaves++
     this.update({ saving: true })
+    const revision = vault.remoteRevision
     try {
       await vault.flush()
       if (vault !== this.vault) return
+      this.persistEdits(vault)
       this.drafts.notifySaved()
       if (!vault.hasPendingWrites) this.drafts.saved()
-      this.update({
-        error: null,
+      const patch = {
+        pendingSync: vault.hasPendingWrites,
+        error: null, syncIssue: '', offline: false, lastSyncAt: Date.now(),
         authFailed: false,
         lastSavedAt: new Date().toISOString(),
-      })
+      }
+      // Ordinary acknowledgements must not rebuild every tag and feed row.
+      if (vault.remoteRevision === revision) this.update(patch)
+      else this.syncFromVault(patch)
     } catch (error) {
-      this.update({ authFailed: isAuthFailure(error), error: `保存失败：${describeError(error)}` })
+      if (vault !== this.vault) return
+      this.persistEdits(vault)
+      this.unverified = !!this.cache
+      const offline = isOffline(error) && !!this.pending
+      this.syncFromVault({ offline, authFailed: isAuthFailure(error),
+        syncIssue: this.unverified ? describeError(error) : '',
+        error: offline ? null : '保存失败：' + describeError(error) })
+      await this.pending?.ready
     } finally {
-      this.pendingSaves--
-      this.update({ saving: this.pendingSaves > 0 })
+      if (vault === this.vault) {
+        this.pendingSaves--
+        this.update({ saving: this.pendingSaves > 0 })
+      }
     }
   }
 
   /** Stop the auto-save timer; call on unmount. */
   dispose(): void {
     this.generation++
+    this.pendingSaves = 0
     this.images.clear()
-    this.preview = this.vault = null
+    this.vault = null
     this.cached = null
     this.cache?.close()
     this.drafts.close()

@@ -172,10 +172,10 @@ export interface GitHubBlob {
 
 /** The outcome of a connect-time token check. */
 export interface RepoAccessCheck {
-  /** Whether the token may read this repository. */
+  /** Whether the token can read this private notebook repository. */
   ok: boolean
   /** Why the check failed, in the categories the connect form can explain. */
-  reason?: 'bad-token' | 'no-repo' | 'owner-mismatch' | 'http' | 'network'
+  reason?: 'bad-token' | 'no-repo' | 'owner-mismatch' | 'not-private' | 'invalid-metadata' | 'http' | 'network'
   /** The explanation, ready to show under the form. */
   message?: string
 }
@@ -395,10 +395,9 @@ export class GitHubContentsStore {
    * against its selected repositories (Metadata: read is built in), so this
    * works with the minimal Contents-only token the connect form asks for.
    *
-   * The response's repository owner is compared against the configured owner,
-   * which ties the authorization to one account: a token from anybody else —
-   * or a repository that is not theirs — fails the check.
-   * @returns whether the token may read this repository, and why not.
+   * Both connection methods require GitHub to confirm the configured owner
+   * and a private repository before any notebook data is sent.
+   * @returns whether the repository is suitable for a new connection.
    */
   async verifyAccess(): Promise<RepoAccessCheck> {
     let response: Response
@@ -415,18 +414,32 @@ export class GitHubContentsStore {
       }
     }
     if (response.ok) {
-      let owner: string | undefined
-      try {
-        const body = (await response.json()) as { owner?: { login?: string } }
-        owner = body.owner?.login
-      } catch {
-        /* body was not JSON; the ownership check simply skips */
-      }
-      if (owner !== undefined && owner.toLowerCase() !== this.owner.toLowerCase()) {
+      const body = await response.json().catch(() => null) as {
+        owner?: { login?: unknown }
+        private?: unknown
+        visibility?: unknown
+      } | null
+      const owner = body?.owner?.login
+      if (typeof owner === 'string' && owner.toLowerCase() !== this.owner.toLowerCase()) {
         return {
           ok: false,
           reason: 'owner-mismatch',
           message: `这个仓库属于 ${owner}，不属于 ${this.owner}，请检查 GitHub 用户名与仓库名。`,
+        }
+      }
+      if (body?.private === false || body?.visibility === 'public' || body?.visibility === 'internal') {
+        return {
+          ok: false,
+          reason: 'not-private',
+          message: `${this.slug} 不是私有仓库。请先在 GitHub 将它设为私有，或选择其他私有仓库。`,
+        }
+      }
+      if (typeof owner !== 'string' || body?.private !== true ||
+        (body.visibility !== undefined && body.visibility !== 'private')) {
+        return {
+          ok: false,
+          reason: 'invalid-metadata',
+          message: '无法确认仓库归属及私有状态，请检查 GitHub 仓库设置后重试。',
         }
       }
       return { ok: true }

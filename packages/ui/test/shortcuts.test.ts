@@ -104,7 +104,7 @@ describe('resolveShortcut', () => {
  */
 function keyboardEvent(
   key: string,
-  overrides: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; target: EventTarget | null }> = {},
+  overrides: Partial<KeyboardEvent> = {},
 ): { event: KeyboardEvent; defaulted: () => boolean } {
   let defaulted = false
   const event = {
@@ -112,6 +112,10 @@ function keyboardEvent(
     metaKey: overrides.metaKey ?? false,
     ctrlKey: overrides.ctrlKey ?? false,
     altKey: overrides.altKey ?? false,
+    shiftKey: overrides.shiftKey ?? false,
+    isComposing: overrides.isComposing ?? false,
+    repeat: overrides.repeat ?? false,
+    defaultPrevented: overrides.defaultPrevented ?? false,
     target: overrides.target ?? null,
     preventDefault: () => {
       defaulted = true
@@ -121,6 +125,23 @@ function keyboardEvent(
 }
 
 describe('keydown listener', () => {
+  it('only locks when enabled, once per Ctrl/Cmd+Shift+L, including during editing', () => {
+    const seen: unknown[] = []
+    const handle = createKeydownHandler(action => seen.push(action), true)
+    const combo = { ctrlKey: true, shiftKey: true, target: element('DIV', true) }
+    const unsupported = keyboardEvent('L', combo)
+    createKeydownHandler(action => seen.push(action))(unsupported.event)
+    assert.equal(unsupported.defaulted(), false)
+    for (const overrides of [{ shiftKey: false }, { repeat: true }, { isComposing: true }, { defaultPrevented: true }]) {
+      const keystroke = keyboardEvent('L', { ...combo, ...overrides })
+      handle(keystroke.event)
+      assert.equal(keystroke.defaulted(), false)
+    }
+    handle(keyboardEvent('L', combo).event)
+    handle(keyboardEvent('l', { metaKey: true, shiftKey: true }).event)
+    assert.deepEqual(seen, [{ kind: 'lock' }, { kind: 'lock' }])
+  })
+
   // This half used to live inside a useEffect, where nothing could reach it — so
   // the rules about what gets swallowed were untested by construction.
 

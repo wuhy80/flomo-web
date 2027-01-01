@@ -1,5 +1,5 @@
 /**
- * Unit tests for the three-day device trust store.
+ * Unit tests for the device trust store.
  *
  * The interesting behaviour is small and sits at the edges: what counts as
  * young enough, what happens to an expired entry, and the fact that every
@@ -12,7 +12,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { clearTrust, loadTrust, saveTrust, TRUST_DAYS } from '../src/device-trust.ts'
+import {
+  clearTrust, defaultTrustDays, loadTrust, rememberUnlock, saveTrust, TRUST_DAYS, TRUST_UNTIL_LOCK,
+} from '../src/device-trust.ts'
 
 /** A storage stand-in backed by a map, handed back for direct seeding. */
 function fakeArea(): {
@@ -50,6 +52,41 @@ describe('device trust', () => {
 
     assert.equal(loadTrust(area), null, 'a lapsed grant is not a grant')
     assert.equal(backing.size, 0, 'and it is gone from storage, not merely stale')
+  })
+
+  it('offers 30 days without extending the deadline on automatic unlock', () => {
+    const { area } = fakeArea()
+    const before = Date.now()
+    rememberUnlock('abc==', { remember: true, trustDays: 30 }, area)
+    const trust = loadTrust(area)
+    assert.ok(trust)
+    assert.ok(trust.expires >= before + 30 * 86_400_000)
+    assert.ok(trust.expires <= Date.now() + 30 * 86_400_000)
+    rememberUnlock('abc==', undefined, area)
+    assert.deepEqual(loadTrust(area), trust)
+  })
+
+  it('only keeps a key indefinitely by explicit choice and revokes it on opt-out', () => {
+    const { area } = fakeArea()
+    assert.equal(defaultTrustDays(area), 3)
+    rememberUnlock('abc==', { trustDays: 'always' }, area)
+    assert.equal(loadTrust(area), null)
+    rememberUnlock('abc==', { remember: true, trustDays: 'always' }, area)
+    assert.deepEqual(loadTrust(area), { key: 'abc==', expires: TRUST_UNTIL_LOCK })
+    rememberUnlock('abc==', { remember: false }, area)
+    assert.equal(loadTrust(area), null)
+    assert.equal(defaultTrustDays(area), 'never')
+    rememberUnlock('abc==', { remember: true, trustDays: 30 }, area)
+    clearTrust(area)
+    assert.equal(defaultTrustDays(area), 3)
+  })
+
+  it('clears the previous grant if a shorter replacement cannot be written', () => {
+    const { area } = fakeArea()
+    rememberUnlock('abc==', { remember: true, trustDays: 'always' }, area)
+    area.setItem = () => { throw new Error('quota') }
+    rememberUnlock('abc==', { remember: true }, area)
+    assert.equal(loadTrust(area), null)
   })
 
   it('clears on demand', () => {

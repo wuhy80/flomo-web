@@ -8,7 +8,7 @@
  */
 
 import type * as React from 'react'
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { Memo, MemoSearch } from '@flomo/core'
 import { SearchMatches } from './FeedSearch.tsx'
@@ -33,6 +33,7 @@ export interface FeedProps {
   recyclable?: boolean
   paging?: Paging
   drafts?: MemoItemProps['drafts']
+  resumeMemoId?: MemoItemProps['resumeMemoId']
   recentMemos?: MemoItemProps['recentMemos']
   knownTags?: MemoItemProps['knownTags']
   /** Memos to render, in the order the session returned them. */
@@ -107,6 +108,7 @@ export function Feed({
   recyclable,
   paging,
   drafts,
+  resumeMemoId,
   recentMemos,
   knownTags,
   memos,
@@ -126,9 +128,35 @@ export function Feed({
   onAddImage,
 }: FeedProps): React.ReactElement {
   const top = useRef<HTMLDivElement>(null)
-  const ordered = useMemo(() => orderFeed(memos), [memos])
-  const size = paging?.size ?? (memos.length || 1)
-  const { page, count, start, end } = pageBounds(memos.length, paging?.page ?? 1, size)
+  // Saving can remove the search term or tag that put this note in the
+  // current list. Hold its place only until the writer exits or navigates.
+  const [editing, setEditing] = useState<Array<{
+    id: string; index: number; search: typeof search; page?: number; hash: string
+  }>>([])
+  const hash = typeof location === 'undefined' ? '' : location.hash
+  const matching = useMemo(() => orderFeed(memos), [memos])
+  const ordered = useMemo(() => {
+    let result = matching
+    for (const item of editing) {
+      if (item.search !== search || item.page !== paging?.page || item.hash !== hash ||
+          result.some(memo => memo.id === item.id)) continue
+      const current = recentMemos?.find(memo => memo.id === item.id)
+      if (current) {
+        if (result === matching) result = [...matching]
+        result.splice(item.index, 0, current)
+      }
+    }
+    return result
+  }, [matching, editing, search, paging?.page, hash, recentMemos])
+  const onEditing = useCallback((id: string, open: boolean) => {
+    setEditing(items => {
+      const next = items.filter(item => item.id !== id)
+      if (open) next.push({ id, index: ordered.findIndex(memo => memo.id === id), search, page: paging?.page, hash })
+      return next
+    })
+  }, [ordered, search, paging?.page, hash])
+  const size = paging?.size ?? (ordered.length || 1)
+  const { page, count, start, end } = pageBounds(ordered.length, paging?.page ?? 1, size)
   const dates = useMemo(() => count > 1 ? pageDates(ordered, size) : [], [ordered, size, count])
   useEffect(() => {
     // A deletion or a stale bookmark can leave the requested page past the end.
@@ -148,11 +176,11 @@ export function Feed({
     }
   }, [heading, firstId, page])
 
-  if (memos.length === 0) {
+  if (ordered.length === 0) {
     return <div className="fl-empty">{emptyText}</div>
   }
 
-  const controls = paging && memos.length > MIN_PAGE_SIZE ? {
+  const controls = paging && ordered.length > MIN_PAGE_SIZE ? {
     ...paging,
     change(next: number, size: number) {
       paging.change(next, size)
@@ -167,7 +195,7 @@ export function Feed({
   } : null
   return (
     <div ref={top} className="fl-feed" tabIndex={-1}>
-      {controls && <PageBar paging={controls} total={memos.length} dates={dates} />}
+      {controls && <PageBar paging={controls} total={ordered.length} dates={dates} />}
       {search && <SearchMatches terms={search.terms} input={searchInput} total={memos.length} paged={!!controls} />}
       {ordered.slice(start, end).map((memo) => (
         <MemoItem
@@ -175,6 +203,8 @@ export function Feed({
           readOnly={readOnly}
           recyclable={recyclable}
           drafts={drafts}
+          resumeMemoId={resumeMemoId}
+          onEditing={onEditing}
           recentMemos={recentMemos}
           knownTags={knownTags}
           memo={memo}
@@ -190,7 +220,7 @@ export function Feed({
           onAddImage={onAddImage}
         />
       ))}
-      {controls && count > 1 && <PageBar paging={controls} total={memos.length} dates={dates} bottom />}
+      {controls && count > 1 && <PageBar paging={controls} total={ordered.length} dates={dates} bottom />}
     </div>
   )
 }

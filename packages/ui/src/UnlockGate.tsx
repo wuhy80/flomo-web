@@ -24,6 +24,7 @@ import { useCallback, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { checkNewPassword, canSubmitUnlock } from './password-policy.ts'
+import { defaultTrustDays } from './device-trust.ts'
 import type { SessionStatus, UnlockOptions } from './session.ts'
 
 /** Which form the gate is showing. */
@@ -49,6 +50,8 @@ export interface UnlockGateProps {
   /** Set immediately after creating a vault; the user must save it. */
   recoveryCode: string | null
   brand?: string
+  /** Only the web session remembers a key in browser storage. */
+  canRemember?: boolean
   onCreate: (password: string, options: UnlockOptions) => void
   onUnlock: (password: string, options: UnlockOptions) => void
   onUnlockWithRecovery: (code: string, options: UnlockOptions) => void
@@ -84,6 +87,7 @@ export function UnlockGate({
   error,
   recoveryCode,
   brand = 'flomo',
+  canRemember = true,
   onCreate,
   onUnlock,
   onUnlockWithRecovery,
@@ -95,7 +99,7 @@ export function UnlockGate({
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [code, setCode] = useState('')
-  const [remember, setRemember] = useState(true)
+  const [trustDays, setTrustDays] = useState<NonNullable<UnlockOptions['trustDays']> | 'never'>(defaultTrustDays)
   const [reveal, setReveal] = useState(false)
 
   const busy = status === 'unlocking'
@@ -117,13 +121,15 @@ export function UnlockGate({
     (event: FormEvent) => {
       event.preventDefault()
       if (!canSubmit) return
-      const options: UnlockOptions = { remember }
+      const options: UnlockOptions = canRemember && trustDays !== 'never'
+        ? { remember: true, trustDays }
+        : { remember: false }
       if (mode === 'create') onCreate(password, options)
       else if (mode === 'unlock') onUnlock(password, options)
       else if (mode === 'reinitialize') onReinitialize?.(password, options)
       else onUnlockWithRecovery(code.trim(), options)
     },
-    [canSubmit, mode, password, code, remember, onCreate, onUnlock, onUnlockWithRecovery, onReinitialize],
+    [canSubmit, mode, password, code, canRemember, trustDays, onCreate, onUnlock, onUnlockWithRecovery, onReinitialize],
   )
 
   /**
@@ -138,6 +144,7 @@ export function UnlockGate({
     setConfirm('')
     setCode('')
     setReveal(false)
+    if (next === 'recovery') setTrustDays('never')
     setMode(next)
   }, [])
 
@@ -285,15 +292,32 @@ export function UnlockGate({
 
           {error ? <div className="fl-gate-error">{error}</div> : null}
 
-          {mode !== 'recovery' ? (
-            <label className="fl-gate-remember" title="在本设备保存派生密钥（并非密码），72 小时内刷新不再询问">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(event) => setRemember(event.target.checked)}
-              />
-              <span>三天内免输密码</span>
-            </label>
+          {canRemember ? (
+            <div className="fl-field">
+              <label>
+                <span className="fl-field-label">在这台设备上</span>
+                <select
+                  className="fl-input"
+                  disabled={busy}
+                  value={trustDays}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setTrustDays(value === 'always' ? 'always' : value === '30' ? 30 : value === '3' ? 3 : 'never')
+                  }}
+                >
+                  <option value="never">每次打开都要解锁</option>
+                  <option value="3">免密 3 天</option>
+                  <option value="30">免密 30 天</option>
+                  <option value="always">持续免密，直到锁定或断开连接</option>
+                </select>
+              </label>
+              {trustDays !== 'never' && (
+                <p className="fl-recovery-hint" style={{ marginTop: 6 }}>
+                  {trustDays === 'always' ? '仅限私人设备。' : ''}
+                  浏览器会保存解锁密钥，使用此浏览器的人也能查看笔记。
+                </p>
+              )}
+            </div>
           ) : null}
 
           <button

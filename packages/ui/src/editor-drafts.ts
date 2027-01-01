@@ -70,7 +70,7 @@ export class EditorDrafts {
   // A second edit can start while the preceding Ctrl+S is still uploading.
   // Discarding that edit must restore the unacknowledged save, not erase it.
   private readonly pending = new Map<string, EditorDraft>()
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; save: () => void }>()
   /** Backups waiting for typing to pause, one per slot. */
   private readonly backups = new Map<string, { timer: ReturnType<typeof setTimeout>; done?: (ok: boolean) => void }>()
   /** The newest write asked for per slot. Encryption finishes out of order, so a write checks its number before it lands. */
@@ -116,8 +116,8 @@ export class EditorDrafts {
    * paused backup is only in memory until then. `pagehide` and a hidden
    * `visibilitychange` are the last moments that still run script reliably.
    */
-  private onLeaving = (): void => {
-    if (document.visibilityState === 'hidden') this.flushBackups()
+  private onLeaving = (event: Event): void => {
+    if (event.type === 'pagehide' || document.visibilityState === 'hidden') this.flushEditors()
   }
 
   private changedElsewhere(slot: string) {
@@ -475,10 +475,32 @@ export class EditorDrafts {
     this.backups.delete(slot)
   }
 
+  private revision = 0
+
   private nextWrite(slot: string): number {
-    const revision = (this.writes.get(slot) ?? 0) + 1
+    const revision = ++this.revision
     this.writes.set(slot, revision)
     return revision
+  }
+
+  private readonly inFlight = new Set<Promise<boolean>>()
+
+  private readonly unbacked = new Set<string>()
+
+  /** Wait for the latest editor revisions before dropping the unlocked key. */
+  async drain(): Promise<boolean> {
+    do {
+      this.flushBackups()
+      await Promise.all([...this.inFlight, this.historyQueue])
+    } while (this.inFlight.size || this.backups.size)
+    return this.unbacked.size === 0
+  }
+
+  private write(...args: Parameters<EditorDrafts['sealAndStore']>): Promise<boolean> {
+    const task = this.sealAndStore(...args)
+    this.inFlight.add(task)
+    void task.finally(() => this.inFlight.delete(task))
+    return task
   }
 
   /**
@@ -490,12 +512,17 @@ export class EditorDrafts {
    * {@link EditorDrafts.close} has no session left to protect or to notify,
    * and must not read the cleared state as "another tab wrote here".
    */
-  private async write(
+  private async sealAndStore(
     slot: string, draft: EditorDraft, revision: number, canWrite?: () => boolean, done?: (ok: boolean) => void,
   ): Promise<boolean> {
     const { area, vault, generation } = this
     const key = this.prefix + slot
     const finish = (ok: boolean): boolean => {
+      if (generation === this.generation && this.entries.get(slot) === draft &&
+          this.writes.get(slot) === revision && !slot.startsWith('pref:')) {
+        if (ok || draft.submitted) this.unbacked.delete(slot)
+        else this.unbacked.add(slot)
+      }
       done?.(ok)
       return ok
     }
@@ -515,14 +542,25 @@ export class EditorDrafts {
 
   schedule(slot: string, save: () => void): void {
     this.cancel(slot)
-    this.timers.set(slot, setTimeout(() => {
-      this.timers.delete(slot)
-      if (!this.changedElsewhere(slot)) save()
-    }, DIARY_SAVE_MS))
+    const timer = setTimeout(() => this.commit(slot), DIARY_SAVE_MS)
+    this.timers.set(slot, { timer, save })
+  }
+
+  private commit(slot: string) {
+    const scheduled = this.timers.get(slot)
+    if (!scheduled) return
+    this.cancel(slot)
+    if (!this.changedElsewhere(slot)) scheduled.save()
+  }
+
+  /** Only valid, scheduled edits are submitted. Quick capture stays a draft. */
+  flushEditors(): void {
+    for (const slot of [...this.timers.keys()]) this.commit(slot)
+    this.flushBackups()
   }
 
   cancel(slot: string): void {
-    clearTimeout(this.timers.get(slot))
+    clearTimeout(this.timers.get(slot)?.timer)
     this.timers.delete(slot)
   }
 
@@ -552,6 +590,7 @@ export class EditorDrafts {
   }
 
   discard(slot: string): void {
+    this.unbacked.delete(slot)
     this.pending.delete(slot)
     this.cancel(slot)
     this.cancelBackup(slot)
@@ -582,6 +621,7 @@ export class EditorDrafts {
     this.pending.clear()
     this.savedList = []
     this.staleSlots.clear()
+    this.unbacked.clear()
     this.stored.clear()
     this.capture = 'capture'
     this.vault = undefined
@@ -589,6 +629,7 @@ export class EditorDrafts {
 
   clear(): void {
     this.close()
+    this.writes.clear()
     if (!this.area) return
     for (const key of this.area.keys()) if (key.startsWith(this.prefix)) this.area.removeItem(key)
   }

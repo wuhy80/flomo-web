@@ -313,6 +313,36 @@ describe('contents client', () => {
     assert.equal(meta.auth, 'Bearer ghp_secret')
   })
 
+  it('rejects public and organization-internal repositories before connecting', async () => {
+    for (const metadata of [
+      { private: false },
+      { private: true, visibility: 'internal' },
+      { private: true, visibility: 'public' },
+    ]) {
+      const store = client({
+        fetchImpl: async () => Response.json({ owner: { login: 'me' }, ...metadata }),
+      })
+      const check = await store.verifyAccess()
+      assert.equal(check.ok, false)
+      assert.equal(check.reason, 'not-private')
+      assert.match(check.message ?? '', /私有仓库/)
+    }
+  })
+
+  it('requires positive confirmation of ownership and privacy from GitHub', async () => {
+    for (const body of [
+      'invalid JSON', 'null', '{"private":true}', '{"owner":{"login":"me"}}',
+      '{"owner":{"login":9},"private":true}', '{"owner":{"login":"me"},"private":"true"}',
+    ]) {
+      const store = client({ fetchImpl: async () => new Response(body) })
+      assert.equal((await store.verifyAccess()).reason, 'invalid-metadata')
+    }
+    const store = client({
+      fetchImpl: async () => Response.json({ owner: { login: 'Me' }, private: true, visibility: 'private' }),
+    })
+    assert.deepEqual(await store.verifyAccess(), { ok: true })
+  })
+
   it('explains a bad token instead of throwing it at the user', async () => {
     const failing = client({
       fetchImpl: (async () =>

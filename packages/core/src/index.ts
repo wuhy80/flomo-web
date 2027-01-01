@@ -198,6 +198,7 @@ export type { ExternalMediaStore, R2Config } from './r2.ts'
 export type {
   CreatedVault,
   LoadProgress,
+  VaultChanges,
   VaultFiles,
   ReinitializedVault,
   TagAddResult,

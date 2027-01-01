@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import type { EditorDrafts } from './editor-drafts.ts'
+import { autoSaveMemo } from './memo-autosave.ts'
 import { defaultKeys, formatActions, formatKey, markdownKeys, preferenceKey } from './markdown-keys.ts'
 import type { FormatName, KeyMap } from './markdown-keys.ts'
 import { defaultTools, toolbarLabels, toolbarOrder, toolbarPreference, type ToolbarTool } from './toolbar.ts'
@@ -41,6 +42,7 @@ export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
   const [keys, setKeys] = useState(() => markdownKeys(drafts))
   const [clean, setClean] = useState(() => drafts.preference<boolean>('clean-paste', false))
   const [direct, setDirect] = useState(() => drafts.preference<boolean>('direct-edit', true))
+  const [automatic, setAutomatic] = useState(() => drafts.preference<boolean>(autoSaveMemo, true) !== false)
   const [editing, setEditing] = useState<FormatName>()
   const [message, setMessage] = useState('')
   const revision = useRef(0)
@@ -63,6 +65,14 @@ export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
         void drafts.savePreference('direct-edit', enabled).then(ok => setMessage(ok ? '已保存到本机' : '仅本次生效'))
       }} />
       单击 Markdown 卡片正文直接编辑
+    </label>
+    <label className="fl-direct-setting">
+      <input type="checkbox" checked={automatic} onChange={event => {
+        const enabled = event.target.checked
+        setAutomatic(enabled)
+        void drafts.savePreference(autoSaveMemo, enabled).then(ok => setMessage(ok ? '已保存到本机' : '仅本次生效'))
+      }} />
+      编辑已有笔记时，停笔 2 秒自动保存
     </label>
     <label className="fl-direct-setting">
       <input type="checkbox" checked={clean} onChange={event => {

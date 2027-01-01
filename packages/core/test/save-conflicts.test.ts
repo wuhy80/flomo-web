@@ -99,7 +99,7 @@ describe('saving against another device', () => {
     assert.deepEqual(await storedMemos(store), ['来自 A，改过了', '来自 B'])
   })
 
-  it('keeps whichever edit to the same memo was made later, whichever device saved last', async () => {
+  it('keeps both versions of concurrent edits, regardless of upload order', async () => {
     const store = new MemoryStore()
     const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
     const memo = vault.add('原文')
@@ -113,7 +113,7 @@ describe('saving against another device', () => {
     // …but this device's edit is the later one, though it saves after.
     vault.edit(memo.id, '这里后改')
     await vault.flush()
-    assert.deepEqual(await storedMemos(store), ['这里后改'])
+    assert.deepEqual(await storedMemos(store), ['别处先改', '这里后改'].sort())
 
     // And the other way round: the device that saves last is not always right.
     const stale = await otherDevice(store)
@@ -123,7 +123,7 @@ describe('saving against another device', () => {
     quick.edit(memo.id, '别处后改')
     await quick.flush()
     await stale.flush()
-    assert.deepEqual(await storedMemos(store), ['别处后改'])
+    assert.deepEqual(await storedMemos(store), ['这里后改', '这里先改', '别处后改'].sort())
   })
 
   it('ranks a delete by when it happened, not by the edit it follows', async () => {

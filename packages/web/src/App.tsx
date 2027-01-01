@@ -7,7 +7,7 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { createR2MediaStore } from '@flomo/core'
+import { createR2MediaStore, GitHubContentsStore } from '@flomo/core'
 import { FlomoApp, GitHubVaultSession, browserCacheArea, tokenDaysLeft, type FlomoAppProps } from '@flomo/ui'
 
 import { clearConfig, configFromLogin, loadConfig, saveConfig } from './config.ts'
@@ -79,34 +79,19 @@ export function App(): React.ReactElement {
   const [config, setConfig] = useState<WebConfig | null>(() => loadConfig())
   const [editing, setEditing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [renewing, setRenewing] = useState(false)
-
-  /**
-   * The token a refresh was already attempted for.
-   *
-   * Without this, a relay that answers with a short lifetime (or no lifetime at
-   * all, but a token the margin still considers stale) would make the refresh
-   * effect re-trigger itself forever: each answer produces a new config object,
-   * which is this effect's dependency, and the new token would look stale again
-   * on the next pass. One attempt per token is the correct unit.
-   */
-  const refreshAttemptedFor = useRef<string | null>(null)
+  // React StrictMode may replay this effect, but OAuth state is single use.
+  const loginRequest = useRef<ReturnType<typeof takeCallback> | null>(null)
 
   useEffect(() => {
     if (callback === 'idle') return
     let cancelled = false
 
     void (async () => {
-      const result = await takeCallback(currentSearch())
+      const result = await (loginRequest.current ??= takeCallback(currentSearch()))
+      if (cancelled) return
       // The parameters are spent either way; leaving a `code` in the address bar
       // puts it in the next bookmark and screenshot for no benefit.
       clearCallbackFromUrl()
-      if (cancelled) return
-
-      // Unconditionally, and before any early return: a callback that produced
-      // nothing usable must still stop the "正在完成登录" screen, or the app is
-      // stuck on it for as long as the tab lives.
-      setCallback('idle')
 
       if (result.kind === 'none') {
         // A `?code=` that was not an OAuth callback after all (or one already
@@ -123,11 +108,26 @@ export function App(): React.ReactElement {
       // Repository and branch are kept from an existing config: a refresh must
       // not quietly move the vault back to the default repository name.
       const next = configFromLogin(result.session, loadConfig() ?? undefined)
+      const check = await new GitHubContentsStore(next).verifyAccess()
+      if (cancelled) return
+      if (!check.ok) {
+        setNotice(check.reason === 'bad-token' ? 'GitHub 登录已失效，请重新登录。' : check.message ?? '连接校验失败，请重试。')
+        setEditing(true)
+        return
+      }
       saveConfig(next)
       setConfig(next)
       setEditing(false)
       setNotice(null)
-    })()
+    })().catch(() => {
+      if (cancelled) return
+      setNotice('无法完成 GitHub 登录，请重试。')
+      setEditing(true)
+    }).finally(() => {
+      if (cancelled) return
+      loginRequest.current = null
+      setCallback('idle')
+    })
 
     return () => {
       cancelled = true
@@ -136,52 +136,32 @@ export function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  useEffect(() => {
-    if (!config || !needsRefresh(config)) return
-    // One attempt per token: see `refreshAttemptedFor`. A second pass over the
-    // same token can only repeat the same answer.
-    if (refreshAttemptedFor.current === config.token) return
-    refreshAttemptedFor.current = config.token
-
-    let cancelled = false
-    setRenewing(true)
-
-    void (async () => {
-      const refreshToken = config.refreshToken
-      if (refreshToken === undefined) return
-      const session = await refreshSession(refreshToken)
-      if (cancelled) return
-      setRenewing(false)
-      // A failed renewal is not an error worth a banner: the token still works
-      // until it lapses, and the session will say so then with a real message.
-      if (session === null) return
-      const next = configFromLogin(session, config)
-      saveConfig(next)
-      setConfig(next)
-    })()
-
-    return () => {
-      cancelled = true
+  const connection = useMemo(() => {
+    if (!config) return null
+    let latest = config
+    let renewal: Promise<string | null> | undefined
+    // Only the cloud probe waits for OAuth. A renewal must never remount an
+    // editor that has started accepting changes from the local snapshot.
+    const renew = async () => {
+      if (!latest.refreshToken || !needsRefresh(latest)) return null
+      const renewed = await refreshSession(latest.refreshToken)
+      if (!renewed || renewed.login.toLowerCase() !== latest.owner.toLowerCase()) return null
+      const next = { ...configFromLogin(renewed, latest), storage: latest.storage }
+      const current = loadConfig()
+      if (current?.token === latest.token && current.owner === latest.owner &&
+          current.repo === latest.repo && current.branch === latest.branch) saveConfig(next)
+      latest = next
+      return next.token
     }
+    const session = new GitHubVaultSession({
+      owner: config.owner, repo: config.repo, token: config.token, branch: config.branch,
+      cache: browserCacheArea(),
+      ...(config.auth === 'oauth' && { renew: () => renewal ??= renew().finally(() => { renewal = undefined }) }),
+      ...(config.storage && { media: createR2MediaStore(config.storage) }),
+    })
+    return { session, get current() { return latest } }
   }, [config])
-
-  const session = useMemo(
-    () =>
-      config
-        ? new GitHubVaultSession({
-            owner: config.owner,
-            repo: config.repo,
-            token: config.token,
-            ...(config.branch ? { branch: config.branch } : {}),
-            // Ciphertext only, so offline reading costs nothing in secrecy.
-            cache: browserCacheArea(),
-            // Images follow the storage the reader configured; without one they
-            // keep going into the repository, exactly as before.
-            ...(config.storage ? { media: createR2MediaStore(config.storage) } : {}),
-          })
-        : null,
-    [config],
-  )
+  const session = connection?.session
 
   useEffect(() => {
     if (!session) return
@@ -196,6 +176,7 @@ export function App(): React.ReactElement {
   }, [])
 
   const handleDisconnect = useCallback(() => {
+    if (session?.hasLocalEdits && !window.confirm('本机还有未同步的改动。断开会永久清除这些改动和本机草稿。仍要断开吗？')) return
     // The remembered vault key, encrypted drafts and offline copies all belong to this device.
     session?.resetLocal()
     clearConfig()
@@ -215,7 +196,7 @@ export function App(): React.ReactElement {
     setNotice(null)
   }, [handleDisconnect])
 
-  if (callback === 'pending' || renewing) {
+  if (callback === 'pending') {
     return (
       <div className="fl-root">
         <div className="fl-gate">
@@ -224,7 +205,7 @@ export function App(): React.ReactElement {
               <span className="fl-brand-dot" aria-hidden="true" />
               flomo
             </div>
-            <h1 className="fl-gate-title">{renewing ? '正在续期登录…' : '正在完成 GitHub 登录…'}</h1>
+            <h1 className="fl-gate-title">正在完成 GitHub 登录…</h1>
             <p className="fl-gate-sub">稍等，正在和 GitHub 确认身份。</p>
           </div>
         </div>
@@ -235,7 +216,7 @@ export function App(): React.ReactElement {
   if (!session || editing) {
     return (
       <SetupForm
-        {...(config ? { initial: config } : {})}
+        {...(connection ? { initial: connection.current } : {})}
         onSubmit={handleSubmit}
         notice={notice}
         {...(config ? { onCancel: () => setEditing(false) } : {})}
@@ -327,7 +308,7 @@ export function App(): React.ReactElement {
       renderMediaSettings={() => {
         if (!config) return null
         const saveStorage = (storage: StorageConfig | null): void => {
-          const next: WebConfig = { ...config }
+          const next: WebConfig = { ...(connection?.current ?? config) }
           if (storage === null) delete next.storage
           else next.storage = storage
           saveConfig(next)

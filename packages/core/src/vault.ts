@@ -50,6 +50,16 @@ import { archivedMediaName, mapMemoImages, storedImage, type ArchiveWriter } fro
 import { TAGS_FILE, deleteTag, normaliseTagName, parseTags, tagKey, tagNameProblem } from './tags.ts'
 import type { Memo, Shard, ShardIndex, Todo, TodoPatch, VaultHeader } from './types.ts'
 
+export interface VaultChanges {
+  memos: { id: string; before: Memo | null; after: Memo | null }[]
+  tags?: { before: string[]; after: string[] }
+  todos?: { before: Todo[]; after: Todo[] }
+}
+
+function equal(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b)
+}
+
 /** Default directory holding the monthly shards. */
 export const DATA_DIR = 'data'
 
@@ -301,7 +311,20 @@ export class FlomoVault {
   private readonly shardShas = new Map<string, string>()
   // A later edit to the same month must survive an earlier, slower upload.
   private readonly dirty = new Map<string, number>()
-  private markDirty(month: string): void {
+  private readonly originals = new Map<string, Memo | null>()
+  private baseTags: string[] = []
+  private baseTodos: Todo[] = []
+  conflictCopies = 0
+  /** Incremented when a rejected PUT causes a remote merge during flush. */
+  remoteRevision = 0
+
+  private changeMemo(id: string, value: Memo | null): void {
+    const old = this.memos.get(id)
+    if (!old && !value) return
+    if (!this.originals.has(id)) this.originals.set(id, old ?? null)
+    const month = monthOf((value ?? old!).createdAt)
+    if (value) this.memos.set(id, value)
+    else this.memos.delete(id)
     this.dirty.set(month, (this.dirty.get(month) ?? 0) + 1)
   }
   /** The standalone checklist, in stored order; open tasks first, new at the top. */
@@ -574,8 +597,96 @@ export class FlomoVault {
     return this.loadFiles(await readVaultFiles(this.store, undefined, progress))
   }
 
+  /** Only modified records and their common ancestors go into the encrypted local queue. */
+  pendingChanges(): VaultChanges {
+    return {
+      memos: [...this.originals].map(([id, before]) => ({ id, before, after: this.memos.get(id) ?? null })),
+      ...(this.tagsDirty && { tags: { before: this.baseTags, after: [...this.manualTags] } }),
+      ...(this.todosDirty && { todos: { before: this.baseTodos, after: [...this.todoItems, ...this.removedTodos] } }),
+    }
+  }
+
+  /** Replay against an authenticated snapshot, including edits made while it was downloading. */
+  applyChanges(changes: VaultChanges): void {
+    for (const { id, before, after } of changes.memos) {
+      const current = this.memos.get(id) ?? null
+      if (equal(current, after) || equal(before, after)) continue
+      if (equal(current, before)) {
+        this.changeMemo(id, after)
+        continue
+      }
+      // Never delete a remote edit or resurrect a purged note merely because it was pinned.
+      if (!after || (!current && before?.content === after.content)) continue
+      if (current && before && (current.content === before.content || after.content === before.content ||
+          current.content === after.content) && equal(before.images, after.images)) {
+        const body = current.content === before.content ? after : current
+        if (before.deletedAt !== current.deletedAt || before.deletedAt !== after.deletedAt) {
+          const resolved = mergeMemos(after, current)
+          if (!equal(current, resolved)) this.changeMemo(id, resolved)
+          continue
+        }
+        const merged = { ...body, pinned: after.pinned === before.pinned ? current.pinned : after.pinned,
+          deletedAt: after.deletedAt === before.deletedAt ? current.deletedAt : after.deletedAt }
+        if (!merged.pinned) delete merged.pinned
+        if (!merged.deletedAt) delete merged.deletedAt
+        if (!equal(current, merged)) this.changeMemo(id, merged)
+        continue
+      }
+      // A lost PUT response can replay an already accepted copy. Do not duplicate it.
+      if ([...this.memos.values()].some(m => m.createdAt === after.createdAt &&
+          m.updatedAt === after.updatedAt && m.content === after.content && equal(m.images, after.images))) continue
+      const copy = { ...after, id: this.newId() }
+      this.changeMemo(copy.id, copy)
+      this.conflictCopies++
+    }
+    if (changes.tags) {
+      const { before, after } = changes.tags
+      const tags = this.manualTags.filter(tag => !before.includes(tag) || after.includes(tag))
+      for (const tag of after) {
+        if (!before.includes(tag) && !tags.some(t => tagKey(t) === tagKey(tag))) tags.push(tag)
+      }
+      if (!equal(tags, this.manualTags)) {
+        this.manualTags = tags
+        this.tagsDirty = true
+      }
+    }
+    if (changes.todos) {
+      const { before, after } = changes.todos
+      const remote = [...this.todoItems, ...this.removedTodos]
+      if (equal(remote, after) || equal(before, after)) return
+      const items = equal(remote, before) ? after : this.mergeTasks(before, after, remote)
+      if (equal(remote, items)) return
+      this.todoItems = reopenAncestors(items.filter(task => !task.removed))
+      this.removedTodos = items.filter(task => task.removed)
+      this.todosDirty = true
+    }
+  }
+
+  private mergeTasks(before: Todo[], after: Todo[], remote: Todo[]): Todo[] {
+    const base = new Map(before.map(t => [t.id, t]))
+    const cloud = new Map(remote.map(t => [t.id, t]))
+    const result: Todo[] = []
+    const copy = (t: Todo): Todo => ({ ...t, id: this.newId(),
+      ...(t.children && { children: t.children.map(copy) }) })
+    for (const local of after) {
+      const prior = base.get(local.id)
+      const other = cloud.get(local.id)
+      cloud.delete(local.id)
+      if (equal(prior, local)) {
+        if (other) result.push(other)
+      } else if (equal(prior, other) || equal(local, other)) result.push(local)
+      else {
+        if (other) result.push(other)
+        result.push(copy(local))
+        this.conflictCopies++
+      }
+    }
+    for (const [id, task] of cloud) if (!equal(base.get(id), task)) result.push(task)
+    return result
+  }
+
   /** Authenticate a complete snapshot before replacing any part of the active view. */
-  async loadFiles(files: VaultFiles, progress?: LoadProgress): Promise<number> {
+  async loadFiles(files: VaultFiles, progress?: LoadProgress, preserveChanges = false): Promise<number> {
     const months = Object.keys(files.months).sort().reverse()
     let done = 0
     const shards = await mapMonths(months, async month => {
@@ -603,6 +714,8 @@ export class FlomoVault {
     for (const shard of shards) {
       for (const memo of shard.memos) memos.set(memo.id, memo)
     }
+    const pending = preserveChanges ? this.pendingChanges() : null
+    this.originals.clear()
     this.memos = memos
     this.shardShas.clear()
     for (const shard of shards) this.shardShas.set(shard.month, shard.sha)
@@ -615,6 +728,9 @@ export class FlomoVault {
     this.tagsSha = files.tags?.sha ?? null
     this.tagsDirty = false
     this.dirty.clear()
+    this.baseTags = [...tags]
+    this.baseTodos = [...this.todoItems, ...this.removedTodos]
+    if (pending) this.applyChanges(pending)
     let count = 0
     for (const memo of memos.values()) if (memo.deletedAt === undefined) count++
     return count
@@ -704,8 +820,7 @@ export class FlomoVault {
       }
       const content = deleteTag(memo.content, original)
       if (content === memo.content) continue
-      this.memos.set(id, { ...memo, content, tags: parseTags(content) })
-      this.markDirty(monthOf(memo.createdAt))
+      this.changeMemo(id, { ...memo, content, tags: parseTags(content) })
       memos += 1
     }
     const listed = this.manualTags.find((name) => tagKey(name) === key)
@@ -742,8 +857,7 @@ export class FlomoVault {
       tags: parseTags(content),
       ...(images !== undefined && images.length > 0 ? { images } : {}),
     }
-    this.memos.set(memo.id, memo)
-    this.markDirty(monthOf(now))
+    this.changeMemo(memo.id, memo)
     return memo
   }
 
@@ -995,8 +1109,7 @@ export class FlomoVault {
         tags: parseTags(content),
         ...(images === undefined ? {} : { images }),
       }
-      this.memos.set(id, updated)
-      this.markDirty(monthOf(memo.createdAt))
+      this.changeMemo(id, updated)
       changed += 1
     }
     return changed
@@ -1041,8 +1154,7 @@ export class FlomoVault {
       tags: parseTags(content),
       updatedAt: new Date().toISOString(),
     }
-    this.memos.set(id, updated)
-    this.markDirty(monthOf(existing.createdAt))
+    this.changeMemo(id, updated)
     this.syncFromDiary(updated, existing)
     return updated
   }
@@ -1058,8 +1170,7 @@ export class FlomoVault {
     if (!existing || existing.deletedAt !== undefined) throw new Error(`找不到 memo：${id}`)
     const updated: Memo = { ...existing, pinned: pinned ?? !existing.pinned }
     if (!updated.pinned) delete updated.pinned
-    this.memos.set(id, updated)
-    this.markDirty(monthOf(existing.createdAt))
+    this.changeMemo(id, updated)
     return updated
   }
 
@@ -1068,8 +1179,7 @@ export class FlomoVault {
   trash(id: string, now = Date.now()): boolean {
     const memo = this.memos.get(id)
     if (!memo || memo.deletedAt !== undefined) return false
-    this.memos.set(id, { ...memo, deletedAt: now })
-    this.markDirty(monthOf(memo.createdAt))
+    this.changeMemo(id, { ...memo, deletedAt: now })
     return true
   }
 
@@ -1083,8 +1193,7 @@ export class FlomoVault {
     const memo = this.memos.get(id)
     if (!memo || memo.deletedAt === undefined || memo.deletedAt <= now - TRASH_TTL) return false
     const { deletedAt, ...active } = memo
-    this.memos.set(id, active)
-    this.markDirty(monthOf(active.createdAt))
+    this.changeMemo(id, active)
     return true
   }
 
@@ -1101,8 +1210,7 @@ export class FlomoVault {
   remove(id: string): boolean {
     const existing = this.memos.get(id)
     if (!existing) return false
-    this.memos.delete(id)
-    this.markDirty(monthOf(existing.createdAt))
+    this.changeMemo(id, null)
     return true
   }
 
@@ -1158,8 +1266,7 @@ export class FlomoVault {
       const line = lines[row.line]
       if (!line?.startsWith(row.prefix) || this.canWriteTodoSource?.(ref.day, memo) === false) continue
       lines[row.line] = row.prefix.replace(/\[[ xX]\]/, todo.completedAt ? '[x]' : '[ ]') + line.slice(row.prefix.length)
-      this.memos.set(memo.id, { ...memo, content: lines.join('\n'), updatedAt: new Date().toISOString() })
-      this.markDirty(monthOf(memo.createdAt))
+      this.changeMemo(memo.id, { ...memo, content: lines.join('\n'), updatedAt: new Date().toISOString() })
     }
   }
 
@@ -1492,8 +1599,7 @@ export class FlomoVault {
         continue
       }
       const normalised: Memo = { ...memo, tags: parseTags(memo.content) }
-      this.memos.set(normalised.id, normalised)
-      this.markDirty(monthOf(normalised.createdAt))
+      this.changeMemo(normalised.id, normalised)
       added += 1
     }
 
@@ -1578,12 +1684,15 @@ export class FlomoVault {
    * @param month - the shard month.
    */
   private async writeShard(month: string): Promise<void> {
-    const revision = this.dirty.get(month)
+    let revision: number | undefined
+    let uploaded: Memo[]
     const sealShard = async (): Promise<string> => {
       const inMonth = [...this.memos.values()].filter(
         (memo) => monthOf(memo.createdAt) === month,
       )
       inMonth.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
+      revision = this.dirty.get(month)
+      uploaded = inMonth
       const body = await seal(this.key, JSON.stringify(inMonth))
       const shard: Shard = {
         v: 1,
@@ -1603,6 +1712,7 @@ export class FlomoVault {
       if (!(error instanceof GitHubConflictError)) throw error
       // Only a copy that opens is replaced. One that does not may be a damaged
       // upload or not this vault's at all, so the conflict stands.
+      this.remoteRevision++
       await this.mergeRemoteShard(month).catch((cause: unknown) => {
         throw new GitHubConflictError(
           `${error.message}远端内容无法读取，未覆盖。`,
@@ -1614,17 +1724,22 @@ export class FlomoVault {
       sha = await this.store.writeText(path, await sealShard(), options())
     }
     this.shardShas.set(month, sha)
+    const saved = new Map(uploaded!.map(memo => [memo.id, memo]))
+    for (const [id, before] of this.originals) {
+      const current = this.memos.get(id)
+      const record = before ?? current ?? saved.get(id)
+      if (record && monthOf(record.createdAt) !== month) continue
+      if (saved.get(id) === current) this.originals.delete(id)
+      else this.originals.set(id, saved.get(id) ?? null)
+    }
     if (this.dirty.get(month) === revision) this.dirty.delete(month)
   }
 
   /**
    * Fold the remote copy of a month into this one, and take its sha.
    *
-   * Another device saved this month since it was read here. Memos present on
-   * both sides are reconciled by {@link mergeMemos}; the rest are kept as they
-   * are, so nothing local is dropped: a memo the remote copy lacks is either
-   * newer than that device's last sync, or was purged from its trash after
-   * this device had deleted it too.
+   * Replace the stale month with its authenticated remote copy and replay just
+   * the locally changed records. This also respects concurrent purges.
    * @param month - the shard month.
    */
   private async mergeRemoteShard(month: string): Promise<void> {
@@ -1637,13 +1752,16 @@ export class FlomoVault {
     const plain = await openSealed(this.key, parseShard(file.text, month))
     const remote = JSON.parse(plain) as Memo[]
     if (!Array.isArray(remote)) throw new VaultHeaderError('分片内容无法识别。')
-    for (const memo of remote) {
-      // A memo filed under the wrong month would be re-sealed into its own
-      // month by writeShard and then never written; it is not merged at all.
-      if (monthOf(memo.createdAt) !== month) continue
-      const mine = this.memos.get(memo.id)
-      this.memos.set(memo.id, mine === undefined ? memo : mergeMemos(mine, memo))
+    const pending = this.pendingChanges().memos.filter(({ before, after }) =>
+      (before || after) && monthOf((before ?? after)!.createdAt) === month)
+    for (const [id, memo] of this.memos) {
+      if (monthOf(memo.createdAt) === month) this.memos.delete(id)
     }
+    for (const { id } of pending) this.originals.delete(id)
+    for (const memo of remote) {
+      if (monthOf(memo.createdAt) === month) this.memos.set(memo.id, memo)
+    }
+    this.applyChanges({ memos: pending })
     this.shardShas.set(month, file.sha)
   }
 
@@ -1666,77 +1784,49 @@ export class FlomoVault {
         message: 'flomo: update todo',
       })
       // A tick made while this write was in the air still needs a write of its own.
+      this.baseTodos = [...active, ...removed]
       this.todosDirty = active !== this.todoItems || removed !== this.removedTodos
     }
     try {
       await write()
     } catch (error) {
       if (!(error instanceof GitHubConflictError)) throw error
+      this.remoteRevision++
       await this.mergeRemoteTodos()
       await write()
     }
   }
 
-  /**
-   * Fold the tasks another device created into this checklist.
-   *
-   * A task carries no modified-at, so two devices that edited the *same* task
-   * cannot be ranked; this copy wins there, being the one the user is saving
-   * right now. What the merge does guarantee is that no task either device
-   * created disappears, and that the save lands.
-   */
+  /** Preserve both task trees if two devices edited the same one. */
   private async mergeRemoteTodos(): Promise<void> {
     const file = await this.store.readText(TODO_FILE)
-    this.todoSha = file?.sha ?? null
-    if (!file) return
+    if (!file) { this.todoSha = null; return }
     const remote = parseTodoPlain(await openSealed(this.key, parseTodoDocument(file.text)))
-    const known = new Set(
-      flattenTodos([...this.todoItems, ...this.removedTodos]).map(({ todo }) => todo.id),
-    )
-    // The part of a remote task this copy does not already hold.
-    const novel = (todo: Todo): Todo | null => {
-      if (known.has(todo.id)) return null
-      known.add(todo.id)
-      if (todo.children === undefined) return todo
-      const children = todo.children.map(novel).filter((child): child is Todo => child !== null)
-      if (children.length === todo.children.length) return todo
-      if (children.length === 0) {
-        const bare = { ...todo }
-        delete bare.children
-        return bare
-      }
-      return { ...todo, children }
-    }
-    const added: Todo[] = []
-    const trashed: Todo[] = []
-    for (const todo of remote) {
-      const part = novel(todo)
-      if (part === null) continue
-      (part.removed ? trashed : added).push(part)
-    }
-    if (added.length) this.todoItems = [...this.todoItems, ...added]
-    if (trashed.length) this.removedTodos = [...this.removedTodos, ...trashed]
+    this.todoSha = file.sha
+    const items = this.mergeTasks(this.baseTodos, [...this.todoItems, ...this.removedTodos], remote)
+    this.baseTodos = remote
+    this.todoItems = reopenAncestors(items.filter(task => !task.removed))
+    this.removedTodos = items.filter(task => task.removed)
   }
 
-  /**
-   * Write the hand-added tag vocabulary, merging it with another device's if it
-   * landed first. A vocabulary is a set, so the union is the merge; which
-   * device dropped a spare tag is not recoverable, and costs nothing.
-   */
+  /** Rebase changes to the tag list on a concurrent save. */
   private async writeTags(): Promise<void> {
     const write = async (): Promise<void> => {
-      const body = await seal(this.key, JSON.stringify(this.manualTags))
+      const uploaded = [...this.manualTags]
+      const body = await seal(this.key, JSON.stringify(uploaded))
       const doc = { v: 1, iv: body.iv, ct: body.ct, updatedAt: new Date().toISOString() }
       this.tagsSha = await this.store.writeText(TAGS_FILE, `${JSON.stringify(doc)}\n`, {
         sha: this.tagsSha ?? undefined,
         message: 'flomo: update tags',
       })
-      this.tagsDirty = false
+      this.baseTags = uploaded
+      this.tagsDirty = !equal(uploaded, this.manualTags)
     }
     try {
       await write()
     } catch (error) {
       if (!(error instanceof GitHubConflictError)) throw error
+      this.remoteRevision++
       await this.mergeRemoteTags()
       await write()
     }
@@ -1745,18 +1835,16 @@ export class FlomoVault {
   /** Take the remote vocabulary's sha, and its tags that this copy lacks. */
   private async mergeRemoteTags(): Promise<void> {
     const file = await this.store.readText(TAGS_FILE)
-    this.tagsSha = file?.sha ?? null
-    if (!file) return
+    if (!file) { this.tagsSha = null; return }
     const doc = JSON.parse(file.text)
     if (doc?.v !== 1 || !isSealed(doc)) throw new VaultHeaderError('tags.json 结构无法识别。')
     const list: unknown = JSON.parse(await openSealed(this.key, doc))
-    if (!Array.isArray(list)) return
-    for (const item of list) {
-      const key = typeof item === 'string' ? tagKey(item) : undefined
-      if (key !== undefined && !this.manualTags.some((name) => tagKey(name) === key)) {
-        this.manualTags.push(item)
-      }
-    }
+    if (!Array.isArray(list)) throw new VaultHeaderError('tags.json 结构无法识别。')
+    this.tagsSha = file.sha
+    const tags = { before: this.baseTags, after: this.manualTags }
+    this.manualTags = list.filter((item): item is string => typeof item === 'string')
+    this.baseTags = [...this.manualTags]
+    this.applyChanges({ memos: [], tags })
   }
 
   /**

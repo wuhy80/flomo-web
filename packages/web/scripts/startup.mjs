@@ -3,7 +3,7 @@
  * encrypted fixture in a real Chrome profile. Run with a local Vite URL.
  */
 import assert from 'node:assert/strict'
-import { deriveRawKey, importVaultKey, sealBytes } from '../../core/src/index.ts'
+import { deriveRawKey, importVaultKey, seal, sealBytes } from '../../core/src/index.ts'
 import { fixture, openApp } from './harness.mjs'
 
 const url = process.argv[2] ?? 'http://127.0.0.1:5278/'
@@ -79,18 +79,77 @@ try {
   await waitFor('document.body.innerText.includes("离线中")', 'offline preview')
   await waitFor(media, 'cached images')
   assert.equal(await evaluate('window.mediaReads'), 0)
-  assert.equal(await evaluate('!!' + editor), false)
+  assert.equal(await evaluate(editor + '.value'), '未提交的本机草稿')
   await app.typeInto('.fl-search input', '第1070篇')
   await waitFor('document.querySelectorAll(".fl-memo").length === 1', 'offline global search')
   assert.ok((await app.memos())[0].includes('第1070篇'))
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
+  await app.clickInMemo('第1070篇', '编辑')
+  const edit = 'document.querySelector(".fl-memo-edit textarea")'
+  await app.replaceText('.fl-memo-edit textarea', '第1070篇 离线编辑的笔记')
+  await waitFor('Object.keys(localStorage).some(k => k.includes(":pending:"))', 'encrypted offline edit')
+  assert.equal(await evaluate('JSON.stringify(localStorage).includes("离线编辑的笔记")'), false)
+  assert.equal(await evaluate('window.__flomoWrites.length'), 0)
   await evaluate('sessionStorage.removeItem("offline")')
   await app.clickLabel('重新同步')
-  await waitFor('!!' + editor, 'editing after reconnect')
+  await waitFor('window.__flomoWrites.length === 1 && !Object.keys(localStorage).some(k => k.includes(":pending:"))', 'sync after reconnect')
+  assert.equal(await evaluate(edit + '.value'), '第1070篇 离线编辑的笔记')
   assert.equal(await evaluate(editor + '.value'), '未提交的本机草稿')
   assert.equal(await evaluate('document.querySelector(".fl-search input").value'), '第1070篇')
   assert.deepEqual(await evaluate('window.__flomoReads'), ['vault.json', 'data', 'todo.json', 'tags.json'])
-  console.log('offline reading, image reuse, global search and draft restoration passed')
+  console.log('offline reading, image reuse, global search, draft restoration and manual sync passed')
+
+  // A cold offline reload must restore the card, not just an invisible pending request.
+  await evaluate('location.hash = "#view=focus%3Aimage"')
+  await waitFor('!!document.querySelector("[data-memo-id=image]")', 'focus on the image note')
+  await app.clickInMemo('测试插图', '编辑')
+  await evaluate('sessionStorage.offline = "1"')
+  await app.replaceText('[data-memo-id="image"] textarea', '正在离线写作，等待重新联网')
+  await waitFor('document.body.innerText.includes("离线中")', 'failed upload left a local copy')
+  await evaluate('document.querySelector(\'[data-memo-id="image"] textarea\').setSelectionRange(3, 3)')
+  await new Promise(resolve => setTimeout(resolve, 500))
+  await evaluate('window.__previous = true')
+  await cdp.send('Page.reload')
+  await waitFor('!window.__previous && !!' + edit + ' && document.body.innerText.includes("离线中")', 'offline editor restored')
+  assert.equal(await evaluate(edit + '.value'), '正在离线写作，等待重新联网')
+  assert.equal(await evaluate(edit + '.selectionStart'), 3)
+  const replaceRemote = async content => {
+    const updatedAt = '2030-01-02T09:00:00Z'
+    const record = { id: 'image', content, createdAt: date, updatedAt, tags: [], images: [ref] }
+    const shard = { v: 1, month: '2030-01', updatedAt, ...await seal(key, JSON.stringify([record])) }
+    const write = { path: 'data/2030-01.json', sha: 'other-' + content.length,
+      body: JSON.stringify({ content: btoa(JSON.stringify(shard)) }) }
+    await evaluate('window.__flomoWrites.push(' + JSON.stringify(write) + ')')
+  }
+  await evaluate('sessionStorage.removeItem("offline"); window.dispatchEvent(new Event("online"))')
+  await waitFor('window.__flomoWrites.length === 2 && !Object.keys(localStorage).some(k => k.includes(":pending:"))', 'automatic sync after online event')
+  console.log('offline reload, caret restoration and automatic sync passed')
+
+  await evaluate('sessionStorage.offline = "1"; window.__previous = true')
+  await cdp.send('Page.reload')
+  await waitFor('!window.__previous && !!' + edit + ' && document.body.innerText.includes("离线中")', 'editing before background read')
+  await replaceRemote('另一台设备更新的正文')
+  await evaluate('sessionStorage.removeItem("offline"); window.dispatchEvent(new Event("online"))')
+  await waitFor(edit + '?.value === "另一台设备更新的正文"', 'untouched editor follows background sync')
+  await evaluate('sessionStorage.offline = "1"; window.__previous = true')
+  await cdp.send('Page.reload')
+  await waitFor('!window.__previous && !!' + edit + ' && document.body.innerText.includes("离线中")', 'editing the synced revision')
+  await app.replaceText('.fl-memo-edit textarea', '保留我刚输入的正文')
+  await replaceRemote('另一台设备又一次更新的正文')
+  await evaluate('sessionStorage.removeItem("offline"); window.dispatchEvent(new Event("online"))')
+  await waitFor('document.body.innerText.includes("这条笔记已有更新")', 'unsent text protected from incoming revision')
+  assert.equal(await evaluate(edit + '.value'), '保留我刚输入的正文')
+  console.log('incoming edits update a clean field and preserve a changed draft')
+
+  await evaluate('location.hash = "#view=all&page=2"')
+  await waitFor('document.querySelectorAll(".fl-memo").length > 1', 'second page')
+  await evaluate('document.querySelector(".fl-root").scrollTop = 600')
+  await new Promise(resolve => setTimeout(resolve, 500))
+  await evaluate('window.__previous = true; history.replaceState(null, "", location.pathname)')
+  await cdp.send('Page.reload')
+  await waitFor('!window.__previous && location.hash.includes("page=2") && document.querySelector(".fl-root")?.scrollTop === 600', 'page and scroll restored from encrypted workspace')
+  assert.equal(await evaluate('document.querySelector(".fl-search input").value'), '')
+  console.log('last page and scroll position restored without a search term')
 
   await evaluate('location.hash = "#view=settings"')
   await waitFor('document.querySelector("details")?.innerText.includes("启动详情")', 'startup stats')

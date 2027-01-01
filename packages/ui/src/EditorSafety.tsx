@@ -10,12 +10,14 @@ export interface NoteActions {
 export const NoteActionsContext = createContext<NoteActions | undefined>(undefined)
 export const SyncContext = createContext('')
 
-export function SaveFeedback({ status, drafts, slot, saved }: { status: string; drafts?: EditorDrafts; slot: string; saved: boolean }) {
+export function SaveFeedback({ status, drafts, slot, saved }: {
+  status: string; drafts?: EditorDrafts; slot: string; saved: boolean | 'auto'
+}) {
   const sync = useContext(SyncContext)
   // Only this label subscribes to sync transitions. MemoItem intentionally
   // skips rendering when a write finishes without changing memo content.
   const pending = drafts?.get(slot)?.submitted
-  const message = status || (pending ? sync || '待同步' : saved ? '已保存' : '')
+  const message = status || (pending ? sync || '待同步' : saved === 'auto' ? '已自动保存' : saved ? '已保存' : '')
   return message ? <span className="fl-draft-status" role="status" title={message}>{message}</span> : null
 }
 
@@ -35,9 +37,11 @@ export function EditorDialog({ title, close, children }: { title: string; close:
   </dialog>
 }
 
-export function ExitDraft({ keep, discard, close }: { keep?: () => void; discard: () => void; close: () => void }) {
+export function ExitDraft({ keep, discard, close, automatic }: {
+  keep?: () => void; discard: () => void; close: () => void; automatic?: boolean
+}) {
   return <EditorDialog title="有尚未保存的修改" close={close}>
-    <p>{keep ? '保留后，下次编辑这条笔记时可继续写。' : '放弃后，本次修改将丢失。'}</p>
+    <p>{automatic && '放弃修改只会撤回上次保存之后的改动。'}{keep ? '保留后，下次编辑这条笔记时可继续写。' : '放弃后，本次修改将丢失。'}</p>
     <footer>
       <button className="fl-button fl-button-ghost" type="button" onClick={discard}>放弃修改</button>
       <button className="fl-button" type="button" onClick={close}>继续编辑</button>

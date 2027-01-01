@@ -17,6 +17,8 @@ export type ShortcutAction =
   | { kind: 'search' }
   /** Focus the capture box. */
   | { kind: 'compose' }
+  /** Lock a web vault. */
+  | { kind: 'lock' }
   /** Switch to a top-level view. */
   | { kind: 'view'; view: 'todo' | 'all' | 'review' | 'random' }
 
@@ -26,6 +28,7 @@ export interface ShortcutEvent {
   metaKey: boolean
   ctrlKey: boolean
   altKey: boolean
+  shiftKey?: boolean
   /** The event target, used only to tell whether the user is typing. */
   target: EventTarget | null
 }
@@ -62,6 +65,7 @@ export function resolveShortcut(event: ShortcutEvent): ShortcutAction | null {
   // modified keystroke to the browser.
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
     if (event.key === 'k' || event.key === 'K') return { kind: 'search' }
+    if (event.shiftKey && (event.key === 'l' || event.key === 'L')) return { kind: 'lock' }
     return null
   }
   // Leave every other modified combination to the browser and the operating system.
@@ -113,16 +117,13 @@ export interface ShortcutTarget {
  */
 export function createKeydownHandler(
   handler: (action: ShortcutAction) => void,
+  allowLock = false,
 ): (event: KeyboardEvent) => void {
   return (event) => {
-    const action = resolveShortcut({
-      key: event.key,
-      metaKey: event.metaKey,
-      ctrlKey: event.ctrlKey,
-      altKey: event.altKey,
-      target: event.target,
-    })
+    const action = resolveShortcut(event)
     if (action === null) return
+    if (action.kind === 'lock' &&
+      (!allowLock || event.defaultPrevented || event.isComposing || event.repeat)) return
     // Only once the key is known to be ours, so an unrecognised keystroke is
     // never swallowed.
     event.preventDefault()
@@ -139,8 +140,9 @@ export function createKeydownHandler(
 export function bindShortcuts(
   handler: (action: ShortcutAction) => void,
   target: ShortcutTarget,
+  allowLock = false,
 ): () => void {
-  const onKeyDown = createKeydownHandler(handler)
+  const onKeyDown = createKeydownHandler(handler, allowLock)
   target.addEventListener('keydown', onKeyDown)
   // The same function reference, which is the whole reason it is held here: a
   // listener removed by a freshly built equivalent is not removed at all.
@@ -157,9 +159,10 @@ export function bindShortcuts(
 export function useShortcuts(
   handler: (action: ShortcutAction) => void,
   enabled = true,
+  allowLock = false,
 ): void {
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return undefined
-    return bindShortcuts(handler, window)
-  }, [handler, enabled])
+    return bindShortcuts(handler, window, allowLock)
+  }, [handler, enabled, allowLock])
 }

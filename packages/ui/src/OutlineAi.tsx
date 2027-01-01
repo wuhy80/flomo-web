@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { loadAiConfig } from './ai-insights.ts'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { AiContext } from './AiPreferences.tsx'
 import type { Report } from './diary-review.ts'
 
 export type AiAction = '整理大纲' | '提取待办' | Report
@@ -21,7 +21,7 @@ interface Props {
 
 /** No history or network calls on mount. Only the editable preview is sent. */
 export function OutlineAi({ action, text, close, append }: Props) {
-  const [config] = useState(loadAiConfig)
+  const { config } = useContext(AiContext)
   const [source, setSource] = useState(text)
   const [answer, setAnswer] = useState('')
   const [message, setMessage] = useState('')

@@ -707,19 +707,22 @@ describe('incremental loading', () => {
     await next.refresh()
     const preview = new Promise<void>(resolve => {
       const stop = next.subscribe(() => {
-        if (next.getSnapshot().preview) { stop(); resolve() }
+        if (next.getSnapshot().status === 'unlocked' && next.getSnapshot().syncing) { stop(); resolve() }
       })
     })
     const opening = next.unlock('pw')
     await preview
     assert.equal(next.getSnapshot().memos[0]?.content, '加密的测试笔记')
     assert.equal(next.getSnapshot().syncing, true)
-    assert.throws(() => next.edit(memo.id, '禁止覆盖'))
+    next.addTag('本机新建')
+    await next.save()
+    assert.equal(next.getSnapshot().pendingSync, true)
+    assert.ok(next.getSnapshot().tags.some(item => item.tag === '本机新建'))
     release()
     await opening
     assert.equal(next.getSnapshot().memos[0]?.content, '另一台设备更新')
     assert.equal(next.getSnapshot().preview, false)
-    assert.equal(next.getSnapshot().tags[0]?.tag, '新建标签')
+    assert.deepEqual(next.getSnapshot().tags.map(t => t.tag).sort(), ['新建标签', '本机新建'].sort())
     assert.equal(next.getSnapshot().todos[0]?.content, '初始任务')
     assert.equal(next.drafts.get('memo:' + memo.id)?.value, '本机草稿')
     next.edit(memo.id, '同步后的编辑')
@@ -739,7 +742,7 @@ describe('incremental loading', () => {
     assert.equal(cache.keys().some(key => cache.getItem(key)?.includes('本机草稿')), false)
   })
 
-  it('keeps a complete read-only copy offline, surfaces auth failures and retries without losing data', async () => {
+  it('edits a complete copy offline, surfaces auth failures and retries without losing data', async () => {
     const cache = new MemoryCacheArea()
     const { session, api } = await unlockedSession(60_000, cache)
     const memo = session.add('离线可读')
@@ -753,7 +756,10 @@ describe('incremental loading', () => {
     await other.unlockWithRecovery(session.getSnapshot().recoveryCode!)
     assert.equal(other.getSnapshot().offline, true)
     assert.equal(other.getSnapshot().memos[0]?.content, '离线可读')
-    assert.throws(() => other.add('不应写入'))
+    other.add('离线新增')
+    await other.save()
+    assert.equal(other.getSnapshot().pendingSync, true)
+    await assert.rejects(other.addImage(new Uint8Array(1), 'image/jpeg'), /联网/)
     const branch = reader(cache, 'default')
     await branch.refresh()
     assert.equal(branch.getSnapshot().status, 'error')
@@ -761,14 +767,163 @@ describe('incremental loading', () => {
     api.failAuth = true
     await other.retrySync()
     assert.equal(other.getSnapshot().authFailed, true)
-    assert.equal(other.getSnapshot().preview, true)
+    assert.ok(other.getSnapshot().syncIssue)
+    assert.equal(other.getSnapshot().preview, false)
     api.failAuth = false
     session.edit(memo.id, '重新联网')
     await session.save()
     await other.retrySync()
     assert.equal(other.getSnapshot().offline, false)
-    assert.equal(other.getSnapshot().memos[0]?.content, '重新联网')
+    assert.deepEqual(other.getSnapshot().memos.map(m => m.content).sort(), ['离线新增', '重新联网'].sort())
+    assert.equal(other.getSnapshot().pendingSync, false)
     assert.equal(other.getSnapshot().preview, false)
+  })
+
+  it('accepts edits during a slow login renewal and never uploads them to a replacement vault', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    session.add('以前的记录')
+    await session.save()
+    let release!: (value: string) => void
+    const token = new Promise<string>(resolve => { release = resolve })
+    const local = new GitHubVaultSession({
+      owner: 'me', repo: 'flomo-data', token: 'demo', cache, autoSaveMs: 60_000, renew: () => token,
+    })
+    liveSessions.push(local)
+    await local.refresh()
+    const ready = new Promise<void>(resolve => {
+      const stop = local.subscribe(() => {
+        if (local.getSnapshot().status === 'unlocked') { stop(); resolve() }
+      })
+    })
+    const opening = local.unlock('pw')
+    await ready
+    local.add('仅限旧库的笔记')
+    await local.save()
+    assert.equal(local.getSnapshot().syncing, true)
+    const replacement = reader(new MemoryCacheArea())
+    await replacement.reinitialize('pw2')
+    const writes = api.writes.length
+    release('renewed')
+    await opening
+    assert.match(local.getSnapshot().syncIssue ?? '', /保险库已移除或更换/)
+    assert.equal(local.getSnapshot().pendingSync, true)
+    assert.equal(local.getSnapshot().memos.length, 2)
+    await local.save()
+    await local.retrySync()
+    assert.equal(api.writes.length, writes)
+    assert.equal(replacement.getSnapshot().memos.length, 0)
+  })
+
+  it('waits for an encrypted quick capture before locking and rejects a failed backup', async () => {
+    const cache = new MemoryCacheArea()
+    const { session } = await unlockedSession(60_000, cache)
+    const slot = session.drafts.captureSlot
+    const set = cache.setItem.bind(cache)
+    cache.setItem = () => {}
+    session.drafts.backup(slot, { value: '输入中', base: '' })
+    await assert.rejects(session.lock(), /草稿尚未写入本机/)
+    assert.equal(session.getSnapshot().status, 'unlocked')
+    cache.setItem = set
+    session.drafts.backup(slot, { value: '输入完成', base: '' })
+    await session.lock()
+    assert.equal(session.getSnapshot().status, 'locked')
+    await session.unlock('pw')
+    assert.equal(session.drafts.get(slot)?.value, '输入完成')
+    assert.equal(session.getSnapshot().memos.length, 0)
+  })
+
+  it('restores encrypted edits through offline reload and lock, then keeps both concurrent versions once', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const memo = session.add('共同版本')
+    const removed = session.add('删除这一条')
+    await session.save()
+    const original = api.writes.length
+    api.offline = true
+    session.edit(memo.id, '本机版本')
+    session.remove(removed.id)
+    session.addTodo('本机待办')
+    session.addTag('本机标签')
+    await session.save()
+    assert.equal(session.getSnapshot().offline, true)
+    assert.equal(session.getSnapshot().pendingSync, true)
+    assert.ok(cache.keys().some(key => key.includes(':pending:')))
+    assert.ok(!cache.keys().some(key => /本机版本|本机待办|本机标签/.test(cache.getItem(key)!)))
+    session.dispose()
+
+    const reopened = reader(cache)
+    await reopened.refresh()
+    await reopened.unlock('pw')
+    assert.equal(reopened.getSnapshot().memos[0]?.content, '本机版本')
+    assert.equal(reopened.getSnapshot().trashed?.[0]?.id, removed.id)
+    reopened.edit(memo.id, '本机最终稿')
+    await reopened.lock()
+    assert.equal(reopened.getSnapshot().status, 'locked')
+    assert.equal(reopened.getSnapshot().memos.length, 0)
+    assert.equal(reopened.getSnapshot().recoveryCode, null)
+    await reopened.unlock('pw')
+    assert.equal(reopened.getSnapshot().memos[0]?.content, '本机最终稿')
+    assert.equal(reopened.getSnapshot().todos[0]?.content, '本机待办')
+    assert.equal(api.writes.length, original)
+    api.offline = false
+    const writer = reader(new MemoryCacheArea())
+    await writer.unlock('pw')
+    writer.edit(memo.id, '另一台的修改')
+    writer.addTodo('其他任务')
+    writer.addTag('云端标签')
+    await writer.save()
+    await reopened.retrySync()
+    await reopened.retrySync()
+    assert.equal(reopened.getSnapshot().conflictCopies, 1)
+    assert.equal(reopened.getSnapshot().pendingSync, false)
+    assert.ok(!cache.keys().some(key => key.includes(':pending:')))
+    const synced = reader(new MemoryCacheArea())
+    await synced.unlock('pw')
+    const snapshot = synced.getSnapshot()
+    assert.deepEqual(snapshot.memos.map(m => m.content).sort(), ['另一台的修改', '本机最终稿'].sort())
+    assert.deepEqual(snapshot.todos.map(t => t.content).sort(), ['本机待办', '其他任务'].sort())
+    assert.deepEqual(snapshot.tags.map(t => t.tag).sort(), ['本机标签', '云端标签'].sort())
+    assert.equal(snapshot.trashed?.[0]?.id, removed.id)
+  })
+
+  it('keeps a second revision pending if an earlier upload completes while editing', async () => {
+    const cache = new MemoryCacheArea()
+    const { api, session } = await unlockedSession(60_000, cache)
+    const memo = session.add('正在上传')
+    let release!: () => void
+    api.pause = new Promise(resolve => { release = resolve })
+    const writing = session.save()
+    await settle(20)
+    session.edit(memo.id, '继续输入')
+    release()
+    await writing
+    assert.equal(session.getSnapshot().pendingSync, true)
+    await session.lock()
+    api.offline = true
+    await session.unlock('pw')
+    assert.deepEqual(session.getSnapshot().memos.map(m => m.content), ['继续输入'])
+    api.offline = false
+    await session.retrySync()
+    assert.equal(session.getSnapshot().pendingSync, false)
+    assert.equal(session.getSnapshot().conflictCopies, 0)
+  })
+
+  it('reports local quota errors and keeps the only copy available until upload', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const set = cache.setItem.bind(cache)
+    cache.setItem = (key, data) => { if (!key.includes(':pending:')) set(key, data) }
+    api.offline = true
+    session.add('写不进缓存')
+    await session.save()
+    assert.match(session.getSnapshot().localIssue ?? '', /勿关闭/)
+    await session.lock()
+    assert.equal(session.getSnapshot().status, 'unlocked')
+    api.offline = false
+    await session.retrySync()
+    assert.equal(session.getSnapshot().pendingSync, false)
+    assert.ok(!session.getSnapshot().localIssue)
   })
 
   it('repairs corrupted ciphertext and rejects writes after another device resets the vault', async () => {
@@ -819,7 +974,8 @@ describe('incremental loading', () => {
     await other.unlock('pw')
     assert.equal(other.getSnapshot().memos[0]?.content, '完整副本')
     assert.equal(other.getSnapshot().todos.length, 1)
-    assert.equal(other.getSnapshot().preview, true)
+    assert.ok(other.getSnapshot().syncIssue)
+    assert.equal(other.getSnapshot().preview, false)
     assert.equal(other.getSnapshot().syncing, false)
     assert.equal(cache.getItem(key), before)
     api.files.delete(path)
@@ -883,6 +1039,7 @@ describe('device trust', () => {
   it('opens a refresh without the password for three days after one entry', async () => {
     stubLocalStorage()
     const { session } = await unlockedSession()
+    await session.lock()
     await session.unlock('pw', { remember: true })
     assert.equal(loadTrust()?.key.length, 44, 'the derived key is stored, not the password')
 

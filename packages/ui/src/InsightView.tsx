@@ -4,25 +4,28 @@
  *
  * The privacy line is on the screen, not buried in docs: running an insight
  * sends those notes' plaintext to the configured provider. History stays local
- * (last ten runs in localStorage).
+ * (last ten runs in the current vault's encrypted preferences).
  *
  * @module @flomo/ui/InsightView
  */
 
 import type * as React from 'react'
-import { useCallback, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   PERSPECTIVES,
   SCOPE_OPTIONS,
   addHistory,
-  buildCorpus,
-  loadAiConfig,
+  hasInsightConsent,
   loadHistory,
   markInsightSaved,
+  prepareCorpus,
+  rememberInsightConsent,
   removeHistory,
 } from './ai-insights.ts'
 import type { StoredInsight } from './ai-insights.ts'
+import { AiContext } from './AiPreferences.tsx'
+import { EditorDialog } from './EditorSafety.tsx'
 import { MarkdownBody } from './MarkdownBody.tsx'
 import type { Memo } from '@flomo/core'
 
@@ -55,38 +58,53 @@ export function InsightView({
   onOpenSettings,
   onSaveNote,
 }: InsightViewProps): React.ReactElement {
-  const [config] = useState(() => loadAiConfig())
+  const preferences = useContext(AiContext)
+  const { store, config, warning } = preferences
   const [scope, setScope] = useState<Scope>({ label: SCOPE_OPTIONS[1]?.label ?? '全部笔记', limit: SCOPE_OPTIONS[1]?.limit ?? null })
   const [scopeTag, setScopeTag] = useState<string | undefined>(undefined)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<StoredInsight | null>(null)
-  const [history, setHistory] = useState<StoredInsight[]>(() => loadHistory())
+  const [historyVersion, bumpHistory] = useState(0)
+  const history = useMemo(() => loadHistory(preferences.store), [preferences, historyVersion])
   const [showHistory, setShowHistory] = useState(false)
-  // Insight runs already saved as memos — seeded from the persisted history so
-  // the state survives reloads, extended the moment a run is saved.
-  const [savedIds, setSavedIds] = useState<Set<number>>(
-    () => new Set(loadHistory().filter((item) => item.savedAt !== undefined).map((item) => item.id)),
-  )
+  const [pending, setPending] = useState<{ id: string; count: number; text: string }>()
+  const [notice, setNotice] = useState('')
+  const request = useRef<AbortController>()
+  useEffect(() => () => request.current?.abort(), [store])
+  const changed = useCallback((write: Promise<boolean>) => {
+    // savePreference updates the current session before sealing the value.
+    bumpHistory(n => n + 1)
+    void write.then(ok => setNotice(ok ? '' : '历史洞察未能加密保存，改动仅本次解锁有效。'))
+  }, [])
 
-  const configured = config.apiKey.trim() !== ''
+  const configured = !!store && config.apiKey.trim() !== ''
+  const scopeLabel = scopeTag !== undefined ? `${scope.label} · #${scopeTag}` : scope.label
 
   const run = useCallback(
-    async (perspectiveId: string): Promise<void> => {
-      if (running) return
+    async (perspectiveId: string, confirmed?: { count: number; text: string }): Promise<void> => {
+      if (running || !configured || !store) return
       const perspective = PERSPECTIVES.find((p) => p.id === perspectiveId)
       if (perspective === undefined) return
-      const corpus = buildCorpus(memos, scope.limit, scopeTag)
-      if (corpus === '') {
+      const corpus = confirmed ?? prepareCorpus(memos, scope.limit, scopeTag)
+      if (!corpus) {
         setError('所选范围内没有笔记。')
         return
       }
       setError(null)
+      if (!confirmed && !hasInsightConsent(config, store)) {
+        setPending({ id: perspective.id, ...corpus })
+        return
+      }
+      if (confirmed) void rememberInsightConsent(config, store)
+      const controller = new AbortController()
+      request.current = controller
       setRunning(true)
       setResult(null)
       try {
         const response = await fetch(`${config.baseUrl}/chat/completions`, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${config.apiKey}`,
@@ -95,7 +113,7 @@ export function InsightView({
             model: config.model,
             messages: [
               { role: 'system', content: perspective.prompt },
-              { role: 'user', content: corpus },
+              { role: 'user', content: corpus.text },
             ],
             temperature: 0.7,
             stream: false,
@@ -109,6 +127,7 @@ export function InsightView({
           choices?: Array<{ message?: { content?: string } }>
         }
         const content = data.choices?.[0]?.message?.content
+        if (controller.signal.aborted) return
         if (typeof content !== 'string' || content === '') {
           throw new Error('AI 服务返回了空结果。')
         }
@@ -116,12 +135,13 @@ export function InsightView({
           id: Date.now(),
           perspectiveId: perspective.id,
           perspectiveName: perspective.name,
-          scopeLabel: scopeTag !== undefined ? `${scope.label} · #${scopeTag}` : scope.label,
+          scopeLabel,
           content,
         }
         setResult(insight)
-        setHistory(addHistory(insight))
+        changed(addHistory(insight, store))
       } catch (caught) {
+        if (controller.signal.aborted) return
         if (caught instanceof TypeError && /fetch/i.test(caught.message)) {
           // A blocked preflight surfaces as a bare TypeError: name the likely
           // cause and the providers this page is known to work with.
@@ -139,11 +159,27 @@ export function InsightView({
         setRunning(false)
       }
     },
-    [running, memos, scope, scopeTag, config],
+    [running, memos, scope, scopeTag, scopeLabel, config, store, configured, changed],
   )
 
   return (
     <>
+      {pending && <EditorDialog title="将笔记发送给 AI 服务？" close={() => setPending(undefined)}>
+        <p style={{ overflowWrap: 'anywhere' }}>
+          将把「{scopeLabel}」中的 {pending.count} 条笔记正文、日期和标签以<strong>明文</strong>发送到
+          <strong> {config.baseUrl}</strong>，由 {config.model} 分析。请确认你信任这项服务。
+        </p>
+        <p>确认后，同一笔记库再次使用这个服务地址时，点击洞察视角就会直接发送。</p>
+        <footer>
+          <button type="button" className="fl-button" onClick={() => setPending(undefined)}>取消</button>
+          <button type="button" className="fl-button fl-button-primary" onClick={() => {
+            setPending(undefined)
+            void run(pending.id, pending)
+          }}>确认发送</button>
+        </footer>
+      </EditorDialog>}
+      {warning && <p role="alert" className="fl-notice fl-notice-error">{warning}</p>}
+      {notice && <p role="status" className="fl-notice">{notice}</p>}
       {configured ? null : (
         <div className="fl-notice fl-notice-error">
           <span>
@@ -248,7 +284,7 @@ export function InsightView({
             <MarkdownBody content={result.content} />
           </div>
           <div className="fl-insight-save-row">
-            {savedIds.has(result.id) || result.savedAt !== undefined ? (
+            {result.savedAt !== undefined ? (
               <span className="fl-insight-saved">已存为笔记 ✓ 可在「全部笔记」中查看</span>
             ) : (
               <button
@@ -256,8 +292,7 @@ export function InsightView({
                 className="fl-button"
                 onClick={() => {
                   onSaveNote(result.content)
-                  markInsightSaved(result.id)
-                  setSavedIds((ids) => new Set(ids).add(result.id))
+                  if (store) changed(markInsightSaved(result.id, store))
                   setResult({ ...result, savedAt: Date.now() })
                 }}
               >
@@ -304,7 +339,10 @@ export function InsightView({
                   type="button"
                   className="fl-button fl-button-ghost"
                   aria-label="删除这条历史"
-                  onClick={() => setHistory(removeHistory(item.id))}
+                  onClick={() => {
+                    if (store) changed(removeHistory(item.id, store))
+                    if (result?.id === item.id) setResult(null)
+                  }}
                 >
                   删除
                 </button>

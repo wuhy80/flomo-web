@@ -194,13 +194,14 @@ function initial(value: string, tag?: string): OutlineDocument {
 
 interface Frame { doc: OutlineDocument; selected: number; value: string }
 interface Snapshot extends Frame { zoom: number | null; hide: boolean; folds: Set<number> }
-interface Cursor extends NodeAddress { caret: number; zoom?: NodeAddress }
+interface Cursor extends NodeAddress { caret: number; zoom?: NodeAddress; scroll?: number }
 
 export function OutlineEditor(props: Props) {
   const { drafts, slot, value, change, submit } = props
   const extract = useContext(ExtractBranch)
   const [annotation, setAnnotation] = useState<{ id: number; color: string; note: string }>()
   const diary = slot.startsWith('diary:')
+  const rememberCursor = diary || slot.startsWith('memo:')
   const tag = diary ? '#' + diaryTagOf(slot.slice(6)) : undefined
   const [frame, setFrame] = useState<Frame>(() => ({ value, selected: 1, doc: initial(value, tag) }))
   const { doc, selected } = frame
@@ -209,6 +210,7 @@ export function OutlineEditor(props: Props) {
   const seq = useRef(rows.length)
   const container = useRef<HTMLDivElement>(null)
   const pendingFocus = useRef<{ id: number; caret?: number; end?: number } | null>(null)
+  const pendingScroll = useRef<number>()
   const undo = useRef<Snapshot[]>([])
   const redo = useRef<Snapshot[]>([])
   const lastEdit = useRef({ id: -1, time: 0 })
@@ -230,7 +232,7 @@ export function OutlineEditor(props: Props) {
   const searchField = useRef<HTMLInputElement>(null)
   const [ai, setAi] = useState<{ action: AiAction; text: string }>()
   const [clipboard, setClipboard] = useState('')
-  const day = slot.slice(6)
+  const day = diary ? slot.slice(6) : ''
   const resetSelection = () => {
     setMenu(null)
     setPicked(new Set())
@@ -374,9 +376,13 @@ export function OutlineEditor(props: Props) {
     const { id, caret, end } = pendingFocus.current
     pendingFocus.current = null
     focusField(id, caret, end)
+    if (pendingScroll.current !== undefined && container.current) {
+      container.current.scrollTop = pendingScroll.current
+      pendingScroll.current = undefined
+    }
   })
   useLayoutEffect(() => {
-    const cursor = diary && drafts?.preference<Cursor | null>('cursor:' + slot, null)
+    const cursor = rememberCursor && drafts?.preference<Cursor | null>('cursor:' + slot, null)
     if (cursor && !props.navigation?.target) {
       const at = findAddress(rows, cursor)
       if (at >= 0) {
@@ -384,6 +390,7 @@ export function OutlineEditor(props: Props) {
         if (zoomAt >= 0 && at > zoomAt && at < index[zoomAt]!.end) setZoom(rows[zoomAt]!.id)
         if (visible.includes(at) || zoomAt >= 0) {
           setFrame({ ...frame, selected: rows[at]!.id })
+          pendingScroll.current = cursor.scroll
           focus(rows[at]!.id, cursor.caret)
           return
         }
@@ -391,15 +398,26 @@ export function OutlineEditor(props: Props) {
     }
     container.current?.querySelector('textarea')?.focus({ preventScroll: true })
   }, [])
-  const remember = (field: HTMLTextAreaElement) => {
-    if (!drafts || !diary || needle) return
-    const at = rows.findIndex((row) => row.id === Number(field.dataset.node))
-    if (at < 0) return
-    const row = rows[at]!
-    const cursor: Cursor = { ...addressOf(day, rows, at), caret: outlineField(row.text, row.kind === 'block').toSource(field.selectionEnd),
-      zoom: root >= 0 ? addressOf(day, rows, root) : undefined }
-    void drafts.savePreference('cursor:' + slot, cursor)
-  }
+  useEffect(() => {
+    const panel = container.current
+    if (!drafts || !rememberCursor || needle || !panel) return
+    const remember = () => {
+      const field = panel.ownerDocument.activeElement
+      if (!(field instanceof HTMLTextAreaElement) || !panel.contains(field) || !field.dataset.node) return
+      const at = rows.findIndex(row => row.id === Number(field.dataset.node))
+      if (at < 0) return
+      const row = rows[at]!
+      const cursor: Cursor = { ...addressOf(day, rows, at), caret: outlineField(row.text, row.kind === 'block').toSource(field.selectionEnd),
+        zoom: root >= 0 ? addressOf(day, rows, root) : undefined, scroll: panel.scrollTop }
+      // The latest cursor is immediately readable. Share the same delayed
+      // encrypted write and pagehide flush as ordinary draft text.
+      drafts.backup('pref:cursor:' + slot, { value: JSON.stringify(cursor), base: '' })
+    }
+    remember()
+    const events = ['select', 'selectionchange', 'scroll', 'focusin']
+    for (const name of events) panel.addEventListener(name, remember, true)
+    return () => { for (const name of events) panel.removeEventListener(name, remember, true) }
+  }, [drafts, rememberCursor, slot, needle, rows, day, root])
   const reveal = (at: number, caret = 0, end?: number) => {
     setZoom(null)
     setHide(false)
@@ -811,10 +829,6 @@ export function OutlineEditor(props: Props) {
   </>
   return <ImageZoom>
     <section className="fl-outline" aria-label="大纲编辑器"
-      onSelectCapture={(e) => {
-        const el = e.target
-        if (el instanceof HTMLTextAreaElement && el.dataset.node) remember(el)
-      }}
       onKeyDown={(e) => {
       if (e.defaultPrevented || e.nativeEvent.isComposing) return
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.target === container.current || e.target instanceof HTMLButtonElement)

@@ -26,13 +26,26 @@ export function useEditorDraft(
   editorMode?: EditorModeName,
 ) {
   const capture = slot === drafts?.captureSlot
+  const card = slot.startsWith('memo:')
   const existing = drafts?.get(slot)
   const restored = existing && !existing.submitted ? existing : undefined
   const [value, display] = useState(restored?.value ?? initial)
   const [status, setStatus] = useState(restored ? (capture ? '已恢复输入' : '已恢复草稿') : '')
   const base = useRef(restored?.base ?? initial)
   const ime = useRef(false)
-  const conflict = !!restored && restored.base !== initial && restored.value !== initial
+  const previous = useRef(initial)
+  // A cached diary or card can be open when the background read finishes.
+  // Follow the cloud only while the field still shows the untouched snapshot.
+  useLayoutEffect(() => {
+    const prior = previous.current
+    previous.current = initial
+    if (capture || prior === initial || ime.current || restored || value !== prior) return
+    base.current = initial
+    display(initial)
+    setStatus('')
+  }, [initial, capture, restored, value])
+  const conflict = card ? base.current !== initial && value !== initial :
+    !!restored && restored.base !== initial && restored.value !== initial
 
   const schedule = useCallback((text: string, original: string) => {
     if (!autosave || !drafts || ime.current || original !== initial || !text.trim()) return
@@ -52,8 +65,9 @@ export function useEditorDraft(
     if (!drafts) return
     const previous = drafts.get(slot)
     if (previous?.value === text && !previous.submitted) return
-    if (!previous || previous.submitted) base.current = initial
-    if (text === initial && !previous?.submitted) {
+    if (!card && (!previous || previous.submitted)) base.current = initial
+    if (text === initial && (card || !previous?.submitted)) {
+      base.current = initial
       drafts.abandon(slot)
       setStatus('')
       return
@@ -68,7 +82,12 @@ export function useEditorDraft(
       else setStatus(ok ? '草稿已存本机' : '草稿仅保留在当前页面')
     })
     schedule(text, entry.base)
-  }, [drafts, initial, slot, schedule, editorMode, capture])
+  }, [drafts, initial, slot, schedule, editorMode, capture, card])
+
+  const acknowledge = useCallback((saved: string) => {
+    base.current = saved
+    setStatus('')
+  }, [])
 
   const reset = useCallback(() => {
     drafts?.abandon(slot)
@@ -91,7 +110,7 @@ export function useEditorDraft(
   }, [])
 
   return {
-    value, setValue, reset, begin, sent, conflict,
+    value, setValue, reset, begin, sent, acknowledge, conflict,
     emptied: !!autosave && !emptyDiary(slot, initial) && emptyDiary(slot, value),
     status: restored ? status : '',
     onCompositionStart() {

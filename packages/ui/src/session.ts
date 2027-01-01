@@ -63,6 +63,9 @@ export interface SessionSnapshot {
   /** A decrypted local preview allows reading and search while editing is paused. */
   preview?: boolean
   syncing?: boolean
+  pendingSync?: boolean
+  localIssue?: string
+  conflictCopies?: number
   syncIssue?: string
   progress?: string
   lastSyncAt?: number | null
@@ -81,11 +84,7 @@ export interface SessionSnapshot {
   error: string | null
   /** True while a save is in flight. */
   saving: boolean
-  /**
-   * True when the last read had to be served from the local ciphertext cache
-   * because the network was unreachable. Writes are never queued, so an offline
-   * session can read but not save.
-   */
+  /** The network is unreachable. Cached sessions can still queue encrypted edits. */
   offline: boolean
   /** ISO timestamp of the last successful save. */
   lastSavedAt: string | null
@@ -105,11 +104,13 @@ export interface SessionSnapshot {
 /** Options shared by the three ways into a vault. */
 export interface UnlockOptions {
   /**
-   * Remember the derived key on this device for three days, so refreshes skip
+   * Remember the derived key on this device, so refreshes skip
    * the password gate. The password itself is never stored; where a host owns
    * its secrets (the DSH panel) the option is ignored.
    */
   remember?: boolean
+  /** Applies only when remember is true. Defaults to three days. */
+  trustDays?: 3 | 30 | 'always'
 }
 
 /** One MIME type's share of the stored images. */
@@ -153,6 +154,8 @@ export interface FlomoSession {
   unlock(password: string, options?: UnlockOptions): Promise<void>
   /** Open the existing vault with the recovery code. */
   unlockWithRecovery(code: string, options?: UnlockOptions): Promise<void>
+  /** Return to the password gate and revoke automatic unlock on this device. */
+  lock?(): Promise<void>
   /**
    * Replace the vault with a new one under a new password.
    *
@@ -170,7 +173,7 @@ export interface FlomoSession {
   reinitialize?(password: string, options?: UnlockOptions): Promise<void>
   /**
    * Forget everything this device remembers about the vault: the trusted key,
-   * the offline ciphertext cache. No repository change, no data loss.
+   * the offline cache, drafts and queued edits. Does not change the repository.
    */
   resetLocal?(): void
   /**

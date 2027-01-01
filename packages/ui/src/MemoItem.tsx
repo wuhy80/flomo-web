@@ -30,8 +30,9 @@ import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { useEditorCount, useEditorDraft } from './useEditorDraft.ts'
-import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
+import type { EditorDrafts } from './editor-drafts.ts'
 import { memoEditorMode } from './editor-drafts.ts'
+import { activeMemo, autoSaveMemo, closeActiveMemo, scheduleMemoSave, type EditMemo } from './memo-autosave.ts'
 import { useEditorImages } from './useEditorImages.tsx'
 import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
@@ -50,12 +51,14 @@ import type { FoldState } from './outline-display.ts'
 export interface MemoItemProps {
   readOnly?: boolean
   recyclable?: boolean
+  resumeMemoId?: string
+  onEditing?: (id: string, open: boolean) => void
   drafts?: EditorDrafts
   knownTags?: readonly TagStat[]
   recentMemos?: readonly Memo[]
   memo: Memo
   /** Commit an edited body. */
-  onEdit: (id: string, content: string, mode?: EditorModeName) => void
+  onEdit: EditMemo
   /** Delete the memo. */
   onRemove: (id: string) => void
   /** Toggle the pinned flag. */
@@ -106,6 +109,8 @@ function AttachedImage({
 export const MemoItem = memo(function MemoItem({
   readOnly,
   recyclable,
+  resumeMemoId,
+  onEditing,
   drafts,
   knownTags = [],
   recentMemos = [],
@@ -125,7 +130,10 @@ export const MemoItem = memo(function MemoItem({
   const notes = useContext(NoteActionsContext)
   const [exit, setExit] = useState(false)
   const [compare, setCompare] = useState<'stay' | 'close'>()
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState<{ text: string; content: string; automatic: boolean }>()
+  const [composingText, setComposingText] = useState(false)
+  const changed = useRef(false)
+  const resuming = useRef(false)
   const [writing, setWriting] = useState(false)
   const editArea = useRef<HTMLTextAreaElement>(null)
   const editingCard = useRef<HTMLElement>(null)
@@ -148,9 +156,16 @@ export const MemoItem = memo(function MemoItem({
   const slot = `memo:${memo.id}`
   const mode = useMemo(() => memoEditorMode(memo, recentMemos, drafts), [memo, recentMemos, drafts])
   const outline = mode === 'outline'
-  const editor = useEditorDraft(drafts, slot, memo.content)
+  const editor = useEditorDraft(drafts, slot, memo.content, undefined, mode)
   const insertion = useRef<{ before: string; after: string } | null>(null)
-  const { value: draft, setValue: setDraft } = editor
+  const { value: draft, setValue } = editor
+  const setDraft = useCallback((next: string) => {
+    if (!changed.current && drafts?.preference<boolean>('kept:' + slot, false)) {
+      void drafts.savePreference('kept:' + slot, null)
+    }
+    changed.current = true
+    setValue(next)
+  }, [setValue, drafts, slot])
   const count = useEditorCount(editing ? draft : '', outline, editArea)
   // The chapters the detail page lists beside the memo, which is where the
   // card offers a way in to a long one.
@@ -239,6 +254,32 @@ export const MemoItem = memo(function MemoItem({
   })
 
   const pendingEdit = useRef<{ caret: number; cell?: [number, number] }>()
+  const markActive = () => {
+    if (drafts && drafts.preference<string | null>(activeMemo, null) !== memo.id) {
+      void drafts.savePreference(activeMemo, memo.id)
+    }
+  }
+  const beginEdit = (resume = false) => {
+    resuming.current = resume
+    // Merely revisiting a draft explicitly kept on exit must not publish it.
+    changed.current = resume && drafts?.preference<boolean>('kept:' + slot, false) !== true
+    setSaved(undefined)
+    editor.begin()
+    images.clearError()
+    markActive()
+    setEditing(true)
+  }
+  useLayoutEffect(() => {
+    if (!readOnly && !editing && resumeMemoId === memo.id &&
+        drafts?.preference<string | null>(activeMemo, null) === memo.id) beginEdit(true)
+  }, [readOnly, resumeMemoId, memo.id, drafts])
+
+  useLayoutEffect(() => {
+    if (!editing || !onEditing) return
+    onEditing(memo.id, true)
+    return () => onEditing(memo.id, false)
+  }, [editing, memo.id])
+
   useLayoutEffect(() => {
     const el = editArea.current
     if (!editing || !el) return
@@ -251,49 +292,112 @@ export const MemoItem = memo(function MemoItem({
     el.dispatchEvent(new Event('select'))
     if (target?.cell) tableTool.editCell(target.caret, ...target.cell)
     const frame = requestAnimationFrame(() => {
-      if (reading) editingCard.current?.scrollIntoView({ block: 'center', behavior: 'instant' })
+      if (reading && !resuming.current) editingCard.current?.scrollIntoView({ block: 'center', behavior: 'instant' })
     })
     const stop = target || last ? revealCaret(el, last?.offset ?? markdownScroller(el).clientHeight / 3, last?.scroll) : undefined
     return () => { cancelAnimationFrame(frame); stop?.() }
   }, [editing])
 
-  const beginEdit = () => {
-    setSaved(false)
-    editor.begin()
-    images.clearError()
-    setEditing(true)
+  useEffect(() => {
+    if (!editing || !drafts) return
+    const card = editingCard.current
+    const field = editArea.current
+    let timer: ReturnType<typeof setTimeout>
+    const store = () => {
+      clearTimeout(timer)
+      if (field && field.isConnected && drafts.preference<string | null>(activeMemo, null) === memo.id) {
+        rememberPosition(field, drafts, slot)
+      }
+    }
+    const schedule = (event: Event) => {
+      if (!field || (event.target !== field && event.target !== markdownScroller(field))) return
+      clearTimeout(timer)
+      timer = setTimeout(store, 230)
+    }
+    const events = ['input', 'select', 'selectionchange', 'scroll']
+    for (const name of events) card?.addEventListener(name, schedule, true)
+    window.addEventListener('pagehide', store)
+    document.addEventListener('visibilitychange', store)
+    if (field) timer = setTimeout(store, 230)
+    return () => {
+      clearTimeout(timer)
+      for (const name of events) card?.removeEventListener(name, schedule, true)
+      window.removeEventListener('pagehide', store)
+      document.removeEventListener('visibilitychange', store)
+      if (!card?.isConnected) closeActiveMemo(drafts, memo.id)
+    }
+  }, [editing, drafts, slot, memo.id])
+
+  useEffect(() => {
+    if (!drafts || !editing || !changed.current) return
+    if (composingText || busyImage || exit || compare || tableTool.dialog || editor.conflict || readOnly ||
+        drafts.preference<boolean>(autoSaveMemo, true) === false) {
+      drafts.cancel(slot)
+      return
+    }
+    scheduleMemoSave(drafts, memo.id, mode, draft, memo.content, onEdit, next => {
+      if (editingCard.current) {
+        editor.acknowledge(next)
+        setSaved({ text: draft, content: next, automatic: true })
+      }
+      notes?.save()
+    })
+  }, [editing, drafts, slot, memo.id, mode, draft, memo.content, composingText, busyImage,
+    exit, compare, tableTool.dialog, editor.conflict, readOnly, onEdit, notes, editor.acknowledge])
+  const beginComposition = () => {
+    setComposingText(true)
+    editor.onCompositionStart()
+  }
+  const endComposition = () => {
+    setComposingText(false)
+    editor.onCompositionEnd()
   }
 
   const finish = (discard = false) => {
+    drafts?.cancel(slot)
+    closeActiveMemo(drafts, memo.id)
     const field = editArea.current
     if (field) {
       if (reading) anchor.current = readingAnchor(field)
       if (!discard) rememberPosition(field, drafts, slot)
     }
     if (discard && !drafts?.get(slot)?.submitted) editor.reset()
+    if (discard) void drafts?.savePreference('kept:' + slot, null)
     setExit(false)
+    setComposingText(false)
     setWriting(false)
     setEditing(false)
+  }
+  const keepDraft = () => {
+    if (drafts) {
+      void drafts.savePreference('kept:' + slot, true)
+      drafts.flushBackups()
+    }
+    finish()
   }
 
   const cancel = () => {
     if (busyImage) return
-    if (draft !== memo.content && !(saved && trimMemo(draft) === memo.content) && !drafts?.get(slot)?.submitted) setExit(true)
-    else finish()
+    if (draft !== memo.content && !(saved?.text === draft && saved.content === memo.content) && !drafts?.get(slot)?.submitted) {
+      drafts?.cancel(slot)
+      setExit(true)
+    } else finish()
   }
 
   const commit = (stay = false, confirmed = false) => {
     const next = trimMemo(draft)
-    if (!next || busyImage) return
+    if (!next || busyImage || composingText) return
     if (editor.conflict && !confirmed) { setCompare(stay ? 'stay' : 'close'); return }
+    void drafts?.savePreference('kept:' + slot, null)
     setCompare(undefined)
     if (next !== memo.content) {
-      onEdit(memo.id, next, mode)
+      if (onEdit(memo.id, next, mode) === false) return
       drafts?.submitted(slot, memo.id, next)
       notes?.save()
     } else if (!drafts?.get(slot)?.submitted) drafts?.abandon(slot)
     if (stay) {
-      setSaved(true)
+      editor.acknowledge(next)
+      setSaved({ text: draft, content: next, automatic: false })
       if (editArea.current) rememberPosition(editArea.current, drafts, slot)
     } else finish()
   }
@@ -335,7 +439,8 @@ export const MemoItem = memo(function MemoItem({
       },
     } }
     return (
-      <article className="fl-memo" ref={editingCard} data-writing={writing}
+      <article className="fl-memo" ref={editingCard} data-memo-id={memo.id} data-writing={writing}
+        onFocusCapture={markActive}
         onKeyDownCapture={e => {
           if (e.nativeEvent.isComposing || e.keyCode === 229 || (e.target as Element).closest('dialog')) return
           if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
@@ -350,8 +455,8 @@ export const MemoItem = memo(function MemoItem({
           if (writing) setWriting(false)
           else cancel()
         }}>
-        {exit && <ExitDraft close={() => setExit(false)} discard={() => finish(true)}
-          keep={drafts ? () => { drafts.flushBackups(); finish() } : undefined} />}
+        {exit && <ExitDraft close={() => setExit(false)} discard={() => finish(true)} automatic={saved?.automatic}
+          keep={drafts ? keepDraft : undefined} />}
         {compare && <CompareDraft initial={memo.content} value={draft} mode={mode}
           close={() => setCompare(undefined)} overwrite={() => commit(compare === 'stay', true)}
           reset={() => { setCompare(undefined); finish(true) }} />}
@@ -363,7 +468,7 @@ export const MemoItem = memo(function MemoItem({
               folded={folded} changeFolds={changeFolds}
               onOpen={onOpen} onLinkClick={onLinkClick} images={images} readImage={readImage}
               tags={knownTags} memos={recentMemos} writing={writing} submit={() => commit()}
-              beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
+              beginComposition={beginComposition} endComposition={endComposition} />
           </> :
             <MarkdownEditor header={header} field={editArea} value={draft} tools={tools} commit={commitDraft} dropImage={images.drop}
               drafts={drafts} memos={recentMemos} memoId={memo.id} suggestions={suggestions.menu} openTable={tableTool.openTable} pickImage={images.available && !busyImage ? () => images.pick() : undefined} editTable={tableTool.editCell}
@@ -372,9 +477,8 @@ export const MemoItem = memo(function MemoItem({
                 ref={editArea}
                 rows={1}
                 value={draft}
-                autoFocus
-                onCompositionStart={editor.onCompositionStart}
-                onCompositionEnd={editor.onCompositionEnd}
+                onCompositionStart={beginComposition}
+                onCompositionEnd={endComposition}
                 onChange={(event) => {
                   setDraft(event.target.value)
                   suggestions.sync()
@@ -419,7 +523,8 @@ export const MemoItem = memo(function MemoItem({
                 )
               }
             />}
-            <SaveFeedback status={editor.status} drafts={drafts} slot={slot} saved={saved && trimMemo(draft) === memo.content} />
+            <SaveFeedback status={editor.status} drafts={drafts} slot={slot}
+              saved={saved?.text === draft && saved.content === memo.content && (saved.automatic ? 'auto' : true)} />
             <span className="fl-edit-count" aria-hidden="true">
               {count} 字{count >= 400 ? ' · 约 ' + minutesForCount(count) + ' 分钟' : ''}
             </span>
@@ -432,6 +537,7 @@ export const MemoItem = memo(function MemoItem({
               <button
                 type="button"
                 className="fl-button fl-button-ghost"
+                title="退出编辑，仅可放弃上次保存后的改动"
                 disabled={busyImage}
                 onClick={cancel}
               >

@@ -5,15 +5,15 @@
  * decrypted notes after unlock and calls an **OpenAI-compatible** chat
  * completions endpoint directly (DeepSeek, an OpenCode-style gateway, GLM's
  * open platform, anything speaking that protocol). The user brings their own
- * API key, stored here like the GitHub token already is — with one honest
- * difference worth stating in the UI: running an insight sends those notes'
- * *plaintext* to whichever provider is configured.
+ * API key. The key, consent and last ten results share this vault's local
+ * encrypted preferences. An explicit run still sends plaintext to the provider.
  *
  * @module @flomo/ui/ai-insights
  */
 
 import { dayOf } from '@flomo/core'
 import type { Memo } from '@flomo/core'
+import type { EditorDrafts } from './editor-drafts.ts'
 
 /** One analysis perspective: the what, the why, and the prompt that drives it. */
 export interface Perspective {
@@ -127,11 +127,18 @@ const MAX_NOTE_CHARS = 2000
  * @returns the formatted message text.
  */
 export function buildCorpus(memos: readonly Memo[], limit: number | null, tag?: string): string {
+  return prepareCorpus(memos, limit, tag)?.text ?? ''
+}
+
+/** Use the exact same snapshot for the disclosure and the outgoing request. */
+export function prepareCorpus(memos: readonly Memo[], limit: number | null, tag?: string) {
   const pool = tag === undefined ? memos : memos.filter((memo) => memo.tags.includes(tag))
   const chosen = (limit === null ? pool : pool.slice(0, limit)).filter(
     (memo) => memo.content.trim() !== '',
   )
-  if (chosen.length === 0) return ''
+  const newest = chosen[0]
+  const oldest = chosen[chosen.length - 1]
+  if (!newest || !oldest) return undefined
   const blocks = chosen.map((memo) => {
     const body =
       memo.content.length > MAX_NOTE_CHARS
@@ -140,11 +147,8 @@ export function buildCorpus(memos: readonly Memo[], limit: number | null, tag?: 
     const tags = memo.tags.length > 0 ? ` ${memo.tags.map((tag) => `#${tag}`).join(' ')}` : ''
     return `#### ${dayOf(memo.createdAt)}${tags}\n${body}`
   })
-  const newest = chosen[0]
-  const oldest = chosen[chosen.length - 1]
-  if (newest === undefined || oldest === undefined) return ''
   const span = `（共收录 ${chosen.length} 条，最新为 ${dayOf(newest.createdAt)}，最早为 ${dayOf(oldest.createdAt)}）`
-  return `以下是用户 ${span} 的笔记：\n\n${blocks.join('\n\n')}`
+  return { count: chosen.length, text: `以下是用户 ${span} 的笔记：\n\n${blocks.join('\n\n')}` }
 }
 
 /**
@@ -183,8 +187,9 @@ export interface AiConfig {
   model: string
 }
 
-/** `localStorage` key holding the AI settings. */
-const CONFIG_KEY = 'flomo-sim:ai:v1'
+const CONFIG = 'ai-config'
+const HISTORY = 'ai-insights'
+const CONSENT = 'ai-insight-consent'
 
 /** The DeepSeek defaults; any OpenAI-compatible endpoint works by overwriting. */
 export const DEFAULT_AI_CONFIG: AiConfig = {
@@ -193,41 +198,33 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   model: 'deepseek-chat',
 }
 
-/** The slice of `Storage` this module needs, so a test can inject a stand-in. */
-export type AiArea = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+type AiStore = Pick<EditorDrafts, 'preference' | 'savePreference'>
 
-/**
- * Read the AI settings; missing fields fall back to the DeepSeek defaults.
- * @param area - storage to read; defaults to the browser's `localStorage`.
- * @returns the effective config (never partial).
- */
-export function loadAiConfig(area: AiArea | undefined = defaultArea()): AiConfig {
-  if (area === undefined) return { ...DEFAULT_AI_CONFIG }
-  try {
-    const raw = area.getItem(CONFIG_KEY)
-    const parsed = raw === null ? {} : (JSON.parse(raw) as Partial<AiConfig>)
-    return {
-      baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl !== '' ? parsed.baseUrl : DEFAULT_AI_CONFIG.baseUrl,
-      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
-      model: typeof parsed.model === 'string' && parsed.model !== '' ? parsed.model : DEFAULT_AI_CONFIG.model,
-    }
-  } catch {
-    return { ...DEFAULT_AI_CONFIG }
+function configFrom(value: unknown): AiConfig {
+  const saved = value as Partial<AiConfig> | null
+  const baseUrl = typeof saved?.baseUrl === 'string' ? saved.baseUrl.trim().replace(/\/+$/, '') : ''
+  return {
+    baseUrl: baseUrl || DEFAULT_AI_CONFIG.baseUrl,
+    model: typeof saved?.model === 'string' && saved.model.trim() ? saved.model.trim() : DEFAULT_AI_CONFIG.model,
+    apiKey: typeof saved?.apiKey === 'string' ? saved.apiKey.trim() : '',
   }
 }
 
-/**
- * Persist the AI settings.
- * @param config - the settings to store.
- * @param area - storage to write; defaults to the browser's `localStorage`.
- */
-export function saveAiConfig(config: AiConfig, area: AiArea | undefined = defaultArea()): void {
-  if (area === undefined) return
-  try {
-    area.setItem(CONFIG_KEY, JSON.stringify(config))
-  } catch {
-    // Storage unavailable: the settings simply do not persist.
-  }
+export function loadAiConfig(store?: AiStore) {
+  return configFrom(store?.preference(CONFIG, null))
+}
+
+export function saveAiConfig(config: AiConfig, store: AiStore) {
+  return store.savePreference(CONFIG, configFrom(config))
+}
+
+/** Consent follows the actual destination, including a gateway's path. */
+export function hasInsightConsent(config: AiConfig, store?: AiStore) {
+  return store?.preference<string>(CONSENT, '') === config.baseUrl
+}
+
+export function rememberInsightConsent(config: AiConfig, store: AiStore) {
+  return store.savePreference(CONSENT, config.baseUrl)
 }
 
 /** One stored insight result. */
@@ -246,102 +243,81 @@ export interface StoredInsight {
   savedAt?: number
 }
 
-/** `localStorage` key holding the insight history. */
-const HISTORY_KEY = 'flomo-sim:insights:v1'
-
-/** At most this many results are remembered. */
 export const MAX_HISTORY = 10
 
-/**
- * Read the insight history, newest first.
- * @param area - storage to read; defaults to the browser's `localStorage`.
- * @returns the stored results, or an empty list when none or unreadable.
- */
-export function loadHistory(area: AiArea | undefined = defaultArea()): StoredInsight[] {
-  if (area === undefined) return []
-  try {
-    const raw = area.getItem(HISTORY_KEY)
-    if (raw === null) return []
-    const parsed = JSON.parse(raw) as unknown
-    return Array.isArray(parsed) ? parsed.filter(isStoredInsight) : []
-  } catch {
-    return []
-  }
-}
-
-/**
- * Prepend a result to the history, trimming to {@link MAX_HISTORY}.
- * @param insight - the finished run.
- * @param area - storage to write; defaults to the browser's `localStorage`.
- * @returns the updated history.
- */
-export function addHistory(
-  insight: StoredInsight,
-  area: AiArea | undefined = defaultArea(),
-): StoredInsight[] {
-  const history = [insight, ...loadHistory(area)].slice(0, MAX_HISTORY)
-  if (area !== undefined) {
-    try {
-      area.setItem(HISTORY_KEY, JSON.stringify(history))
-    } catch {
-      // Quota or private mode: the run still shows; it just is not remembered.
-    }
-  }
-  return history
-}
-
-/**
- * Remove one stored result.
- * @param id - the run id to drop.
- * @param area - storage to read and write.
- * @returns the updated history.
- */
-export function removeHistory(id: number, area: AiArea | undefined = defaultArea()): StoredInsight[] {
-  const history = loadHistory(area).filter((item) => item.id !== id)
-  if (area !== undefined) {
-    try {
-      area.setItem(HISTORY_KEY, JSON.stringify(history))
-    } catch {
-      // Best effort.
-    }
-  }
-  return history
-}
-
-/**
- * Mark a stored result as already saved as a memo.
- *
- * The flag persists with the history, so the save button stays disabled across
- * reloads and remounts — a second click can never create a duplicate note.
- * @param id - the run id to mark.
- * @param area - storage to read and write.
- * @returns the updated history.
- */
-export function markInsightSaved(id: number, area: AiArea | undefined = defaultArea()): StoredInsight[] {
-  const updated = loadHistory(area).map((item) =>
-    item.id === id && item.savedAt === undefined ? { ...item, savedAt: Date.now() } : item,
-  )
-  if (area !== undefined) {
-    try {
-      area.setItem(HISTORY_KEY, JSON.stringify(updated))
-    } catch {
-      // Best effort; the in-memory state still prevents this session's duplicates.
-    }
-  }
-  return updated
-}
-
 function isStoredInsight(value: unknown): value is StoredInsight {
-  const v = value as Partial<StoredInsight>
-  return (
-    typeof v.id === 'number' &&
-    typeof v.perspectiveId === 'string' &&
-    typeof v.perspectiveName === 'string' &&
-    typeof v.scopeLabel === 'string' &&
-    typeof v.content === 'string'
-  )
+  const v = value as Partial<StoredInsight> | null
+  return typeof v?.id === 'number' && Number.isFinite(v.id) &&
+    typeof v.perspectiveId === 'string' && typeof v.perspectiveName === 'string' &&
+    typeof v.scopeLabel === 'string' && typeof v.content === 'string' &&
+    (v.savedAt === undefined || typeof v.savedAt === 'number')
 }
 
-function defaultArea(): AiArea | undefined {
-  return globalThis.localStorage
+export function loadHistory(store?: AiStore): StoredInsight[] {
+  const history = store?.preference<unknown>(HISTORY, null)
+  return Array.isArray(history) ? history.filter(isStoredInsight).slice(0, MAX_HISTORY) : []
+}
+
+export function addHistory(insight: StoredInsight, store: AiStore) {
+  return store.savePreference(HISTORY, [insight, ...loadHistory(store)].slice(0, MAX_HISTORY))
+}
+
+export function removeHistory(id: number, store: AiStore) {
+  return store.savePreference(HISTORY, loadHistory(store).filter(item => item.id !== id))
+}
+
+export function markInsightSaved(id: number, store: AiStore) {
+  return store.savePreference(HISTORY, loadHistory(store).map(item =>
+    item.id === id && item.savedAt === undefined ? { ...item, savedAt: Date.now() } : item))
+}
+
+type LegacyArea = Pick<Storage, 'getItem' | 'removeItem'>
+const LEGACY_CONFIG = 'flomo-sim:ai:v1'
+const LEGACY_HISTORY = 'flomo-sim:insights:v1'
+
+function legacyArea() {
+  try { return globalThis.localStorage } catch { return undefined }
+}
+
+/** The v1 keys were global and unencrypted. Claim them only on a full
+ * unlock. Never replace an existing vault preference with a different v1
+ * value, or delete a legacy value changed in another tab during sealing. */
+export async function migrateAiPreferences(store: AiStore, area: LegacyArea | undefined = legacyArea(), signal?: AbortSignal) {
+  if (!area) return true
+  const migrate = async (key: string, name: string) => {
+    try {
+      const raw = area.getItem(key)
+      if (raw === null) return true
+      const parsed: unknown = JSON.parse(raw)
+      if (name === CONFIG) {
+        if (!parsed || typeof parsed !== 'object' || !('apiKey' in parsed) || typeof parsed.apiKey !== 'string') return false
+      } else if (!Array.isArray(parsed) || !parsed.every(isStoredInsight)) return false
+      const next = name === CONFIG ? configFrom(parsed) : parsed
+      const existing = store.preference<unknown>(name, undefined)
+      if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(next)) return false
+      if (!await store.savePreference(name, next)) return false
+      const current = area.getItem(key)
+      if (current !== raw) return current === null
+      area.removeItem(key)
+      return area.getItem(key) === null
+    } catch {
+      return false
+    }
+  }
+  const run = async () => {
+    if (signal?.aborted) return false
+    const results = await Promise.all([migrate(LEGACY_CONFIG, CONFIG), migrate(LEGACY_HISTORY, HISTORY)])
+    return results.every(Boolean)
+  }
+  try {
+    // Two tabs may unlock different vaults simultaneously. Pick a single
+    // recipient where Web Locks is available and read v1 under that lock.
+    if (area.getItem(LEGACY_CONFIG) === null && area.getItem(LEGACY_HISTORY) === null) return true
+    if (typeof window !== 'undefined' && window.navigator.locks) {
+      return await window.navigator.locks.request('flomo-sim:ai-migration', { signal }, run)
+    }
+    return await run()
+  } catch {
+    return false
+  }
 }
