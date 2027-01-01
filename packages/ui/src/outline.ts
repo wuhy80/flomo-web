@@ -53,6 +53,17 @@ export function needsOutline(headings: readonly OutlineHeading[]): boolean {
   return headings.length >= 2
 }
 
+/** Index of the last heading at or above a source line, or -1 in the preamble. */
+export function sectionAt(headings: readonly OutlineHeading[], line: number) {
+  let left = 0, right = headings.length
+  while (left < right) {
+    const mid = (left + right) >>> 1
+    if (headings[mid]!.line <= line) left = mid + 1
+    else right = mid
+  }
+  return left - 1
+}
+
 /** Rough reading time, at the pace of about four hundred characters a minute. */
 export function readingMinutes(content: string): number {
   return Math.max(1, Math.round(content.replace(/\s+/g, '').length / 400))

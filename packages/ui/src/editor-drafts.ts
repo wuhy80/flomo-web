@@ -67,6 +67,9 @@ export function emptyDiary(slot: string, text: string): boolean {
 /** One unlocked session owns the in-memory drafts and the timers across view changes. */
 export class EditorDrafts {
   private readonly entries = new Map<string, EditorDraft>()
+  // A second edit can start while the preceding Ctrl+S is still uploading.
+  // Discarding that edit must restore the unacknowledged save, not erase it.
+  private readonly pending = new Map<string, EditorDraft>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Backups waiting for typing to pause, one per slot. */
   private readonly backups = new Map<string, { timer: ReturnType<typeof setTimeout>; done?: (ok: boolean) => void }>()
@@ -425,6 +428,7 @@ export class EditorDrafts {
   async put(slot: string, draft: EditorDraft, canWrite?: () => boolean): Promise<boolean> {
     this.cancel(slot)
     this.cancelBackup(slot)
+    if (draft.submitted && (slot.startsWith('memo:') || slot.startsWith('diary:'))) this.pending.set(slot, draft)
     this.entries.set(slot, draft)
     return this.write(slot, draft, this.nextWrite(slot), canWrite)
   }
@@ -526,12 +530,20 @@ export class EditorDrafts {
   submitted(slot: string, id: string, content: string): void {
     const draft = this.get(slot)
     if (!draft) return
-    void this.put(slot, { ...draft, submitted: { id, content } })
+    const revision = { ...draft, submitted: { id, content } }
+    void this.put(slot, revision)
     // Typing the next note must not overwrite a note still awaiting its first PUT.
     if (slot === this.capture) this.capture = this.nextCapture() ?? `capture:${id}`
   }
 
+  abandon(slot: string): void {
+    const pending = this.pending.get(slot)
+    if (pending) void this.put(slot, pending)
+    else this.discard(slot)
+  }
+
   saved(): void {
+    this.pending.clear()
     const pending = this.savedList.some(item => item.submitted)
     for (const [slot, draft] of this.entries) {
       if (draft.submitted) this.discard(slot)
@@ -540,6 +552,7 @@ export class EditorDrafts {
   }
 
   discard(slot: string): void {
+    this.pending.delete(slot)
     this.cancel(slot)
     this.cancelBackup(slot)
     this.staleSlots.delete(slot)
@@ -566,6 +579,7 @@ export class EditorDrafts {
     this.tabNotice = this.historyWarning = ''
     for (const slot of this.timers.keys()) this.cancel(slot)
     this.entries.clear()
+    this.pending.clear()
     this.savedList = []
     this.staleSlots.clear()
     this.stored.clear()

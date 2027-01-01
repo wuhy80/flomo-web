@@ -13,13 +13,16 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode } from './EditorMode.tsx'
 import { MarkdownEditor } from './MarkdownEditor.tsx'
+import { lastPosition, rememberPosition } from './editor-position.ts'
 import { markdownScroller } from './MarkdownLive.tsx'
+import { CompareDraft, NoteActionsContext } from './EditorSafety.tsx'
+import { readingMinutes } from './outline.ts'
 import { DiaryTools } from './DiaryTools.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import { appendToDay } from './diary-review.ts'
@@ -125,6 +128,15 @@ export function Composer({
   const draft = useEditorDraft(drafts, draftSlot, initialValue ?? '', saveDraft, mode)
   const { value, setValue, sent } = draft
   const [writing, setWriting] = useState(false)
+  const notes = useContext(NoteActionsContext)
+  const [compare, setCompare] = useState(false)
+  const composer = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const root = composer.current?.closest<HTMLElement>('.fl-root')
+    if (!writing || !root) return
+    root.dataset.composingFull = 'true'
+    return () => { delete root.dataset.composingFull }
+  }, [writing])
   const [storing, setStoring] = useState(false)
   const [stored, setStored] = useState<boolean>()
   useEffect(() => { if (value) setStored(undefined) }, [value])
@@ -161,7 +173,7 @@ export function Composer({
   const tools = useMemo(() => createFormatTools(() => textarea.current, commitValue), [commitValue])
   const tableTool = useTableTool(() => textarea.current, commitValue)
   const suggestions = useEditorSuggestions(textarea, commitValue, knownTags, recentMemos, {
-    drafts, table: tableTool.openTable, image: busyImage ? undefined : () => images.pick(),
+    drafts, memoId: historyId, createWiki: notes ? topic => notes.create('# ' + topic) : undefined, table: tableTool.openTable, image: busyImage ? undefined : () => images.pick(),
   })
 
   // A shared link or annotation appends once to a recovered draft.
@@ -179,8 +191,8 @@ export function Composer({
     if (!field) return
     if (autoFocus) field.focus()
     if (!tall || !drafts || navigation?.target) return
-    const saved = drafts.preference<{ caret: number; scroll: number; context: string } | null>('markdown:' + draftSlot, null)
-    if (saved && field.value.slice(Math.max(0, saved.caret - 12), saved.caret + 12) === saved.context) {
+    const saved = lastPosition(drafts, draftSlot, field.value)
+    if (saved) {
       field.setSelectionRange(saved.caret, saved.caret)
       markdownScroller(field).scrollTop = saved.scroll
     }
@@ -193,9 +205,11 @@ export function Composer({
     textarea.current?.focus()
   }, [focusToken])
 
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (confirmed = false) => {
     const text = trimMemo(value)
     if (text.length === 0 || disabled || busyImage || storing) return
+    if (draft.conflict && !confirmed) { setCompare(true); return }
+    setCompare(false)
     onSubmit(text, mode)
     images.clearError()
     suggestions.close()
@@ -208,7 +222,7 @@ export function Composer({
     sent()
     // Re-focus after React commits the cleared value, so the caret never jumps.
     requestAnimationFrame(() => textarea.current?.focus())
-  }, [value, mode, disabled, busyImage, storing, onSubmit, keepValueOnSubmit, sent, suggestions.close])
+  }, [value, mode, disabled, busyImage, storing, onSubmit, keepValueOnSubmit, sent, suggestions.close, draft.conflict])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing(event) || suggestions.handleKey(event)) return
@@ -235,13 +249,21 @@ export function Composer({
       requestAnimationFrame(() => textarea.current?.focus())
     }
   }
-  const count = useMemo(() => outline ? outlineText(value).length : value.length, [outline, value])
+  const count = useMemo(() => (outline ? outlineText(value) : value).replace(/\s+/g, '').length, [outline, value])
   const header = { outline, choose, busy: busyImage, writing, toggleWriting: () => setWriting(!writing),
     history: historyId && drafts ? { id: historyId, drafts, value, day, restore: applyDiaryEdit } : undefined,
     diary: tall ? { drafts, slot: draftSlot, value, setValue: applyDiaryEdit } : undefined }
 
   return (
-    <div className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'} data-writing={writing}
+    <div ref={composer} className={tall ? 'fl-composer fl-composer-tall' : 'fl-composer'} data-writing={writing}
+      onKeyDownCapture={e => {
+        if (!tall || e.nativeEvent.isComposing || e.keyCode === 229 || (e.target as Element).closest('dialog')) return
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+          e.preventDefault()
+          e.stopPropagation()
+          if (!e.repeat) void submit()
+        }
+      }}
       onKeyDown={(e) => {
         if (writing && e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented) setWriting(false)
       }}>
@@ -279,11 +301,7 @@ export function Composer({
             onBlur={(e) => {
               suggestions.close()
               if (!tall || !drafts) return
-              const field = e.currentTarget
-              const caret = field.selectionEnd
-              void drafts.savePreference('markdown:' + draftSlot, {
-                caret, scroll: markdownScroller(field).scrollTop, context: field.value.slice(Math.max(0, caret - 12), caret + 12),
-              })
+              rememberPosition(e.currentTarget, drafts, draftSlot)
             }}
             onPaste={(e) => images.paste(e)}
             placeholder={placeholder}
@@ -292,9 +310,12 @@ export function Composer({
           />
         </MarkdownEditor>}
       </ImageOptions>
+      {compare && <CompareDraft initial={initialValue ?? ''} value={value} mode={mode} close={() => setCompare(false)}
+        reset={() => { setCompare(false); draft.reset() }} overwrite={() => void submit(true)} />}
       {draft.conflict && (
         <div className="fl-notice" role="alert">
-          已保存的日记有更新，已暂停自动同步。手动保存将使用当前草稿。
+          已保存的日记有更新，已暂停自动同步。
+          <button className="fl-button" type="button" onClick={() => setCompare(true)}>对比版本</button>
           <button className="fl-button" type="button" onClick={draft.reset}>放弃草稿并加载已保存版本</button>
         </div>
       )}
@@ -310,7 +331,7 @@ export function Composer({
         // Keep a completion menu from closing on blur and moving the button before mouseup.
         if ((e.target as Element).closest('button')) e.preventDefault()
       }}>
-        {!outline && <FormatToolsBar drafts={drafts}
+        {!outline && <FormatToolsBar drafts={drafts} field={textarea}
           tools={tools}
           table={{ onClick: tableTool.openTable }}
           imageSlot={
@@ -349,7 +370,7 @@ export function Composer({
           ) : null}
           {value.length > 0 ? (
             <span className="fl-composer-count" aria-hidden="true">
-              {count} 字{count >= 400 ? ' · 约 ' + Math.ceil(count / 400) + ' 分钟' : ''}
+              {count} 字{count >= 400 ? ' · 约 ' + readingMinutes(outline ? outlineText(value) : value) + ' 分钟' : ''}
             </span>
           ) : null}
           {drafts && onOpenDrafts && <button type="button" className="fl-button fl-save-draft"

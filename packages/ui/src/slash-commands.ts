@@ -6,6 +6,8 @@ export interface SlashActions {
   drafts?: EditorDrafts
   table: () => void
   image?: () => void
+  createWiki?: (topic: string) => void
+  memoId?: string
 }
 
 export const commands = [
@@ -41,6 +43,16 @@ export function slashFragment(value: string, caret: number) {
 }
 
 export interface Snippet { key: string; name: string; text: string }
+export const templates = [
+  { key: 'meeting', name: '会议记录', summary: '讨论要点 · 决定 · 后续行动',
+    text: '## {光标}\n\n### 讨论要点\n- \n\n### 决定\n- \n\n### 后续行动\n- [ ] ' },
+  { key: 'reading', name: '读书笔记', summary: '摘录 · 理解 · 相关笔记',
+    text: '## 《{光标}》\n\n> 摘录\n\n我的理解\n\n相关笔记 ' },
+  { key: 'project', name: '项目计划', summary: '目标 · 里程碑 · 风险与应对',
+    text: '## {光标}\n\n### 目标\n\n### 里程碑\n- [ ] \n\n### 风险与应对\n- ' },
+  { key: 'review', name: '每日复盘', summary: '今日进展 · 收获与反思 · 明日计划',
+    text: '## 今日进展\n- {光标}\n\n## 收获与反思\n- \n\n## 明日计划\n- [ ] ' },
+]
 export const snippetPreference = 'markdown-snippets'
 export function validSnippet({ key, name, text }: Snippet) {
   return typeof key === 'string' && /^[\p{L}\d+#-]{1,24}$/u.test(key) &&
@@ -52,16 +64,56 @@ export function snippets(drafts?: Pick<EditorDrafts, 'preference'>): Snippet[] {
   return Array.isArray(saved) ? saved.filter(s => s && validSnippet(s)).slice(0, 40) : []
 }
 
-export function slashOptions(query: string, images: boolean, custom: Snippet[] = []) {
+export const commandPreference = 'markdown-command-order'
+export interface Usage { favorites: string[]; history: string[] }
+
+/** A bounded history adapts to changing habits. The stored keys do not
+ * contain selections, queries or template bodies. */
+export function commandUsage(drafts?: Pick<EditorDrafts, 'preference'>): Usage {
+  const saved = drafts?.preference<Usage | null>(commandPreference, null)
+  const keys = (value: unknown) => Array.isArray(value) ? value.filter(k => typeof k === 'string' && k.length <= 100) : []
+  return { favorites: keys(saved?.favorites).slice(0, 128), history: keys(saved?.history).slice(0, 64) }
+}
+
+export function rememberCommand(drafts: EditorDrafts | undefined, id: string) {
+  if (!drafts) return
+  const { favorites, history } = commandUsage(drafts)
+  void drafts.savePreference(commandPreference, { favorites, history: [id, ...history.slice(0, 63)] })
+}
+
+export function commandRank({ favorites, history }: Usage) {
+  const recent = [...new Set(history)].slice(0, 3)
+  const counts = new Map<string, number>()
+  for (const key of history) counts.set(key, (counts.get(key) ?? 0) + 1)
+  return (id: string) => {
+    const pinned = favorites.includes(id)
+    const order = recent.indexOf(id)
+    const times = counts.get(id) ?? 0
+    return {
+      score: (pinned ? 1000 : 0) + (order >= 0 ? 100 - order : times),
+      label: pinned ? '★' : order >= 0 ? '最近' : times >= 2 ? '常用' : '',
+    }
+  }
+}
+
+export const slashId = (key: string) => key.startsWith(':') ? 'custom:' + key.slice(1).toLowerCase() : '/' + key
+
+export function slashOptions(query: string, images: boolean, custom: Snippet[] = [], usage = commandUsage()) {
   const q = query.toLowerCase()
   const rank = (id: string) => id === q ? 2 : id.startsWith(q) ? 1 : 0
+  const priority = commandRank(usage)
   const extra = custom.filter(s => s.key.toLowerCase().startsWith(q) || s.name.toLowerCase().includes(q))
     .map(s => ({ text: ':' + s.key, label: s.name, icon: '✎', detail: '/' + s.key }))
   const builtin = commands.filter(([id, label, , , aliases]) => !custom.some(s => s.key.toLowerCase() === id) &&
     (id !== 'image' || images) && (id.startsWith(q) || label.includes(q) || aliases.includes(q)))
     .map(([id, label, icon]) => ({ text: id, label, icon, detail: '/' + id }))
-    .sort((a, b) => rank(b.text) - rank(a.text))
   return [...extra, ...builtin]
+    .sort((a, b) => rank(b.detail.slice(1).toLowerCase()) - rank(a.detail.slice(1).toLowerCase())
+      || priority(slashId(b.text)).score - priority(slashId(a.text)).score)
+    .map(option => {
+      const label = priority(slashId(option.text)).label
+      return label ? { ...option, detail: label + ' ' + option.detail } : option
+    })
 }
 
 export function slashEdit(value: string, caret: number, id: string, custom: Snippet[] = []) {

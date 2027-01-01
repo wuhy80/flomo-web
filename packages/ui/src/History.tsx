@@ -14,7 +14,7 @@ export interface HistoryProps {
   busy?: boolean
 }
 
-function comparison(a: string, b: string) {
+export function comparison(a: string, b: string, titles = ['历史版本', '当前内容']) {
   // Align lines first. Bound character comparisons for very large rewrites.
   const lines = diffLines(a, b, { maxEditLength: 600 }) ?? [
     { value: a, removed: true, added: false }, { value: b, added: true, removed: false },
@@ -27,7 +27,7 @@ function comparison(a: string, b: string) {
     return diffChars(part.value, next.value, { maxEditLength: 240 }) ?? [part, next]
   })
   return [false, true].map((index) => <div key={Number(index)}>
-    <strong>{index ? '当前内容' : '历史版本'}</strong>
+    <strong>{titles[Number(index)]}</strong>
     <pre>{chunks.map((part, i) => (index ? part.removed : part.added) ? null :
       <span key={i} data-changed={!!(part.added || part.removed)}>{part.value}</span>)}</pre>
   </div>)

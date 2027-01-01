@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
-import { dayOf, insideInlineSpan, isInsideFence, memoFragmentAtCaret, outlineText, suggestTags, tagFragmentAtCaret } from '@flomo/core'
+import { insideInlineSpan, isInsideFence, memoFragmentAtCaret, suggestTags, tagFragmentAtCaret } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 import { followsEmailName } from './format-tools.ts'
-import { insertWiki, suggestWiki, wikiFragment } from './wiki-suggestions.ts'
-import { slashEdit, slashFragment, slashOptions, snippets } from './slash-commands.ts'
+import { insertWiki, suggestMemos, wikiFragment, wikiOptions } from './wiki-suggestions.ts'
+import { commandUsage, rememberCommand, slashEdit, slashFragment, slashId, slashOptions, snippets } from './slash-commands.ts'
 import type { SlashActions } from './slash-commands.ts'
 
 /** Completions share keyboard navigation and replace only the active fragment. */
@@ -41,23 +41,18 @@ export function useEditorSuggestions(
   }, [close, field, fragment, commands])
 
   const canPickImage = !!commands?.image
-  const options = useMemo<{ text: string; label: string; detail: string; icon?: string }[]>(() => {
+  const canCreate = !!commands?.createWiki
+  const options = useMemo<{ text: string; label: string; detail: string; icon?: string; create?: string }[]>(() => {
     if (!fragment) return []
-    if (fragment.kind === '/') return slashOptions(fragment.query, canPickImage, snippets(commands?.drafts))
-    if (fragment.kind === '[[') return suggestWiki(fragment.query, tags, memos)
+    if (fragment.kind === '/') return slashOptions(fragment.query, canPickImage, snippets(commands?.drafts), commandUsage(commands?.drafts))
+    if (fragment.kind === '[[') return wikiOptions(fragment.query, tags, memos, canCreate, commands?.memoId)
     if (fragment.kind === '#') {
       const matches = suggestTags(fragment.query, tags)
       if (matches.length === 1 && matches[0]?.tag === fragment.query) return []
       return matches.map(({ tag, count }) => ({ text: '#' + tag, label: '#' + tag, detail: String(count) }))
     }
-    const query = fragment.query.toLowerCase()
-    return memos.filter((memo) => !query || outlineText(memo.content).toLowerCase().includes(query)).slice(0, 8)
-      .map((memo) => ({
-        text: `@[${memo.id}]`,
-        label: outlineText(memo.content).split('\n')[0]?.slice(0, 40) || '（空）',
-        detail: dayOf(memo.createdAt).slice(5),
-      }))
-  }, [fragment, tags, memos, canPickImage, commands?.drafts])
+    return suggestMemos(fragment.query, memos, commands?.memoId)
+  }, [fragment, tags, memos, canCreate, canPickImage, commands?.drafts, commands?.memoId])
 
   useEffect(() => {
     const menu = list.current
@@ -78,15 +73,19 @@ export function useEditorSuggestions(
       close()
       const edit = slashEdit(el.value, el.selectionEnd, selected.text, snippets(commands.drafts))
       if (!edit || el.selectionStart !== el.selectionEnd) return
+      rememberCommand(commands.drafts, slashId(selected.text))
       setText(edit.value, edit.caret)
       if (selected.text === 'table') commands.table()
       if (selected.text === 'image') commands.image?.()
       return
     }
     if (fragment.kind === '[[') {
+      const current = wikiFragment(el.value, el.selectionEnd)
+      if (el.selectionStart !== el.selectionEnd || current?.start !== fragment.start || current.query !== fragment.query) return close()
       const edit = insertWiki(el.value, fragment.start, el.selectionEnd, selected.text)
       setText(edit.value, edit.caret)
       close()
+      if (selected.create) commands?.createWiki?.(selected.create)
       return
     }
     const prefix = el.value.slice(0, fragment.start) + selected.text + ' '
@@ -120,7 +119,7 @@ export function useEditorSuggestions(
       aria-label={fragment?.kind === '/' ? '快捷命令' : fragment?.kind === '[[' ? '双链建议' : fragment?.kind === '@' ? '快速引用' : '标签建议'}>
       {options.map((option, index) => (
         <button
-          key={option.text}
+          key={option.create ? '+' + option.text : option.text}
           type="button"
           role="option"
           tabIndex={-1}

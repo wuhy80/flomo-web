@@ -11,7 +11,11 @@ import { ImageSizeContext } from './ImageSize.tsx'
 import { moveImage } from './image-size.ts'
 import type { Resize } from './ImageSize.tsx'
 
+import type { EditorDrafts } from './editor-drafts.ts'
+
 interface Props {
+  drafts?: EditorDrafts
+  slot?: string
   diaryActions?: (line: number) => ReactNode
   paragraphActions?: (line: number) => ReactNode
   center: boolean
@@ -166,10 +170,43 @@ export function markdownScroller(field: HTMLTextAreaElement) {
   return field.closest<HTMLElement>('.fl-md-live') ?? field
 }
 
+/** Distant rows first use estimated heights. When a jump reveals wrapped
+ * text the browser measures those rows across subsequent frames. Keep the
+ * requested line anchored through this short layout pass. User input wins. */
+export function revealCaret(field: HTMLTextAreaElement, offset: number, savedScroll?: number) {
+  const panel = markdownScroller(field)
+  const caret = field.selectionStart
+  let frame = 0
+  let remaining = panel.dataset.long ? 8 : 1
+  const stop = () => {
+    cancelAnimationFrame(frame)
+    for (const event of events) panel.removeEventListener(event, stop)
+  }
+  const events = ['wheel', 'touchstart', 'keydown', 'pointerdown', 'input']
+  const align = () => {
+    if (!field.isConnected || field.selectionStart !== caret) return stop()
+    const clip = field.closest<HTMLElement>('.fl-md-clip[data-active=true]')
+    if (panel === field) {
+      if (savedScroll !== undefined) panel.scrollTop = savedScroll
+      return stop()
+    }
+    if (clip && clip.offsetHeight <= panel.clientHeight) {
+      panel.scrollTop = Math.max(0, clip.offsetTop - offset)
+      const grip = panel.querySelector<HTMLElement>('.fl-active-grip')
+      if (grip) grip.style.top = clip.offsetTop + 'px'
+    } else if (savedScroll !== undefined) panel.scrollTop = savedScroll
+    if (--remaining > 0) frame = requestAnimationFrame(align)
+    else stop()
+  }
+  for (const event of events) panel.addEventListener(event, stop, { passive: true })
+  frame = requestAnimationFrame(align)
+  return stop
+}
+
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
+export function MarkdownLive({ drafts, slot, enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(12)
   const long = enabled && rows.length > 240
@@ -194,7 +231,13 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   const measure = useRef<HTMLDivElement>(null)
   const [composing, setComposing] = useState(false)
   const [cursor, setCursor] = useState({ from: 0, to: 0, focused: false })
-  const [folds, setFolds] = useState(new Set<string>())
+  const [folds, setFolds] = useState(() => new Set(slot ? drafts?.preference<string[]>('folds:' + slot, []) : []))
+  const lastFolds = useRef(folds)
+  useLayoutEffect(() => {
+    if (lastFolds.current === folds) return
+    lastFolds.current = folds
+    if (slot) void drafts?.savePreference('folds:' + slot, [...folds])
+  }, [drafts, folds, slot])
   const [menu, setMenu] = useState<number>()
   const [cell, setCell] = useState<{ block: LiveRow; row: number; column: number }>()
   const moving = useRef<number>()
@@ -238,15 +281,24 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
   // re-render every one of them. Runs after every render — it only sets and
   // clears an attribute, so it cannot cause one — and watches for rows that
   // scroll in later, which a long document renders only when they are near.
+  const marked = useRef(new Set<HTMLElement>())
   const markFocus = useCallback(() => {
     const el = panel.current
-    if (!el) return
-    for (const node of el.querySelectorAll<HTMLElement>('.fl-md-row')) {
-      if (focusLines?.has(Number(node.dataset.line))) node.dataset.inFocus = 'true'
-      else delete node.dataset.inFocus
+    if (!el || (!focusLines && !marked.current.size)) return
+    const next = new Set<HTMLElement>()
+    if (focusLines) {
+      // A paragraph may itself span thousands of lines. Walk the rendered
+      // nodes once, instead of doing a subtree search per source line.
+      for (const row of el.querySelectorAll<HTMLElement>('.fl-md-row')) {
+        if (!focusLines.has(Number(row.dataset.line))) continue
+        next.add(row)
+        if (!marked.current.has(row)) row.dataset.inFocus = 'true'
+      }
     }
+    for (const row of marked.current) if (!next.has(row)) delete row.dataset.inFocus
+    marked.current = next
   }, [focusLines])
-  useLayoutEffect(markFocus)
+  useLayoutEffect(markFocus, [markFocus])
   useLayoutEffect(() => {
     const el = panel.current
     if (!focusLines || !el || typeof MutationObserver === 'undefined') return
@@ -264,7 +316,18 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
     return hidden
   }, [rows, folds])
   useLayoutEffect(() => {
-    if (active && folded.size && rows.slice(first, last + 1).some(r => folded.has(r.line))) setFolds(new Set())
+    if (!active || !folded.size || !rows.slice(first, last + 1).some(r => folded.has(r.line))) return
+    // Reveal only ancestors intersecting this selection. Unrelated chapters
+    // stay collapsed, even when jumping directly into a nested section.
+    setFolds(previous => {
+      const next = new Set(previous)
+      for (let i = 0; i < last; i++) {
+        const row = rows[i]!
+        const key = row.line + row.source
+        if (next.has(key) && sectionEnd(rows, i) > first) next.delete(key)
+      }
+      return next
+    })
   }, [active, first, last, rows, folded])
   const start = rows[first]?.start ?? 0
   const end = rows[last]?.end ?? 0
@@ -500,13 +563,37 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         {children}
       </div>)
   if (active) append(last + 1, rows.length)
+  // The source clip replaces the rendered row entirely. Keep a touch target
+  // in its gutter so the active paragraph is actionable without blurring it.
+  const grip = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const frame = clip.current
+    const button = grip.current
+    if (!frame || !button || !button.offsetWidth) return
+    const place = () => { button.style.top = frame.offsetTop + 'px' }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(frame)
+    if (panel.current) observer.observe(panel.current)
+    return () => observer.disconnect()
+  }, [first, active, enabled, !!rows[first]?.source.trim(), rows.length, folds, columns])
   const level = (delta: 1 | -1) => menu !== undefined && shiftSection(rows, menu, delta)
   const shift = (delta: 1 | -1) => {
     const next = level(delta)
     if (next) { setMenu(undefined); setFolds(new Set()); commit(next.value, next.caret) }
   }
   return (
-    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-center={center} data-focus={focusLines ? 'true' : undefined}
+    <div ref={panel} className={enabled ? 'fl-md-live' : 'fl-md-plain'} data-long={long || undefined}
+      data-rows={enabled && (rows.length > 1 || !active) || undefined}
+      onKeyDownCapture={e => {
+        if (e.key === 'Escape' && menu !== undefined && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.stopPropagation()
+          setMenu(undefined)
+          field.current?.focus({ preventScroll: true })
+        }
+      }}
+      data-center={center} data-focus={focusLines ? 'true' : undefined}
       onCompositionStart={e => { if (e.target === field.current) setComposing(true) }}
       onCompositionEnd={e => { if (e.target === field.current) { setComposing(false); sync() } }}
       onInput={enabled ? e => { if (e.target === field.current) sync() } : undefined}
@@ -582,6 +669,7 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
       }}
       onDragEnd={() => { moving.current = undefined; picture.current = undefined; clearDrop() }}
       onMouseDown={enabled ? (e) => {
+        if ((e.target as Element).closest('.fl-active-grip')) { e.preventDefault(); return }
         if ((e.target as Element).closest('.fl-grip, .fl-inline-cell, .fl-image-size img, .fl-block-menu summary')) return
         if (cell) panel.current?.querySelector<HTMLInputElement>('.fl-inline-cell')?.blur()
         if (!(e.target as Element).closest('.fl-block-menu')) setMenu(undefined)
@@ -605,8 +693,13 @@ export function MarkdownLive({ enabled, field, value, children, readImage, check
         else editTable(row.start, index, cell.cellIndex)
       } : undefined}>
       <LiveNotes.Provider value={notes}>{content}</LiveNotes.Provider>
+      {active && rows.length > 1 && rows[first]?.source.trim() && <button type="button" className="fl-grip fl-active-grip"
+        ref={grip} aria-label="当前段落操作" aria-expanded={menu === first}
+        onClick={e => { e.stopPropagation(); setMenu(menu === first ? undefined : first) }} />}
       {enabled && menu !== undefined && rows[menu] && <div className="fl-block-menu"
-        style={{ top: panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`)?.offsetTop ?? 0 }}>
+        onClick={e => { if ((e.target as Element).closest('button')) setMenu(undefined) }}
+        style={{ top: (menu === first && active ? clip.current :
+          panel.current?.querySelector<HTMLElement>(`.fl-md-row[data-line="${rows[menu]!.line}"]`))?.offsetTop ?? 0 }}>
         <button type="button" onClick={() => perform(menu, menu, 'copy')}>创建副本</button>
         {diaryActions?.(rows[menu]!.line)}
         {paragraphActions?.(rows[menu]!.line)}

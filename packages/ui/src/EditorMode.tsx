@@ -53,6 +53,7 @@ export function EditorMode({ outline, choose, busy, diary, writing, toggleWritin
     setMessage('')
   }
   const [open, setOpen] = useState(false)
+  const [more, expand] = useState(false)
   const [message, setMessage] = useState('')
   const save = async () => {
     const ok = await diary?.drafts?.savePreference('diary-template', book)
@@ -66,7 +67,12 @@ export function EditorMode({ outline, choose, busy, diary, writing, toggleWritin
   return (
     <div className="fl-editor-mode">
       {choose ? <ModeChoices choose={choose} outline={outline} busy={busy} /> : <ModeIcon outline={outline} />}
-      <div className="fl-editor-actions">
+      <div className="fl-editor-actions" data-expanded={outline || more} onKeyDown={e => {
+        if (more && e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+          e.preventDefault()
+          expand(false)
+        }
+      }}>
         {children}
         {history && !writing && <History {...history} busy={busy} />}
         {diary && !writing && <button type="button" className="fl-template-toggle" aria-expanded={open}
@@ -75,10 +81,15 @@ export function EditorMode({ outline, choose, busy, diary, writing, toggleWritin
             setMessage('')
             setOpen(!open)
           }}>日记模板</button>}
-        {toggleWriting && <button type="button" aria-pressed={writing} onClick={() => {
+        {toggleWriting && <button className="fl-writing-toggle" type="button" aria-pressed={writing} onClick={() => {
           setOpen(false)
+          expand(false)
           toggleWriting()
         }}>{writing ? '退出专注' : '专注写作'}</button>}
+        {!outline && <button type="button" className="fl-edit-more" aria-label="更多编辑选项"
+          aria-expanded={more} onClick={() => expand(!more)} title={more ? '收起编辑选项' : '展开编辑选项'}>
+          {more ? '收起' : '•••'}
+        </button>}
       </div>
       {diary && open && (
         <section className="fl-template" aria-label="日记模板">

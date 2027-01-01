@@ -113,10 +113,11 @@ describe('Markdown shortcut preferences', () => {
     assert.equal(formatKey(event), 'B')
     assert.equal(formatKey({ ...event, ctrlKey: false, metaKey: true, shiftKey: true }), 'Shift+B')
     assert.equal(formatKey({ ...event, ctrlKey: false }), '')
-    for (const key of ['v', 'z', 'a', 'k', 'f', 'h', 'Tab', 'Enter']) assert.equal(formatKey({ ...event, key }), '')
+    for (const key of ['v', 'z', 'a', 'k', 'f', 'h', 's', 'Tab', 'Enter']) assert.equal(formatKey({ ...event, key }), '')
   })
   it('ignores corrupt or conflicting assignments and supports clearing a key', () => {
     const load = (saved: unknown) => markdownKeys({ preference: <T>() => saved as T })
+    assert.deepEqual(load({ mark: 'S', bold: 'D' }), { ...defaultKeys, mark: '', bold: 'D' })
     assert.deepEqual(load({ mark: 'B' }), defaultKeys)
     assert.deepEqual(load({ code: 'C' }), defaultKeys)
     assert.deepEqual(load({ bold: 23 }), defaultKeys)

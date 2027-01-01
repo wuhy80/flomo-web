@@ -280,6 +280,21 @@ describe('encrypted editor drafts', () => {
     assert.equal(drafts.get('memo:2'), undefined)
   })
 
+  it('keeps the previous pending save when further writing is discarded', async () => {
+    const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
+    const drafts = new EditorDrafts(new MemoryCacheArea(), 'me/data')
+    await drafts.load(vault, [])
+    const slot = 'memo:m1'
+    await drafts.put(slot, entry)
+    drafts.submitted(slot, 'm1', entry.value)
+    drafts.backup(slot, { value: '后来输入的内容', base: entry.value })
+    drafts.abandon(slot)
+    assert.equal(drafts.get(slot)?.submitted?.content, entry.value)
+    drafts.saved()
+    drafts.abandon(slot)
+    assert.equal(drafts.get(slot), undefined)
+  })
+
   it('recovers an interrupted submit but never restores a confirmed one', async () => {
     const { vault } = await FlomoVault.create(new MemoryStore(), 'pw', 1000)
     const area = new MemoryCacheArea()

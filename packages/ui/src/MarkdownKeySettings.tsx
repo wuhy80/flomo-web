@@ -2,6 +2,40 @@ import { useRef, useState } from 'react'
 import type { EditorDrafts } from './editor-drafts.ts'
 import { defaultKeys, formatActions, formatKey, markdownKeys, preferenceKey } from './markdown-keys.ts'
 import type { FormatName, KeyMap } from './markdown-keys.ts'
+import { defaultTools, toolbarLabels, toolbarOrder, toolbarPreference, type ToolbarTool } from './toolbar.ts'
+
+function ToolbarSettings({ drafts }: { drafts: EditorDrafts }) {
+  const [order, setOrder] = useState(() => toolbarOrder(drafts.preference(toolbarPreference, defaultTools)))
+  const [status, setStatus] = useState('')
+  const revision = useRef(0)
+  const save = async (next: ToolbarTool[]) => {
+    const id = ++revision.current
+    setOrder(next)
+    setStatus('正在保存…')
+    const ok = await drafts.savePreference(toolbarPreference, next)
+    if (id === revision.current) setStatus(ok ? '工具顺序已存本机' : '仅本次生效，无法保存到本机')
+  }
+  const move = (index: number, to: number) => {
+    const next = order.slice()
+    next.splice(to, 0, ...next.splice(index, 1))
+    void save(next)
+  }
+  return <details className="fl-tool-order">
+    <summary>手机工具栏顺序</summary>
+    <p className="fl-review-note">排在前面的工具优先显示，放不下的可在「更多工具」中找到。</p>
+    <ol>{order.map((id, index) => <li key={id}>
+      <span><small>{index + 1}</small>{toolbarLabels[id]}</span>
+      <button type="button" className="fl-button fl-button-ghost" aria-label={'置顶' + toolbarLabels[id]}
+        disabled={!index} onClick={() => move(index, 0)}>置顶</button>
+      <button type="button" className="fl-button fl-button-ghost" aria-label={'上移' + toolbarLabels[id]}
+        disabled={!index} onClick={() => move(index, index - 1)}>↑</button>
+      <button type="button" className="fl-button fl-button-ghost" aria-label={'下移' + toolbarLabels[id]}
+        disabled={index === order.length - 1} onClick={() => move(index, index + 1)}>↓</button>
+    </li>)}</ol>
+    <footer><button type="button" className="fl-button" onClick={() => void save(defaultTools)}>恢复默认顺序</button>
+      <span aria-live="polite">{status}</span></footer>
+  </details>
+}
 
 export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
   const [keys, setKeys] = useState(() => markdownKeys(drafts))
@@ -38,6 +72,7 @@ export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
       }} />
       粘贴文字时清理跟踪参数和零宽空格
     </label>
+    <ToolbarSettings drafts={drafts} />
     <p className="fl-review-note">点选键位，再按 Ctrl 或 ⌘ 加字母，可搭配 Shift。按退格键清除，Esc 取消。仅在本机生效。</p>
     <div className="fl-key-grid">
       {formatActions.map(([id, label]) => <div key={id}>

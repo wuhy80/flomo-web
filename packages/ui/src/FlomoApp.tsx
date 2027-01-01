@@ -34,6 +34,7 @@ import type { Destination } from './journal.ts'
 import { JournalView, journalState, RandomView } from './JournalView.tsx'
 import { VaultBackup } from './ArchiveTools.tsx'
 
+import { NoteActionsContext, SyncContext, type NoteActions } from './EditorSafety.tsx'
 import { Composer } from './Composer.tsx'
 import { DraftView } from './DraftView.tsx'
 import { EditorViewport } from './EditorViewport.tsx'
@@ -698,6 +699,36 @@ export function FlomoApp({
     [preview, session],
   )
 
+  const noteActions = useMemo<NoteActions | undefined>(() => preview ? undefined : ({
+    create(content, mode = 'markdown') {
+      const memo = session.add(content, undefined, mode)
+      // Keep the source draft recoverable as a separate capture until the
+      // new copy uploads. Do not take over a partially written quick note.
+      if (memo && session.drafts) void session.drafts.put('capture:' + memo.id, {
+        value: content, base: '', editorMode: mode, submitted: { id: memo.id, content },
+      })
+      void session.save()
+    },
+    append: session.drafts ? (id, content) => {
+      const all = session.getSnapshot().memos
+      const target = all.find(m => m.id === id)
+      if (!target || memoEditorMode(target, all, session.drafts) !== 'markdown' ||
+        session.drafts?.get('memo:' + id) || target.tags.some(tag => {
+          const day = diaryDayOf(tag)
+          return day && session.drafts?.get('diary:' + day)
+        })) return false
+      void session.drafts?.rememberVersion(id, target.content)
+      const next = target.content + '\n\n' + content
+      session.edit(id, next, 'markdown')
+      void session.drafts?.put('memo:' + id, {
+        value: next, base: target.content, editorMode: 'markdown', submitted: { id, content: next },
+      })
+      void session.save()
+      return true
+    } : undefined,
+    save() { void session.save() },
+  }), [preview, session])
+
   if (snapshot.status === 'probing') {
     return (
       <div className="fl-root">
@@ -801,6 +832,8 @@ export function FlomoApp({
       {/* Same width on every view (set by .fl-main), so switching between the
           memo feed and TODO never shifts the sidebar or reflows the page. */}
       <ExtractBranch.Provider value={extractBranch}>
+      <NoteActionsContext.Provider value={noteActions}>
+      <SyncContext.Provider value={snapshot.offline ? '离线' : snapshot.error ? '同步失败' : snapshot.saving ? '同步中…' : ''}>
       <main className="fl-main" data-wide={wideView || undefined}>
         <div className="fl-column">
           <div className="fl-column-head">
@@ -1515,6 +1548,8 @@ export function FlomoApp({
           </>}
         </div>
       </main>
+      </SyncContext.Provider>
+      </NoteActionsContext.Provider>
       </ExtractBranch.Provider>
     </div>
   )

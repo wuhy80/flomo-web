@@ -16,6 +16,11 @@
  * @module @flomo/ui/styles
  */
 
+import { EDITOR_CSS } from './editor-style.ts'
+import { TOOLBAR_CSS } from './toolbar-style.ts'
+import { MEDIA_CSS } from './media-style.ts'
+import { WRITING_TOOLS_CSS } from './writing-tools-style.ts'
+
 /** `id` of the injected `<style>` element, so injection stays idempotent. */
 export const STYLE_ELEMENT_ID = 'flomo-sim-styles'
 
@@ -1679,7 +1684,7 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-match { font-size: 13px; padding: 6px 3px; overflow-wrap: anywhere; }
 .fl-md-row { position: relative; }
-.fl-md-live:has(.fl-md-row) { padding-left: 24px; }
+.fl-md-live[data-rows] { padding-left: 24px; }
 .fl-root .fl-md-row > :is(.fl-grip,.fl-fold) {
   color: var(--flomo-text-soft); border: 0; padding: 0; border-radius: 5px;
   background: transparent; position: absolute; top: 1px; left: -22px; height: 26px; width: 21px;
@@ -1730,7 +1735,7 @@ del { color: var(--flomo-text-faint); }
   border: 1px solid var(--flomo-border-strong); border-radius: var(--flomo-radius-sm);
   padding: 8px 10px;
 }
-.fl-memo-edit .fl-md-live:has(.fl-md-row) { padding-left: 24px; }
+.fl-memo-edit .fl-md-live[data-rows] { padding-left: 24px; }
 /* Use the rendered line height, including soft wraps. The 18px covers padding and borders. */
 .fl-root .fl-memo-edit :is(.fl-md-live, .fl-md-plain textarea) {
   min-height: 0;
@@ -1750,7 +1755,7 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-memo-edit .fl-md-live:focus-within { border-color: var(--flomo-green); }
 .fl-md-live .fl-md-clip { position: relative; overflow: clip; }
-.fl-md-live:has(.fl-md-row) .fl-md-clip:focus-within {
+.fl-md-live[data-rows] .fl-md-clip:focus-within {
   background: color-mix(in srgb, var(--flomo-green-soft) 42%, transparent);
   border-radius: 4px;
 }
@@ -2075,9 +2080,9 @@ del { color: var(--flomo-text-faint); }
   min-height: 125px; height: 23vh; max-height: 55vh; width: 100%; padding: 10px; font-size: 14px;
   line-height: 1.65; border-radius: 6px; resize: vertical; border: 1px solid var(--flomo-border-strong); background: var(--flomo-bg);
 }
-.fl-root:has(.fl-composer[data-writing=true]) { background: var(--flomo-bg); }
-.fl-root:has(.fl-composer[data-writing=true]) .fl-sidebar,
-.fl-column:has(.fl-composer[data-writing=true]) > :not(.fl-composer) { display: none; }
+.fl-root[data-composing-full] { background: var(--flomo-bg); }
+.fl-root[data-composing-full] .fl-sidebar,
+.fl-root[data-composing-full] .fl-column > :not(.fl-composer) { display: none; }
 .fl-root .fl-column .fl-composer[data-writing=true] {
   max-width: 960px; margin: auto; padding: 15px 0; box-shadow: none; border-color: transparent;
 }
@@ -5284,7 +5289,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 
   .fl-memo { display: flex; flex-direction: column; }
 }
-`
+` + EDITOR_CSS + TOOLBAR_CSS + MEDIA_CSS + WRITING_TOOLS_CSS
 
 /**
  * Inject the stylesheet once per document.

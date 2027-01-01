@@ -182,7 +182,7 @@ try {
   // Exercise the actual focused field. Refocusing before each key would mask
   // both the toolbar losing the caret and Tab moving to the file picker.
   const press = async (key, modifiers = 0) => {
-    const codes = { Tab: 9, Enter: 13, F2: 113, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowDown: 40, ArrowRight: 39, i: 73, b: 66 }
+    const codes = { Tab: 9, Enter: 13, F2: 113, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowDown: 40, ArrowRight: 39, i: 73, b: 66, s: 83, f: 70 }
     const event = { key, code: key.length === 1 && /[a-z]/.test(key) ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode: codes[key], modifiers }
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event })
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
@@ -401,7 +401,7 @@ try {
   await press('ArrowUp')
   await app.waitFor('!!document.querySelector(".fl-md-live .fl-memo-link")', 'an inactive wikilink to render')
   check(await app.evaluate('!document.querySelector(".fl-md-live .fl-task-box")'), 'only the active line reveals task markup')
-  await app.clickLabel('原位预览')
+  await app.clickLabel('源码')
   check(await app.evaluate('!document.querySelector(".fl-md-live") && document.activeElement.value.includes("[[深度工作]]")'),
     'disabling live rendering preserves the focused source and content')
   await app.clickLabel('原位预览')
@@ -693,7 +693,7 @@ try {
     const panel = document.querySelector('.fl-memo-edit .fl-md-live')
     return panel.scrollHeight > panel.clientHeight
   })()`), 'long memos scroll at the configured height')
-  const toggleLive = () => app.evaluate('document.querySelector(\'.fl-memo-edit [aria-label="原位预览"]\').click()')
+  const toggleLive = () => app.evaluate(`document.querySelector('.fl-memo-edit [aria-label="' + (document.querySelector('.fl-memo-edit .fl-md-live') ? '源码' : '原位预览') + '"]').click()`)
   await toggleLive()
   await app.replaceText('.fl-memo-edit textarea', '一\n二')
   check(await editorRows() === 5, 'full source shrinks with the draft and keeps the same spare lines')
@@ -729,6 +729,8 @@ try {
   await app.replaceText('.fl-memo-edit textarea', Array(26).fill('正文').join('\n'))
   check(await editorRows() === 14, 'custom content and spare line limits apply together')
   await app.evaluate('document.querySelector(".fl-memo-edit-actions .fl-button-ghost").click()')
+  await app.waitFor('!!document.querySelector(".fl-edit-dialog[open]")', 'a dirty draft prompts before exit')
+  await app.clickLabel('放弃修改')
   await app.clickLabel('设置')
   await app.evaluate('document.querySelector(".fl-edit-settings button").click()')
   await app.clickLabel('全部')
@@ -1169,6 +1171,98 @@ await app.evaluate('void (location.hash = "view=all")')
   await app.waitFor('!document.querySelector(".fl-memo-edit textarea")', 'cancelling the direct edit')
   check(await app.evaluate('document.querySelector("[data-memo-id=direct-card]").innerText.includes("单击直接编辑测试文字")'),
     'cancelling a direct edit leaves the saved memo unchanged')
+
+  const bodyField = '.fl-memo-edit textarea[aria-label="编辑 MEMO"]'
+  const sample = '单击直接编辑测试文字\n## 第一章\n计划 one ONE\n### 小节\n继续写\n## 第二章\n回顾'
+  await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  await app.replaceText(bodyField, sample)
+  await press('Escape')
+  await app.waitFor('!!document.querySelector(".fl-edit-dialog[open]")', 'dirty Escape asks what to do')
+  await app.clickLabel('继续编辑')
+  check(await app.evaluate('document.activeElement.value') === sample, 'continue editing preserves focus and text')
+  await press('Escape')
+  await app.clickLabel('保留草稿')
+  await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  await app.waitFor('document.activeElement?.value?.includes("继续写")', 'reopening the card restores the kept draft')
+  await press('s', 2)
+  await app.waitFor('document.querySelector(".fl-memo-edit-bar [role=status]")?.textContent.includes("已保存")', 'Ctrl+S syncs the memo')
+  check(await app.evaluate('document.activeElement.value') === sample, 'Ctrl+S keeps writing in place')
+  await press('f', 2)
+  await app.replaceText('.fl-memo-edit input[aria-label=查找本篇]', 'one')
+  await app.waitFor('document.querySelectorAll(".fl-memo-edit [data-find-highlights] mark").length === 2', 'both matches highlighted')
+  await app.clickLabel('区分大小写')
+  check(await app.evaluate('document.querySelectorAll(".fl-memo-edit [data-find-highlights] mark").length') === 1, 'case-sensitive search updates highlights')
+  await app.clickLabel('关闭查找')
+  await app.waitFor('!!document.querySelector(".fl-memo-edit .fl-md-live")', 'closing search restores live rendering')
+  const memoClick = async (label) => {
+    const ok = await app.evaluate(`(() => {
+      const button=[...document.querySelectorAll('.fl-memo-edit button')].find(b=>b.offsetWidth && (b.ariaLabel || b.textContent.trim()) === ${JSON.stringify(label)})
+      if (!button) return false
+      button.click(); return true
+    })()`)
+    if (!ok) throw Error('Cannot find visible memo button ' + label)
+    await new Promise(done => setTimeout(done,150))
+  }
+  await memoClick('更多编辑选项')
+  await memoClick('章节管理')
+  await memoClick('折叠 第一章')
+  check(await app.evaluate('!document.querySelector("[aria-label=\'编辑本节 小节\']")'), 'collapsing a chapter hides its nested headings')
+  await memoClick('下移 第一章')
+  check(await app.evaluate('document.activeElement.value') === '单击直接编辑测试文字\n## 第二章\n回顾\n## 第一章\n计划 one ONE\n### 小节\n继续写',
+    'moving a chapter includes its nested section')
+  await memoClick('章节管理')
+  await memoClick('编辑本节 第二章')
+  await app.replaceText('textarea[aria-label="本节 Markdown"]', '## 第二章\n新的回顾')
+  await memoClick('应用到正文')
+  check(await app.evaluate('document.activeElement.value.includes("新的回顾\\n## 第一章")'), 'editing a section preserves its neighbors')
+  await memoClick('专注写作')
+  await press('Escape')
+  await app.waitFor('!!document.querySelector(".fl-memo[data-writing=false] .fl-memo-edit")', 'Escape exits focus before dismissing the draft')
+  await memoClick('取消')
+  await app.clickLabel('放弃修改')
+  check(await app.evaluate('document.querySelector(".fl-memo-body").innerText.includes("计划 one ONE") && !document.querySelector(".fl-memo-body").innerText.includes("新的回顾")'),
+    'discard leaves the last Ctrl+S revision intact')
+
+  // Render enough wrapped lines to exercise estimated offscreen heights.
+  await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  const chapters = Array.from({ length: 32 }, (_, i) => '## 第' + (i + 1) + '段标题\n' +
+    ('长段落文字，用来检查窄屏自动换行后的目录跳转和高亮。'.repeat(2) + '\n').repeat(9))
+  await app.replaceText(bodyField, '单击直接编辑测试文字\n- [ ] 复查\n' + chapters.join('\n'))
+  await press('Enter', 2)
+  await app.waitFor('!!document.querySelector(".fl-memo-chapters")', 'the long note to be saved')
+  await app.evaluate('document.querySelector(".fl-memo-chapters").click()')
+  await app.waitFor('!!document.querySelector(".fl-reading-outline")', 'the long note detail')
+  await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  await app.evaluate('document.querySelector(".fl-reading-outline button:nth-child(27)").click()')
+  await app.waitFor('document.querySelector(".fl-reading-outline [aria-current=true]")?.innerText === "第27段标题"', 'the editor to follow the reading outline')
+  await app.evaluate('new Promise(resolve => { let n = 12; const next = () => --n ? requestAnimationFrame(next) : resolve(true); next() })')
+  check(await app.evaluate(`(() => {
+    const clip = document.querySelector('.fl-md-clip[data-active=true]')
+    const panel = clip.closest('.fl-md-live').getBoundingClientRect()
+    const line = clip.getBoundingClientRect()
+    return line.top >= panel.top && line.bottom <= panel.bottom && !document.querySelector('.fl-directory')
+  })()`), 'a distant heading stays in view after offscreen rows wrap')
+  await press('Enter', 2)
+  await app.waitFor('!!document.querySelector(".fl-reading-body [data-heading]")', 'returning to reading')
+  check(await app.evaluate(`(() => {
+    const title = document.querySelector('[data-heading="第27段标题"]').getBoundingClientRect()
+    return title.top > 0 && title.bottom < innerHeight &&
+      document.querySelector('.fl-reading-outline [aria-current=true]')?.innerText === '第27段标题'
+  })()`), 'saving returns to the same reading position and section')
+
+  // A task toggled after keeping a draft creates an actual version conflict.
+  await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  await app.replaceText(bodyField, '单击直接编辑测试文字\n我的草稿')
+  await memoClick('取消')
+  await app.clickLabel('保留草稿')
+  await app.evaluate('document.querySelector(".fl-reading-body .fl-task-box").click()')
+  await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  await memoClick('保存')
+  await app.waitFor('!!document.querySelector(".fl-edit-dialog[open] .fl-version-diff")', 'compare the updated note before overwriting')
+  await app.clickLabel('草稿另存为副本')
+  check(await app.evaluate('document.querySelector(".fl-reading-body .fl-memo-body")?.innerText.includes("第27段标题")'),
+    'saving a conflicting draft as a copy preserves the original')
+
 } catch (error) {
   failures += 1
   console.log(`  FAIL  the run threw: ${error instanceof Error ? error.message : String(error)}`)

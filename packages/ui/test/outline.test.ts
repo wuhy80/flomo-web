@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { needsOutline, outlineOf, readingMinutes } from '../src/outline.ts'
+import { needsOutline, outlineOf, readingMinutes, sectionAt } from '../src/outline.ts'
+
+it('tracks the source line independently of repeated titles and heading depths', () => {
+  const headings = outlineOf('引言\n## 说明\n正文\n### 说明\n# 总结')
+  assert.deepEqual([0, 1, 2, 3, 4, 999].map(line => sectionAt(headings, line)), [-1, 0, 0, 1, 2, 2])
+  assert.equal(sectionAt([], 2), -1)
+})
 
 const NOTE = [
   '# 一天的安排',

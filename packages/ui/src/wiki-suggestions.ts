@@ -1,4 +1,4 @@
-import { dayOf, insideInlineSpan, isInsideFence, matchesLinkTarget, wikiHeadings, wikiParagraphs, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
+import { dayOf, hasTag, insideInlineSpan, isInsideFence, matchesLinkTarget, wikiHeadings, wikiParagraphs, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 export function wikiFragment(value: string, caret: number) {
@@ -23,21 +23,48 @@ export function insertWiki(value: string, from: number, to: number, text: string
   return { value: value.slice(0, from) + text + rest, caret: from + text.length }
 }
 
-const sources = new WeakMap<Memo, { content: string; topics: string[]; lines: string[] }>()
-function wikiSource(memo: Memo) {
+interface Source {
+  content: string
+  lower: string
+  label: string
+  wiki?: { topics: string[]; lines: string[] }
+}
+const sources = new WeakMap<Memo, Source>()
+function source(memo: Memo): Source {
   const cached = sources.get(memo)
   if (cached?.content === memo.content) return cached
-  const lines = proseText(outlineText(memo.content)).split('\n').flatMap((line) =>
-    line.split(/\[\[[^\]]+\]\]|@\[[^\]]+\]|!?\[[^\]]*\]\([^)]+\)|`[^`]+`|https?:\/\/\S+|#\S+|[*~=_]+|[，。！？；：]/gu)
-      .map((part) => part.trim()).filter(Boolean))
-  const entry = { content: memo.content, topics: parseLinks(memo.content), lines }
+  const plain = outlineText(memo.content)
+  const entry = { content: memo.content, lower: plain.toLocaleLowerCase(), label: plain.slice(0, 40).split('\n', 1)[0] || '（空）' }
   sources.set(memo, entry)
   return entry
 }
 
+export function suggestMemos(query: string, memos: readonly Memo[], excludeId?: string) {
+  const needle = query.toLocaleLowerCase()
+  const options = []
+  for (const memo of memos) {
+    if (memo.id === excludeId) continue
+    const entry = source(memo)
+    if (!entry.lower.includes(needle)) continue
+    options.push({ text: '@[' + memo.id + ']', label: entry.label, detail: dayOf(memo.createdAt).slice(5) })
+    if (options.length === 8) break
+  }
+  return options
+}
+
+function wikiSource(memo: Memo) {
+  const cached = source(memo)
+  if (cached.wiki) return cached.wiki
+  const lines = proseText(outlineText(memo.content)).split('\n').flatMap((line) =>
+    line.split(/\[\[[^\]]+\]\]|@\[[^\]]+\]|!?\[[^\]]*\]\([^)]+\)|`[^`]+`|https?:\/\/\S+|#\S+|[*~=_]+|[，。！？；：]/gu)
+      .map((part) => part.trim()).filter(Boolean))
+  cached.wiki = { topics: parseLinks(memo.content), lines }
+  return cached.wiki
+}
+
 /** A wikilink targets a topic in flomo. Keep the suggested text searchable
  * as written, and leave direct id-based references to the @ menu. */
-export function suggestWiki(query: string, tags: readonly TagStat[], memos: readonly Memo[]) {
+export function suggestWiki(query: string, tags: readonly TagStat[], memos: readonly Memo[], excludeId?: string) {
   const needle = query.trim().toLocaleLowerCase()
   const options = new Map<string, { text: string; label: string; detail: string }>()
   const add = (label: string, detail: string, text = '[[' + label + ']]') => {
@@ -51,6 +78,7 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
     const topic = query.slice(0, hash).trim()
     for (const memo of memos) {
       if (options.size >= 8) break
+      if (memo.id === excludeId) continue
       if (query.slice(hash + 1).startsWith('^')) {
         if (!memo.content.includes('^') || !matchesLinkTarget(memo, topic)) continue
         for (const part of wikiParagraphs(memo.content)) {
@@ -70,7 +98,7 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
   for (const { tag, count } of suggestTags(needle, tags, 3)) add(tag, '#' + count)
   for (const memo of memos) {
     if (options.size >= 8) break
-    if (needle && !memo.content.toLocaleLowerCase().includes(needle)) continue
+    if (memo.id === excludeId || needle && !source(memo).lower.includes(needle)) continue
     const { topics, lines } = wikiSource(memo)
     for (const topic of topics) if (!topic.startsWith('memo:')) add(topic, '双链')
     const line = lines.find((text) => text.toLocaleLowerCase().includes(needle))
@@ -81,4 +109,21 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
   const rank = (s: string) => !needle ? 0 : s.toLocaleLowerCase() === needle ? 0
     : s.toLocaleLowerCase().startsWith(needle) ? 1 : 2
   return [...options.values()].sort((a, b) => rank(a.label) - rank(b.label))
+}
+
+/** Never let a plain Enter create a second memo. Offer a separate explicit
+ * action only when no other memo resolves the typed topic. */
+export function wikiOptions(query: string, tags: readonly TagStat[], memos: readonly Memo[], allowCreate: boolean, excludeId?: string) {
+  const options = suggestWiki(query, tags, memos, excludeId)
+  const topic = query.trim()
+  if (!allowCreate || !topic || topic.length > 120 || /[\[\]\r\n|#]/.test(topic) || /^memo:/i.test(topic)) return options
+  const lower = topic.toLocaleLowerCase()
+  if (memos.some(m => m.id !== excludeId && (hasTag(m, topic) ||
+      (source(m).lower.includes(lower) && matchesLinkTarget(m, topic))))) return options
+  const text = '[[' + topic + ']]'
+  return [
+    { text, label: topic, detail: '仅插入双链' },
+    { text, label: topic, detail: '新建笔记并链接', create: topic },
+    ...options.filter(o => o.label.toLocaleLowerCase() !== lower).slice(0, 6),
+  ]
 }

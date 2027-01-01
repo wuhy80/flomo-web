@@ -15,12 +15,14 @@
  */
 
 import type * as React from 'react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import { FormatToolsBar } from './FormatTools.tsx'
 import { EditorMode, ModeIcon } from './EditorMode.tsx'
-import { cardCaret } from './MarkdownLive.tsx'
+import { CompareDraft, ExitDraft, NoteActionsContext, SaveFeedback } from './EditorSafety.tsx'
+import { lastPosition, readingAnchor, rememberPosition, restoreReading } from './editor-position.ts'
+import { cardCaret, markdownScroller, revealCaret } from './MarkdownLive.tsx'
 import { liveRows } from './markdown-live.ts'
 import { MarkdownEditor } from './MarkdownEditor.tsx'
 import { OutlineEditor } from './OutlineEditor.tsx'
@@ -120,6 +122,28 @@ export const MemoItem = memo(function MemoItem({
   onAddImage,
 }: MemoItemProps): React.ReactElement {
   const [editing, setEditing] = useState(false)
+  const notes = useContext(NoteActionsContext)
+  const [exit, setExit] = useState(false)
+  const [compare, setCompare] = useState<'stay' | 'close'>()
+  const [saved, setSaved] = useState(false)
+  const [writing, setWriting] = useState(false)
+  const editArea = useRef<HTMLTextAreaElement>(null)
+  const editingCard = useRef<HTMLElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const anchor = useRef<ReturnType<typeof readingAnchor>>()
+  useLayoutEffect(() => {
+    const card = editingCard.current
+    if (!writing || !card || !card.showPopover) return
+    card.setAttribute('popover', 'manual')
+    card.showPopover()
+    editArea.current?.focus({ preventScroll: true })
+    return () => { card.hidePopover(); card.removeAttribute('popover') }
+  }, [writing])
+  useLayoutEffect(() => {
+    if (editing || !anchor.current || !body.current) return
+    restoreReading(body.current, anchor.current)
+    anchor.current = undefined
+  }, [editing])
   const [folded, changeFolds] = useState<FoldState>([])
   const slot = `memo:${memo.id}`
   const mode = useMemo(() => memoEditorMode(memo, recentMemos, drafts), [memo, recentMemos, drafts])
@@ -127,7 +151,7 @@ export const MemoItem = memo(function MemoItem({
   const editor = useEditorDraft(drafts, slot, memo.content)
   const insertion = useRef<{ before: string; after: string } | null>(null)
   const { value: draft, setValue: setDraft } = editor
-  const count = useMemo(() => outline ? outlineText(draft).length : draft.length, [outline, draft])
+  const count = useMemo(() => editing ? (outline ? outlineText(draft) : draft).replace(/\s+/g, '').length : 0, [editing, outline, draft])
   // The chapters the detail page lists beside the memo, which is where the
   // card offers a way in to a long one.
   const chapters = useMemo(() => outlineOf(memo.content), [memo.content])
@@ -153,7 +177,6 @@ export const MemoItem = memo(function MemoItem({
     setExportType(type)
   }
   const menuWrap = useRef<HTMLDivElement>(null)
-  const editArea = useRef<HTMLTextAreaElement>(null)
 
   // The more-menu closes on any click outside the card and resets its delete
   // confirmation, so abandoning the menu never leaves an armed delete behind.
@@ -212,41 +235,67 @@ export const MemoItem = memo(function MemoItem({
   const images = useEditorImages(onAddImage, editArea, commitDraft, drafts)
   const { busy: busyImage, error: imageError } = images
   const suggestions = useEditorSuggestions(editArea, commitDraft, knownTags, recentMemos, {
-    drafts, table: tableTool.openTable, image: images.available && !busyImage ? () => images.pick() : undefined,
+    drafts, memoId: memo.id, createWiki: notes ? topic => notes.create('# ' + topic) : undefined, table: tableTool.openTable, image: images.available && !busyImage ? () => images.pick() : undefined,
   })
 
   const pendingEdit = useRef<{ caret: number; cell?: [number, number] }>()
   useLayoutEffect(() => {
-    const target = pendingEdit.current
     const el = editArea.current
-    if (!editing || !target || !el) return
+    if (!editing || !el) return
+    const target = el.value === memo.content ? pendingEdit.current : undefined
     pendingEdit.current = undefined
-    // An unsent or conflicted draft may differ from the saved text we hit.
-    if (el.value !== memo.content) return
+    const last = target ? undefined : lastPosition(drafts, slot, el.value)
+    const caret = target?.caret ?? last?.caret ?? 0
     el.focus({ preventScroll: true })
-    el.setSelectionRange(target.caret, target.caret)
-    if (target.cell) tableTool.editCell(target.caret, ...target.cell)
-  }, [editing, memo.content, tableTool])
+    el.setSelectionRange(caret, caret)
+    el.dispatchEvent(new Event('select'))
+    if (target?.cell) tableTool.editCell(target.caret, ...target.cell)
+    const frame = requestAnimationFrame(() => {
+      if (reading) editingCard.current?.scrollIntoView({ block: 'center', behavior: 'instant' })
+    })
+    const stop = target || last ? revealCaret(el, last?.offset ?? markdownScroller(el).clientHeight / 3, last?.scroll) : undefined
+    return () => { cancelAnimationFrame(frame); stop?.() }
+  }, [editing])
 
   const beginEdit = () => {
+    setSaved(false)
     editor.begin()
     images.clearError()
     setEditing(true)
   }
 
-  const cancel = () => {
-    editor.reset()
+  const finish = (discard = false) => {
+    const field = editArea.current
+    if (field) {
+      if (reading) anchor.current = readingAnchor(field)
+      if (!discard) rememberPosition(field, drafts, slot)
+    }
+    if (discard && !drafts?.get(slot)?.submitted) editor.reset()
+    setExit(false)
+    setWriting(false)
     setEditing(false)
   }
 
-  const commit = () => {
+  const cancel = () => {
+    if (busyImage) return
+    if (draft !== memo.content && !(saved && trimMemo(draft) === memo.content) && !drafts?.get(slot)?.submitted) setExit(true)
+    else finish()
+  }
+
+  const commit = (stay = false, confirmed = false) => {
     const next = trimMemo(draft)
     if (!next || busyImage) return
+    if (editor.conflict && !confirmed) { setCompare(stay ? 'stay' : 'close'); return }
+    setCompare(undefined)
     if (next !== memo.content) {
       onEdit(memo.id, next, mode)
       drafts?.submitted(slot, memo.id, next)
-    } else drafts?.discard(slot)
-    setEditing(false)
+      notes?.save()
+    } else if (!drafts?.get(slot)?.submitted) drafts?.abandon(slot)
+    if (stay) {
+      setSaved(true)
+      if (editArea.current) rememberPosition(editArea.current, drafts, slot)
+    } else finish()
   }
 
   /**
@@ -274,14 +323,11 @@ export const MemoItem = memo(function MemoItem({
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault()
       commit()
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      cancel()
     } else handleEditorKey(event, setDraft, tools, { drafts })
   }
 
   if (editing) {
-    const header = { outline, busy: busyImage, history: drafts && {
+    const header = { outline, busy: busyImage, writing, toggleWriting: () => setWriting(!writing), history: drafts && {
       id: memo.id, drafts, value: draft, restore: (next: string) => {
         if (!outline) return commitDraft(next, next.length)
         insertion.current = { before: draft, after: next }
@@ -289,7 +335,26 @@ export const MemoItem = memo(function MemoItem({
       },
     } }
     return (
-      <article className="fl-memo">
+      <article className="fl-memo" ref={editingCard} data-writing={writing}
+        onKeyDownCapture={e => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229 || (e.target as Element).closest('dialog')) return
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!e.repeat) commit(true)
+          }
+        }}
+        onKeyDown={e => {
+          if ((e.target as Element).closest('dialog') || e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return
+          e.preventDefault()
+          if (writing) setWriting(false)
+          else cancel()
+        }}>
+        {exit && <ExitDraft close={() => setExit(false)} discard={() => finish(true)}
+          keep={drafts ? () => { drafts.flushBackups(); finish() } : undefined} />}
+        {compare && <CompareDraft initial={memo.content} value={draft} mode={mode}
+          close={() => setCompare(undefined)} overwrite={() => commit(compare === 'stay', true)}
+          reset={() => { setCompare(undefined); finish(true) }} />}
         <div className="fl-memo-edit">
           <ImageOptions picker={images}>
           {outline ? <>
@@ -297,7 +362,7 @@ export const MemoItem = memo(function MemoItem({
             <OutlineEditor slot={slot} value={draft} change={setDraft} drafts={drafts} insertion={insertion}
               folded={folded} changeFolds={changeFolds}
               onOpen={onOpen} onLinkClick={onLinkClick} images={images} readImage={readImage}
-              tags={knownTags} memos={recentMemos} submit={commit}
+              tags={knownTags} memos={recentMemos} writing={writing} submit={() => commit()}
               beginComposition={editor.onCompositionStart} endComposition={editor.onCompositionEnd} />
           </> :
             <MarkdownEditor header={header} field={editArea} value={draft} tools={tools} commit={commitDraft} dropImage={images.drop}
@@ -323,12 +388,12 @@ export const MemoItem = memo(function MemoItem({
               />
             </MarkdownEditor>}
           </ImageOptions>
-          {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新，保存将使用当前草稿。取消可保留已保存版本。</div>}
+          {editor.conflict && <div className="fl-notice" role="alert">这条笔记已有更新。<button className="fl-button" type="button" onClick={() => setCompare('close')}>对比版本</button></div>}
           {images.input}
           <div className="fl-memo-edit-bar" onMouseDown={(e) => {
             if ((e.target as Element).closest('button')) e.preventDefault()
           }}>
-            {!outline && <FormatToolsBar drafts={drafts}
+            {!outline && <FormatToolsBar drafts={drafts} field={editArea}
               tools={tools}
               table={{ onClick: tableTool.openTable }}
               imageSlot={
@@ -354,9 +419,9 @@ export const MemoItem = memo(function MemoItem({
                 )
               }
             />}
-            {editor.status && <span className="fl-draft-status" role="status">{editor.status}</span>}
+            <SaveFeedback status={editor.status} drafts={drafts} slot={slot} saved={saved && trimMemo(draft) === memo.content} />
             <span className="fl-edit-count" aria-hidden="true">
-              {count} 字{count >= 400 ? ' · 约 ' + Math.ceil(count / 400) + ' 分钟' : ''}
+              {count} 字{count >= 400 ? ' · 约 ' + readingMinutes(outline ? outlineText(draft) : draft) + ' 分钟' : ''}
             </span>
             <span className="fl-memo-edit-actions">
               {imageError ? (
@@ -367,11 +432,12 @@ export const MemoItem = memo(function MemoItem({
               <button
                 type="button"
                 className="fl-button fl-button-ghost"
+                disabled={busyImage}
                 onClick={cancel}
               >
                 取消
               </button>
-              <button type="button" className="fl-button fl-button-primary" onClick={commit} disabled={!draft.trim() || busyImage}>
+              <button type="button" className="fl-button fl-button-primary" title="保存并退出 (Ctrl/Cmd+Enter)，保存并继续 (Ctrl/Cmd+S)" onClick={() => commit()} disabled={!draft.trim() || busyImage}>
                 保存
               </button>
             </span>
@@ -594,7 +660,7 @@ export const MemoItem = memo(function MemoItem({
         ) : null}
       </div>
 
-      <div className="fl-memo-body" onClick={(event) => {
+      <div ref={body} className="fl-memo-body" onClick={(event) => {
         const target = event.target as Element
         if (readOnly || target.closest('button, input, a, img, dialog, [role=button], .fl-code-head, .fl-embed')) return
         if (outline || drafts?.preference<boolean>('direct-edit', true) === false) {

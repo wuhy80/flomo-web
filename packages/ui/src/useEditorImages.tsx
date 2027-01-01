@@ -89,7 +89,7 @@ export function useEditorImages(
   }
 
   return {
-    available: !!upload, busy, error,
+    available: !!upload, upload, busy, error,
     clearError: () => setError(''),
     paste(event: ClipboardEvent<HTMLTextAreaElement>, insert?: Insert) {
       const images = readClipboardImages(event.clipboardData)

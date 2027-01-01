@@ -88,9 +88,12 @@ export function tableCell(source: string, row: number, column: number) {
   return { text, replace }
 }
 
-/** Search the entire source, but don't rewrite references or example code. */
-export function documentHits(value: string, query: string) {
-  if (!query) return []
+export interface SourceRange { at: number; end: number }
+export interface DocumentHit extends SourceRange { editable: boolean }
+
+/** Index the whole document once per revision, even when the current
+ * search is restricted to a selection that starts inside a fence. */
+export function protectedSourceSpans(value: string) {
   const protectedSpans: Array<[number, number]> = []
   // Use the same destination boundaries as rendering, including nested parentheses.
   // Also keep unrecognised link schemes and relative destinations read-only.
@@ -113,11 +116,23 @@ export function documentHits(value: string, query: string) {
     from = end
   }
   prose(from, value.length)
+  return protectedSpans
+}
+
+/** Matches are sorted, non-overlapping source offsets. */
+export function protectMatches(matches: SourceRange[], protectedSpans: Array<[number, number]>): DocumentHit[] {
   let n = 0
-  const hits = []
-  for (let at = value.indexOf(query); at !== -1; at = value.indexOf(query, at + query.length)) {
+  return matches.map(({ at, end }) => {
     while (protectedSpans[n] && protectedSpans[n]![1] <= at) n++
-    hits.push({ at, editable: !protectedSpans[n] || protectedSpans[n]![0] >= at + query.length })
+    return { at, end, editable: !protectedSpans[n] || protectedSpans[n]![0] >= end }
+  })
+}
+
+export function documentHits(value: string, query: string) {
+  if (!query) return []
+  const matches: SourceRange[] = []
+  for (let at = value.indexOf(query); at !== -1; at = value.indexOf(query, at + query.length)) {
+    matches.push({ at, end: at + query.length })
   }
-  return hits
+  return matches.length ? protectMatches(matches, protectedSourceSpans(value)) : []
 }

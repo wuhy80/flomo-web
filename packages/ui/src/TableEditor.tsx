@@ -21,6 +21,10 @@ import { clipboardGrid, gridHistory, moveGrid, putGrid, regionText, series, setR
 import { TABLE_GRID_CSS } from './table-grid-style.ts'
 import { ShareFragment } from './ShareFragment.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
+import { sortTable, type SortKey } from './table-data.ts'
+import { deferredView } from './deferredView.tsx'
+
+const TableData = deferredView(() => import('./TableData.tsx'), module => module.TableData, '表格数据')
 
 /** One editable table as the grid sees it. */
 export interface TableDraft {
@@ -111,7 +115,8 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell =
   }, [cells])
   const table = useRef<HTMLTableElement>(null)
   const [message, setMessage] = useState('')
-  const [ordering, setOrdering] = useState({ column: -1, ascending: false })
+  const [ordering, setOrdering] = useState<SortKey[]>([])
+  const [dataOpen, setDataOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const overlay = useRef<HTMLDialogElement>(null)
   const active = useRef<HTMLInputElement | null>(null)
@@ -146,14 +151,14 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell =
   const change = (next: Grid, cursor: Cell = start, typing = false) => {
     dispatch({ type: 'edit', grid: next, cursor, typing })
     setMessage('')
-    setOrdering({ column: -1, ascending: false })
+    setOrdering([])
   }
   const restore = (type: 'undo' | 'redo') => {
     const target = (type === 'undo' ? history.past : history.future).at(-1)
     if (!target) return
     dispatch({ type })
     focus(type === 'undo' ? target.cursor : history.now.cursor, target.grid)
-    setOrdering({ column: -1, ascending: false })
+    setOrdering([])
     setMessage(type === 'undo' ? '已撤销。' : '已重做。')
   }
   const setColumnAlign = (column: number, value: TableAlign) =>
@@ -173,19 +178,13 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell =
     if (formulas) setMessage('已更新公式引用。如出现 #REF!，请检查被删除的行列或撤销。')
   }
 
-  const sort = (column: number) => {
-    if (formulas) return
-    const ascending = ordering.column !== column || !ordering.ascending
-    const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
-    const sorted = rows.slice().sort((a, b) => {
-      const x = a[column]?.trim() ?? ''
-      const y = b[column]?.trim() ?? ''
-      if (!x || !y) return Number(!x) - Number(!y)
-      return collator.compare(x, y) * (ascending ? 1 : -1)
-    })
+  const sort = (keys: SortKey[]) => {
+    const sorted = sortTable(rows, keys)
+    if (!sorted) return
     change({ ...grid, cells: [head, ...sorted] })
     single(start)
-    setOrdering({ column, ascending })
+    setOrdering(keys)
+    setMessage('已按 ' + keys.map(k => letter(k.column) + (k.ascending ? ' 升序' : ' 降序')).join('、') + ' 排序。')
   }
 
   const clear = () => {
@@ -442,8 +441,17 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell =
             <option value="SUM">求和</option><option value="COUNT">计数</option>
             <option value="AVERAGE">平均值</option><option value="MIN">最小值</option><option value="MAX">最大值</option>
           </select>
+          <button type="button" aria-haspopup="dialog" onClick={() => setDataOpen(true)}>筛选 / 排序 / CSV</button>
           <ShareFragment content={markdown} label="表格分享为图片" readImage={readImage} compact />
         </div>
+        {dataOpen && <TableData head={head} results={results} formulas={formulas} order={ordering}
+          close={() => setDataOpen(false)} sort={sort} locate={(row, column) => focus({ row, column })}
+          load={cells => {
+            const next = { cells, align: cells[0]!.map(() => null), widths: [] }
+            change(next)
+            focus(origin, next)
+            setMessage('已导入 CSV。可撤销，确认后写入正文。')
+          }} />}
         <div className="fl-grid-scroll" onFocus={event => {
           if (event.target instanceof HTMLInputElement) {
             active.current = event.target
@@ -481,9 +489,10 @@ export function TableEditor({ draft, onApply, onClose, replacing = false, cell =
                     }} />
                   <input {...inputProps({ row: 0, column })} placeholder={'列' + (column + 1)} aria-label={'第 ' + (column + 1) + ' 列表头'} />
                   <span className="fl-table-coltools">
-                    <button type="button" className="fl-table-x" onClick={() => sort(column)}
+                    <button type="button" className="fl-table-x"
+                      onClick={() => sort([{ column, ascending: ordering[0]?.column !== column || !ordering[0].ascending }])}
                       disabled={formulas} title={formulas ? '含公式的表格请拖动行号排序' : '按本列排序'} aria-label={`按第 ${column + 1} 列排序`}>
-                      {ordering.column === column ? ordering.ascending ? '↑' : '↓' : '↕'}
+                      {ordering[0]?.column === column ? ordering[0].ascending ? '↑' : '↓' : '↕'}
                     </button>
                     <select
                       value={align[column] ?? ''}

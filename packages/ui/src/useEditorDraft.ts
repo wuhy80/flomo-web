@@ -41,7 +41,7 @@ export function useEditorDraft(
     if (previous?.value === text && !previous.submitted) return
     if (!previous || previous.submitted) base.current = initial
     if (text === initial && !previous?.submitted) {
-      drafts.discard(slot)
+      drafts.abandon(slot)
       setStatus('')
       return
     }
@@ -58,7 +58,7 @@ export function useEditorDraft(
   }, [drafts, initial, slot, schedule, editorMode, capture])
 
   const reset = useCallback(() => {
-    drafts?.discard(slot)
+    drafts?.abandon(slot)
     base.current = initial
     display(initial)
     setStatus('')

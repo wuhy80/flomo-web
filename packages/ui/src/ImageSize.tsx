@@ -8,6 +8,7 @@ export type Resize = (index: number, url: string, alt: string, width?: ImageChan
 type Options = { alt: string; width: number; apply: (edit: ImageChange) => boolean; image?: HTMLImageElement | null }
 const ImagePickerContext = createContext<((options: Options) => void) | undefined>(undefined)
 export const ImageSizeContext = createContext<Resize | undefined>(undefined)
+export const ImageUploadContext = createContext<EditorImages['upload']>(undefined)
 
 /** Preview the drag locally and make one undoable edit on release. */
 export function ImageSize({ width, url, alt, children }: {
@@ -114,7 +115,7 @@ export function ImageOptions({ picker, children }: { picker: EditorImages; child
     setMessage('')
     setOptions(item)
   }}>
-    {children}
+    <ImageUploadContext.Provider value={picker?.upload}>{children}</ImageUploadContext.Provider>
     {options && <dialog ref={dialog} onClose={() => setOptions(undefined)} className="fl-image-dialog" aria-label="编辑图片" onMouseDown={e => e.stopPropagation()}
         onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
         <header><strong>编辑图片</strong><button type="button" aria-label="关闭图片选项" onClick={() => dialog.current?.close()}>×</button></header>

@@ -18,6 +18,36 @@ function colored(nodes: Tree['children']): ReactNode {
   })
 }
 
+/** Keep the original newlines in the DOM. CSS counters stay outside both
+ * text selection and caret offset calculations, including wrapped lines. */
+function numbered(text: string, tree?: Tree) {
+  const lines: ReactNode[][] = [[]]
+  const append = (part: string, syntax: string[]) => {
+    for (const [index, value] of part.split('\n').entries()) {
+      if (index > 0) {
+        lines.at(-1)!.push('\n')
+        lines.push([])
+      }
+      if (!value) continue
+      const line = lines.at(-1)!
+      line.push(syntax.reduceRight<ReactNode>((child, kind) =>
+        <span data-syntax={kind} key={line.length}>{child}</span>, value))
+    }
+  }
+  const walk = (nodes: Tree['children'], syntax: string[]) => {
+    for (const node of nodes) {
+      if (node.type === 'text') append(node.value, syntax)
+      if (node.type === 'element') {
+        const names = node.properties.className
+        walk(node.children, Array.isArray(names) ? [...syntax, String(names[0]).replace(/^hljs-/, '')] : syntax)
+      }
+    }
+  }
+  if (tree) walk(tree.children, [])
+  else append(text, [])
+  return lines.map((line, index) => <span key={index} data-code-line="">{line}</span>)
+}
+
 /** Always show the original text immediately. Highlighting is a separate
  * on-demand bundle, so an offline first view can still read and copy code. */
 export const CodeBlock = memo(function CodeBlock({ code, language, compact, line }: {
@@ -26,6 +56,7 @@ export const CodeBlock = memo(function CodeBlock({ code, language, compact, line
 }) {
   const exporting = useContext(ExportImage)
   const [wrap, setWrap] = useState(false)
+  const [numbers, setNumbers] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [result, setResult] = useState<{ code: string; language: string; tree?: Tree }>()
   const [notice, setNotice] = useState('')
@@ -48,6 +79,8 @@ export const CodeBlock = memo(function CodeBlock({ code, language, compact, line
   const shown = preview && !expanded ? preview.text : code
   const processed = result?.code === shown && result.language === language
   const tree = processed ? result.tree : undefined
+  const rendered = useMemo(() => numbers ? numbered(shown, tree) : tree ? colored(tree.children) : shown,
+    [numbers, shown, tree])
   const highlightable = !visual && !!shown && shown.length <= 50000
   useEffect(() => {
     if (!highlightable) return
@@ -89,10 +122,12 @@ export const CodeBlock = memo(function CodeBlock({ code, language, compact, line
           <path d="M2 3h12M2 7h9a2.5 2.5 0 0 1 0 5H7m2-2-2 2 2 2M2 12h2"/>
         </svg>
       </button>}
+      {!exporting && (!visual || source || failed) && <button type="button" aria-label="代码行号"
+        title="显示或隐藏行号" aria-pressed={numbers} onClick={() => setNumbers(!numbers)}>行号</button>}
     </div>
     {visual && !source && !failed ? <BlockPreview code={code} language={kind} onError={fallback} /> :
-    <pre className="fl-code" data-wrap={wrap} data-language={language || undefined}>
-      <code>{tree ? colored(tree.children) : shown}</code>
+    <pre className="fl-code" data-wrap={wrap} data-numbers={numbers || undefined} data-language={language || undefined}>
+      <code>{rendered}</code>
     </pre>}
     {preview && <button type="button" className="fl-code-expand" aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}>

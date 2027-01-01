@@ -11,15 +11,23 @@
  * @module @flomo/ui/ReadingView
  */
 
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 
 import { Outline } from './Outline.tsx'
-import { needsOutline, outlineOf } from './outline.ts'
+import { needsOutline, outlineOf, sectionAt } from './outline.ts'
 import type { OutlineHeading } from './outline.ts'
 
 /** How far below the top edge a heading counts as reached, in px. */
 const REACH = 96
+
+interface EditorOutline {
+  headings: OutlineHeading[]
+  current: number
+  jump: (index: number) => void
+}
+
+export const ReadingEditor = createContext<((editor?: EditorOutline) => void) | undefined>(undefined)
 
 export interface ReadingViewProps {
   /** The note's Markdown source, for its headings. */
@@ -42,10 +50,14 @@ export interface ReadingViewProps {
 function headingElements(root: HTMLElement, headings: readonly OutlineHeading[]): (HTMLElement | null)[] {
   const nodes = [...root.querySelectorAll<HTMLElement>('.fl-md-h[data-heading], .fl-outline-caption[data-heading]')]
     .filter(node => !node.closest('.fl-embed, .fl-quote, dialog'))
-  return headings.map((heading) => {
-    const index = nodes.findIndex((node) => node.dataset.heading === heading.title)
-    return index < 0 ? null : (nodes.splice(index, 1)[0] ?? null)
-  })
+  const byTitle = new Map<string, HTMLElement[]>()
+  for (const node of nodes.reverse()) {
+    const title = node.dataset.heading!
+    const matches = byTitle.get(title)
+    if (matches) matches.push(node)
+    else byTitle.set(title, [node])
+  }
+  return headings.map(h => byTitle.get(h.title)?.pop() ?? null)
 }
 
 /**
@@ -58,7 +70,7 @@ function headingElements(root: HTMLElement, headings: readonly OutlineHeading[])
  * @param note - an element on the page.
  * @returns the scroll port's top edge, how far down it is, and a way to move it.
  */
-function pageScroller(note: HTMLElement) {
+export function pageScroller(note: HTMLElement) {
   let root: HTMLElement | null = null
   for (let node = note.parentElement; node && root === null; node = node.parentElement) {
     const { overflowY } = getComputedStyle(node)
@@ -79,7 +91,10 @@ function pageScroller(note: HTMLElement) {
 }
 
 export function ReadingView({ content, children, after }: ReadingViewProps): ReactElement {
-  const headings = useMemo(() => outlineOf(content), [content])
+  const [editor, setEditor] = useState<EditorOutline>()
+  const saved = useMemo(() => outlineOf(content), [content])
+  const headings = editor?.headings ?? saved
+  const elements = useRef<(HTMLElement | null)[]>([])
   const show = needsOutline(headings)
   const body = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLElement>(null)
@@ -92,29 +107,44 @@ export function ReadingView({ content, children, after }: ReadingViewProps): Rea
   // because it is the page — not the card — that scrolls here.
   useLayoutEffect(() => {
     const root = body.current
-    if (!show || !root) return
-    pinned.current = -1
-    const track = () => {
+    if (!show || !root || editor) return
+    const resumed = root.querySelector<HTMLElement>('[data-resume-line]')
+    const line = Number(resumed?.dataset.resumeLine)
+    pinned.current = sectionAt(headings, line)
+    if (resumed) delete resumed.dataset.resumeLine
+    let frame = 0
+    let dirty = true
+    let positions: { el: HTMLElement; index: number }[] = []
+    const measure = () => {
+      frame = 0
+      if (dirty) {
+        elements.current = headingElements(root, headings)
+        positions = elements.current.flatMap((el, index) => el ? [{ el, index }] : [])
+        dirty = false
+      }
       const edge = pageScroller(root).edge
-      // The last heading reached, or none: above the first, nothing is current.
-      let reached = -1
-      headingElements(root, headings).forEach((element, index) => {
-        if (element && element.getBoundingClientRect().top - edge <= REACH) reached = index
-      })
+      let lo = 0, hi = positions.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (positions[mid]!.el.getBoundingClientRect().top <= edge + REACH) lo = mid + 1
+        else hi = mid
+      }
+      const reached = positions[lo - 1]?.index ?? -1
       // A chapter near the end cannot always be brought up to the top — the
       // page runs out of scroll first — so the one jumped to is kept rather
       // than the one that happens to sit at the top when the page stops.
       setCurrent(pinned.current >= 0 ? pinned.current : reached)
     }
+    const track = () => { if (!frame) frame = requestAnimationFrame(measure) }
     const unpin = () => {
       if (pinned.current < 0) return
       pinned.current = -1
       track()
     }
-    track()
+    measure()
     // The card swaps its body for the editor and back while the note is edited
     // in place: the headings go and come, and the highlight is to follow.
-    const changes = new MutationObserver(track)
+    const changes = new MutationObserver(() => { dirty = true; track() })
     changes.observe(root, { childList: true, subtree: true })
     // Captured, because the scroll that matters is an element's — the app
     // root's, or a host pane's — and an element's scroll event does not bubble.
@@ -131,6 +161,8 @@ export function ReadingView({ content, children, after }: ReadingViewProps): Rea
     window.addEventListener('pointerdown', unpin, capture)
     return () => {
       changes.disconnect()
+      cancelAnimationFrame(frame)
+      elements.current = []
       window.removeEventListener('scroll', track, capture)
       window.removeEventListener('resize', track)
       window.removeEventListener('wheel', unpin, capture)
@@ -138,7 +170,7 @@ export function ReadingView({ content, children, after }: ReadingViewProps): Rea
       window.removeEventListener('keydown', unpin, capture)
       window.removeEventListener('pointerdown', unpin, capture)
     }
-  }, [show, headings])
+  }, [show, headings, editor])
 
   // Keep the highlighted entry in view in a list longer than its strip.
   useLayoutEffect(() => {
@@ -151,11 +183,11 @@ export function ReadingView({ content, children, after }: ReadingViewProps): Rea
     else if (bottom > box.bottom) nav.scrollTop += bottom - box.bottom
     if (left < box.left) nav.scrollLeft += left - box.left
     else if (right > box.right) nav.scrollLeft += right - box.right
-  }, [current, show])
+  }, [current, show, editor?.current])
 
   const jump = (index: number) => {
     const root = body.current
-    const element = root ? headingElements(root, headings)[index] : null
+    const element = elements.current[index]
     if (!root || !element) return
     const page = pageScroller(root)
     // Land a little above where "reached" is measured, so the heading is
@@ -177,11 +209,11 @@ export function ReadingView({ content, children, after }: ReadingViewProps): Rea
             ref={panel}
             className="fl-reading-outline"
             headings={headings}
-            current={current}
-            onJump={jump}
+            current={editor?.current ?? current}
+            onJump={editor?.jump ?? jump}
           />
         )}
-        <div ref={body} className="fl-reading-body">{children}</div>
+        <div ref={body} className="fl-reading-body"><ReadingEditor.Provider value={setEditor}>{children}</ReadingEditor.Provider></div>
       </div>
       {after ? <div className="fl-reading-after">{after}</div> : null}
     </div>

@@ -49,7 +49,7 @@ export function hasFormula(rows: readonly (readonly string[])[]) {
   return rows.some(row => row.some(cell => parseFormula(cell) !== undefined))
 }
 
-function numeric(source: string) {
+export function numeric(source: string) {
   const s = source.trim()
   if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s)) return undefined
   const value = Number(s.replaceAll(',', ''))
