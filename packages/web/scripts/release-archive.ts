@@ -1,10 +1,16 @@
 import type { DailyRelease } from '../../ui/src/ReleaseNotes.tsx'
 
-// First second after the last curated change (247fab6). A time boundary also
+// First second after the last curated change (52f2503). A time boundary also
 // works in forks that imported the source without the original commit IDs.
-export const collectFrom = '2027-01-01T13:14:31+08:00'
+export const collectFrom = '2027-01-01T19:10:42+08:00'
 export const archive: DailyRelease[] = [
   { day: '2027-01-01', changes: [
+    ['新增', '编辑已有笔记时按 Ctrl/Cmd + S 可保存后继续写。退出时可保留草稿，遇到版本冲突可对比差异或另存副本。'],
+    ['新增', '点「••• → 章节管理」可搜索标题、移动整节或单独编辑一节。段落菜单支持复制为新笔记或移动到其他笔记。'],
+    ['新增', '查找支持高亮、仅选区、区分大小写和正则表达式。选中文字可编辑链接或使用格式刷，命令面板可收藏常用命令和插入模板。'],
+    ['新增', '表格支持筛选、多列排序和 CSV 导入导出。图片可批量调宽、压缩或替换，代码块可显示行号和修改语言。'],
+    ['优化', '编辑长文时减少屏幕外段落的排版。阅读和编辑共用目录，保存后回到刚才的段落。'],
+    ['优化', '手机工具栏新增撤销和重做，可在设置里调整顺序。键盘弹出时，常用工具和保存按钮会停靠在键盘上方。'],
     ['新增', '阅读较长的笔记时带上目录：单条笔记的详情页左侧固定显示章节，读到哪一节高亮到哪一节，点一下就跳过去；手机上是顶部一条可左右滑动的章节条。'],
     ['新增', '标题不少于两个的笔记，卡片上显示「N 个章节 · 约 N 分钟」，点一下进入按章节阅读。'],
   ] },
