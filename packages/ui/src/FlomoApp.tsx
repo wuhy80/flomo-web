@@ -62,6 +62,8 @@ import { AI_PRESETS, loadAiConfig, saveAiConfig } from './ai-insights.ts'
 import type { AiConfig } from './ai-insights.ts'
 import { loadMemoEditLayout } from './memo-edit-layout.ts'
 import { MemoEditSettings } from './MemoEditSettings.tsx'
+import { ReadingView } from './ReadingView.tsx'
+import { needsOutline, outlineOf } from './outline.ts'
 import { AppearanceSettings } from './AppearanceSettings.tsx'
 import { applyAppearance } from './appearance.ts'
 import { useAppearance } from './useAppearance.ts'
@@ -458,6 +460,11 @@ export function FlomoApp({
     () => (focused === null ? [] : backlinks(focused, snapshot.memos)),
     [focused, snapshot.memos],
   )
+  // A note with chapters is read with the outline beside it, which takes its
+  // width from beside the text: that view lays out the whole column. A note
+  // without any stays in the reading column, where every other note is.
+  const focusedContent = focused?.content ?? ''
+  const focusedChapters = useMemo(() => needsOutline(outlineOf(focusedContent)), [focusedContent])
 
   const handleTagClick = useCallback((tag: string) => {
     setView({ kind: 'tag', tag })
@@ -750,9 +757,11 @@ export function FlomoApp({
 
   const searching = query.trim().length > 0
   // Views that lay out their own width — a calendar, a chart grid, settings —
-  // keep the whole column. Everything else is the reading column.
+  // keep the whole column. So does a single note being read with its outline,
+  // which brings its own measure. Everything else is the reading column.
   const wideView = view.kind === 'todo' || view.kind === 'journal' || view.kind === 'learning' ||
-    view.kind === 'insight' || view.kind === 'heatmap' || view.kind === 'settings' || view.kind === 'updates'
+    view.kind === 'insight' || view.kind === 'heatmap' || view.kind === 'settings' || view.kind === 'updates' ||
+    (view.kind === 'focus' && focusedChapters)
   const previewMemos = preview && view.kind === 'learning' ? snapshot.memos.filter(lessonDay)
     : isDiaryView ? visible : null
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
@@ -1108,52 +1117,57 @@ export function FlomoApp({
             focused === null ? (
               <div className="fl-empty">这条记录已经不在了。</div>
             ) : (
-              <>
-                <div className="fl-card-lg">
-                  <Feed memos={[focused]} {...memoHandlers} />
-                </div>
-
-                {focusedLinks.length > 0 ? (
+              <ReadingView
+                content={focused.content}
+                after={
                   <>
-                    <div className="fl-sidebar-section" style={{ margin: '24px 0 6px' }}>
-                      出链
-                    </div>
-                    <div className="fl-link-list">
-                      {focusedLinks.map((link) => (
-                        <button
-                          key={link.target}
-                          type="button"
-                          className="fl-link-row"
-                          onClick={() => handleLinkClick(link.target)}
-                          title={
-                            link.matches.length === 0
-                              ? '还没有记录提到它'
-                              : `${link.matches.length} 条记录`
-                          }
-                        >
-                          <span className="fl-tag-name">[[{link.target}]]</span>
-                          <span className="fl-nav-count">{link.matches.length}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                ) : null}
+                    {focusedLinks.length > 0 ? (
+                      <>
+                        <div className="fl-sidebar-section" style={{ margin: '24px 0 6px' }}>
+                          出链
+                        </div>
+                        <div className="fl-link-list">
+                          {focusedLinks.map((link) => (
+                            <button
+                              key={link.target}
+                              type="button"
+                              className="fl-link-row"
+                              onClick={() => handleLinkClick(link.target)}
+                              title={
+                                link.matches.length === 0
+                                  ? '还没有记录提到它'
+                                  : `${link.matches.length} 条记录`
+                              }
+                            >
+                              <span className="fl-tag-name">[[{link.target}]]</span>
+                              <span className="fl-nav-count">{link.matches.length}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : null}
 
-                <div className="fl-sidebar-section" style={{ margin: '24px 0 6px' }}>
-                  反向链接 {focusedBacklinks.length}
+                    <div className="fl-sidebar-section" style={{ margin: '24px 0 6px' }}>
+                      反向链接 {focusedBacklinks.length}
+                    </div>
+                    {focusedBacklinks.length === 0 ? (
+                      <p className="fl-review-note">
+                        还没有其他记录链接到这里。在别处写 <code>[[正文里的一个词]]</code> 就会连过来。
+                      </p>
+                    ) : (
+                      <Feed
+                        memos={focusedBacklinks.map((link) => link.source)}
+                        paging={paging}
+                        {...memoHandlers}
+                      />
+                    )}
+                  </>
+                }
+              >
+                <div className="fl-card-lg">
+                  <Feed memos={[focused]} reading {...memoHandlers} />
                 </div>
-                {focusedBacklinks.length === 0 ? (
-                  <p className="fl-review-note">
-                    还没有其他记录链接到这里。在别处写 <code>[[正文里的一个词]]</code> 就会连过来。
-                  </p>
-                ) : (
-                  <Feed
-                    memos={focusedBacklinks.map((link) => link.source)}
-                    paging={paging}
-                    {...memoHandlers}
-                  />
-                )}
-              </>
+              </ReadingView>
             )
           ) : null}
 

@@ -39,6 +39,7 @@ import type { Memo, TagStat } from '@flomo/core'
 
 import { MarkdownBody, WikiContext, ZoomableImage } from './MarkdownBody.tsx'
 import { useVaultImage } from './useVaultImage.ts'
+import { needsOutline, outlineOf, readingMinutes } from './outline.ts'
 
 import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineReader } from './OutlineView.tsx'
@@ -63,6 +64,8 @@ export interface MemoItemProps {
   onLinkClick: (target: string) => void
   /** Open this memo's detail page. */
   onOpen: (id: string) => void
+  /** The memo is on its detail page already, laid out for reading: the card does not offer the way in. */
+  reading?: boolean
   /** Start composing an annotation that references this memo. */
   onAnnotate: (memo: Memo) => void
   /** Fetches and decrypts one attached image. Absent: attachments render inert. */
@@ -111,6 +114,7 @@ export const MemoItem = memo(function MemoItem({
   onTagClick,
   onLinkClick,
   onOpen,
+  reading = false,
   onAnnotate,
   readImage,
   onAddImage,
@@ -124,6 +128,9 @@ export const MemoItem = memo(function MemoItem({
   const insertion = useRef<{ before: string; after: string } | null>(null)
   const { value: draft, setValue: setDraft } = editor
   const count = useMemo(() => outline ? outlineText(draft).length : draft.length, [outline, draft])
+  // The chapters the detail page lists beside the memo, which is where the
+  // card offers a way in to a long one.
+  const chapters = useMemo(() => outlineOf(memo.content), [memo.content])
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [exportType, setExportType] = useState<'png' | 'pdf'>()
@@ -578,6 +585,12 @@ export const MemoItem = memo(function MemoItem({
         {memo.pinned ? <span className="fl-memo-pin">已置顶</span> : null}
         {memo.updatedAt !== memo.createdAt ? (
           <span className="fl-memo-edited">已编辑</span>
+        ) : null}
+        {!reading && needsOutline(chapters) ? (
+          <button type="button" className="fl-memo-chapters" onClick={() => onOpen(memo.id)}
+            title="按章节阅读：目录在侧，读到哪一节高亮到哪一节">
+            {chapters.length} 个章节 · 约 {readingMinutes(memo.content)} 分钟
+          </button>
         ) : null}
       </div>
 

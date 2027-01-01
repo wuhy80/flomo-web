@@ -45,6 +45,8 @@ export interface FeedProps {
   onTagClick: MemoItemProps['onTagClick']
   onLinkClick: MemoItemProps['onLinkClick']
   onOpen: MemoItemProps['onOpen']
+  /** The memos are on their detail page, laid out for reading. */
+  reading?: MemoItemProps['reading']
   /** Start composing an annotation referencing the memo. */
   onAnnotate: MemoItemProps['onAnnotate']
   /** Fetches and decrypts one attached image; absent renders attachments inert. */
@@ -118,6 +120,7 @@ export function Feed({
   onTagClick,
   onLinkClick,
   onOpen,
+  reading,
   onAnnotate,
   readImage,
   onAddImage,
@@ -181,6 +184,7 @@ export function Feed({
           onTagClick={onTagClick}
           onLinkClick={onLinkClick}
           onOpen={onOpen}
+          reading={reading}
           onAnnotate={onAnnotate}
           readImage={readImage}
           onAddImage={onAddImage}

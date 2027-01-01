@@ -376,7 +376,11 @@ export const FLOMO_CSS = `
   align-self: flex-start;
   width: min(86vw, 1240px);
   min-width: 0;
-  overflow-x: hidden;
+  /* Clipped, not hidden: overflow hidden makes this a scroll container of its
+     own, and a sticky element inside — the reading page's outline — then
+     sticks to a box that never scrolls instead of to the page. Overflow clip
+     cuts the same overflow and leaves the page as the only scroller. */
+  overflow-x: clip;
 }
 
 .fl-column {
@@ -389,6 +393,32 @@ export const FLOMO_CSS = `
    calendar, a chart grid, settings — mark the main element wide and are left
    alone. "宽" in the appearance sets the measure to none. */
 .fl-main:not([data-wide]) > .fl-column {
+  max-width: var(--flomo-measure, 690px);
+  margin-inline: auto;
+}
+
+/* One note, laid out for reading: its chapters on the left, the text on the
+   right, and what follows the note — links to it — under the text, in the
+   text's column. The text keeps the measure chosen in the appearance, so a
+   line here is as long as a line in the feed; the outline is had beside it
+   rather than taken out of it. */
+.fl-reading {
+  /* The width that decides between the two layouts is this view's own, not the
+     viewport's or an ancestor's. The query lays out the children: a container
+     query is answered by an ancestor, never by the element itself. */
+  container: reading / inline-size;
+  /* The outline's column — the editor's width for it — and the gap after it.
+     The note's grid and the block placed under its text are both measured with
+     these, so the two line up. */
+  --fl-toc-column: 154px;
+  --fl-toc-gap: 16px;
+}
+/* The note. A block, with the outline for a strip above the text — which is
+   also what keeps the strip with the note: it is the note's, not the page's. */
+.fl-reading-note { display: block; }
+.fl-reading-body,
+.fl-reading-after {
+  width: 100%;
   max-width: var(--flomo-measure, 690px);
   margin-inline: auto;
 }
@@ -418,6 +448,66 @@ export const FLOMO_CSS = `
 .fl-toc button[data-level="6"] { padding-left: 58px; }
 .fl-toc button:hover,
 .fl-toc button[aria-current="true"] { color: var(--flomo-green); background: var(--flomo-green-soft); }
+
+/* Wide: the outline is a column on the left, as tall as the viewport less a
+   margin, and stays put while the page scrolls under it. The text keeps the
+   measure, centred in the width that is left; what follows it is placed the
+   same way — the outline's column kept free before it, so it sits under the
+   text and not under the outline. */
+@container reading (min-width: 760px) {
+  .fl-reading[data-outline] .fl-reading-note {
+    display: grid;
+    grid-template-columns: var(--fl-toc-column) minmax(0, 1fr);
+    gap: 0 var(--fl-toc-gap);
+  }
+  .fl-reading[data-outline] .fl-reading-outline {
+    display: flex;
+    flex-direction: column;
+    align-self: start;
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+    scrollbar-width: thin;
+    padding-right: 9px;
+    border-right: 1px solid var(--flomo-border);
+  }
+  .fl-reading[data-outline] .fl-reading-after {
+    padding-left: calc(var(--fl-toc-column) + var(--fl-toc-gap));
+    max-width: calc(var(--flomo-measure, 690px) + var(--fl-toc-column) + var(--fl-toc-gap));
+  }
+}
+
+/* Narrow: the outline is a strip above the text instead, one row that scrolls
+   sideways, and it stays at the top of the screen while the note is read. The
+   same width decides both layouts, so no width loses the outline. */
+@container reading (max-width: 759.98px) {
+  .fl-reading[data-outline] .fl-reading-outline {
+    display: flex;
+    flex-direction: row;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    gap: 4px;
+    margin: 0 -4px 12px;
+    padding: 6px 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    background: var(--flomo-bg-sunken);
+    border-bottom: 1px solid var(--flomo-border);
+  }
+  .fl-reading[data-outline] .fl-reading-outline::-webkit-scrollbar { display: none; }
+  .fl-reading[data-outline] .fl-toc button,
+  .fl-reading[data-outline] .fl-toc button[data-level] {
+    width: auto;
+    padding: 2px 10px;
+    font-size: 12px;
+    line-height: 1.9;
+    border: 1px solid var(--flomo-border);
+    border-radius: 999px;
+  }
+  .fl-reading[data-outline] .fl-toc button[aria-current="true"] { border-color: transparent; }
+}
 
 .fl-column-head {
   display: flex;
@@ -1251,8 +1341,15 @@ del { color: var(--flomo-text-faint); }
    headings in the feed, the date belongs to the note itself. */
 .fl-memo-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  /* The row gap only shows when the head wraps, which is the chapters entry
+     on a phone: a small one, so the two lines read as one stamp. */
+  gap: 4px 10px;
+  /* Clear of the ... button in the card's top-right corner, so a head that
+     reaches across — one with the chapters entry — wraps before it instead
+     of running under it. */
+  padding-right: 38px;
   margin-bottom: 6px;
   font-size: 12px;
   color: var(--flomo-text-faint);
@@ -1263,6 +1360,20 @@ del { color: var(--flomo-text-faint); }
 
 .fl-memo-pin { color: var(--flomo-green); font-size: 11px; }
 .fl-memo-edited { font-size: 11px; }
+
+/* A long note offers its chapters on the card — how many, how long a read —
+   and is a way in to the page that lays them out beside the text. */
+.fl-memo-chapters {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--flomo-text-soft);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.fl-memo-chapters:hover { color: var(--flomo-green); text-decoration-style: solid; }
 
 /* A #tag reads as a pill: light blue, rounded, the way flomo paints it. */
 .fl-memo-tag {
