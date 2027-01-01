@@ -1233,6 +1233,28 @@ await app.evaluate('void (location.hash = "view=all")')
   await app.evaluate('document.querySelector(".fl-memo-chapters").click()')
   await app.waitFor('!!document.querySelector(".fl-reading-outline")', 'the long note detail')
   await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  check(await app.evaluate(`(async () => {
+    const panel = document.querySelector('.fl-memo-edit .fl-md-live')
+    const group = panel.querySelector('.fl-md-spacer')?.parentElement
+    if (!group || panel.querySelectorAll('.fl-md-row').length >= 200) return false
+    const height = group.getBoundingClientRect().height
+    panel.scrollTop = group.offsetTop
+    for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame)
+    const first = group.querySelector('.fl-md-row')
+    if (!first || Math.abs(group.getBoundingClientRect().height - height) > 1) return false
+    const field = panel.querySelector('textarea')
+    const at = field.value.split('\\n').slice(0, Number(first.dataset.line)).join('\\n').length + 3
+    field.focus({ preventScroll: true })
+    field.setSelectionRange(at, at)
+    field.dispatchEvent(new Event('select'))
+    return true
+  })()`), 'wrapped paragraphs mount near the viewport without changing group height')
+  await app.cdp.send('Input.insertText', { text: '追加文字' })
+  check(await app.evaluate(`(() => {
+    const field = document.querySelector('.fl-memo-edit textarea')
+    const count = document.querySelector('.fl-memo-edit .fl-edit-count')
+    return field.value.includes('长段追加文字落文字') && parseInt(count.textContent) === field.value.replace(/\\s+/g, '').length
+  })()`), 'typing in a newly mounted paragraph updates the exact source and count')
   await app.evaluate('document.querySelector(".fl-reading-outline button:nth-child(27)").click()')
   await app.waitFor('document.querySelector(".fl-reading-outline [aria-current=true]")?.innerText === "第27段标题"', 'the editor to follow the reading outline')
   await app.evaluate('new Promise(resolve => { let n = 12; const next = () => --n ? requestAnimationFrame(next) : resolve(true); next() })')
@@ -1240,7 +1262,9 @@ await app.evaluate('void (location.hash = "view=all")')
     const clip = document.querySelector('.fl-md-clip[data-active=true]')
     const panel = clip.closest('.fl-md-live').getBoundingClientRect()
     const line = clip.getBoundingClientRect()
-    return line.top >= panel.top && line.bottom <= panel.bottom && !document.querySelector('.fl-directory')
+    const field = clip.querySelector('textarea')
+    return field.selectionStart === field.value.indexOf('## 第27段标题') &&
+      line.top >= panel.top && line.bottom <= panel.bottom && !document.querySelector('.fl-directory')
   })()`), 'a distant heading stays in view after offscreen rows wrap')
   await press('Enter', 2)
   await app.waitFor('!!document.querySelector(".fl-reading-body [data-heading]")', 'returning to reading')

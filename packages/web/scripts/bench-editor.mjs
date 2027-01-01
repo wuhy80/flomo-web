@@ -1,0 +1,142 @@
+/** Run after pnpm build. Optional argument: another web dist directory. */
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { preview } from 'vite'
+import { fixture, openApp } from './harness.mjs'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+  mobile: { type: 'boolean' }, cpu: { type: 'string', default: '1' },
+} })
+assert(positionals.length <= 1, 'Expected at most one dist folder')
+const cpu = Number(values.cpu)
+assert(Number.isFinite(cpu) && cpu >= 1, '--cpu must be a slowdown factor of at least 1')
+const viewport = values.mobile ? { width: 420, height: 900 } : { width: 1280, height: 1000 }
+const outDir = positionals[0] ? resolve(positionals[0]) : resolve(root, 'dist')
+const html = await readFile(resolve(outDir, 'index.html'), 'utf8')
+const entry = html.match(/src="\.\/assets\/(index-[^"]+\.js)"/)?.[1]
+assert(entry, 'Run pnpm build before benchmarking')
+const sizes = [10000, 50000, 100000]
+const date = '2026-01-01T12:00:00.000Z'
+const samples = 40
+
+function note(size) {
+  const paragraph = '清晨沿着河边散步，树影落在水面上。回到书桌前，把路上想到的问题逐一记下来。'.repeat(2)
+  let content = ''
+  for (let i = 1; content.length < size; i++) {
+    content += '## 长文测试' + size + ' 第' + i + '节\n\n'
+    content += (paragraph + '\n\n').repeat(8)
+    content += '- [ ] 检查下一节的**重要内容**\n- 补充说明\n\n> 留下待讨论的问题。\n\n'
+  }
+  return { id: 'bench-' + size, content: content.slice(0, size), tags: [], editorMode: 'markdown', createdAt: date, updatedAt: date }
+}
+
+const round = n => Math.round(n * 10) / 10
+function percentile(times, p) {
+  const sorted = times.slice().sort((a, b) => a - b)
+  return round(sorted[Math.ceil(sorted.length * p) - 1])
+}
+
+// Runs in the page. Time from beforeinput to the input event bubbling past
+// React, then to the task following the next animation frame (a paint proxy).
+function prepare(caret) {
+  const field = document.querySelector('.fl-memo-edit .fl-md-live textarea')
+  field.focus()
+  field.setSelectionRange(caret, caret)
+  field.dispatchEvent(new Event('select'))
+  let start, sequence = 0
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  field.addEventListener('beforeinput', () => { start = performance.now() }, options)
+  // Stop after this memo so the listener cannot retain detached editor nodes.
+  window.stopSampling = () => controller.abort()
+  window.addEventListener('input', event => {
+    if (event.target !== field) return
+    const sync = performance.now() - start
+    const index = ++sequence
+    window.sample = new Promise(done => requestAnimationFrame(() =>
+      setTimeout(() => done({ index, sync, frame: performance.now() - start }), 0)))
+  }, options)
+  return new Promise(done => {
+    let frames = 12
+    const settle = () => --frames ? requestAnimationFrame(settle) : done(document.activeElement === field)
+    requestAnimationFrame(settle)
+  })
+}
+
+async function scrollTest() {
+  const panel = document.querySelector('.fl-memo-edit .fl-md-live')
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  panel.scrollTop = 0
+  for (let i = 0; i < 10; i++) await frame()
+  let last = await frame()
+  const gaps = []
+  for (let i = 1; i <= 90; i++) {
+    panel.scrollTop = i * 80
+    const now = await frame()
+    gaps.push(now - last)
+    last = now
+  }
+  return { gaps, distance: panel.scrollTop }
+}
+
+async function measure(app, memo) {
+  const { evaluate, cdp, waitFor } = app
+  const size = memo.content.length
+  await evaluate('location.hash = "#view=focus:' + memo.id + '"')
+  await waitFor('!!document.querySelector(".fl-reading-body [data-memo-id=' + memo.id + ']")', 'the note')
+  await app.clickInMemo('长文测试' + size, '编辑')
+  await waitFor('!!document.querySelector(".fl-memo-edit .fl-md-live textarea")', 'live Markdown')
+  const caret = memo.content.indexOf('书桌前', size / 2)
+  assert(caret > 0)
+  assert.equal(await evaluate('(' + prepare + ')(' + caret + ')'), true)
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu })
+  const input = []
+  const text = '字'.repeat(samples + 5)
+  for (const char of text) {
+    await cdp.send('Input.insertText', { text: char })
+    const result = await evaluate('window.sample')
+    assert(Number.isFinite(result?.frame) && Number.isFinite(result.sync))
+    assert.equal(result.index, input.length + 1)
+    input.push(result)
+  }
+  await evaluate('window.stopSampling(); delete window.stopSampling')
+  const expected = memo.content.slice(0, caret) + text + memo.content.slice(caret)
+  assert.equal(await evaluate('document.activeElement.value === ' + JSON.stringify(expected)), true, 'typing lost text or caret')
+  const measured = input.slice(5)
+  const { gaps, distance } = await evaluate('(' + scrollTest + ')()')
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+  assert(distance >= 7000 && gaps.length === 90, 'editor did not scroll')
+  await cdp.send('HeapProfiler.collectGarbage')
+  const heap = await cdp.send('Runtime.getHeapUsage')
+  const sync = measured.map(x => x.sync)
+  const frame = measured.map(x => x.frame)
+  return {
+    size, syncP50ms: percentile(sync, .5), syncP95ms: percentile(sync, .95),
+    frameP50ms: percentile(frame, .5), frameP95ms: percentile(frame, .95),
+    scrollFps: round(gaps.length * 1000 / gaps.reduce((a, b) => a + b, 0)),
+    scrollP95ms: percentile(gaps, .95), heapMiB: round(heap.usedSize / 2 ** 20),
+    elements: await evaluate('document.querySelectorAll(".fl-memo-edit *").length'),
+  }
+}
+
+const notes = sizes.map(note)
+const data = await fixture(0, notes)
+const server = await preview({ root, configFile: false, build: { outDir }, preview: { host: '127.0.0.1', port: 0 } })
+try {
+  const app = await openApp(server.resolvedUrls.local[0], { data, ...viewport })
+  try {
+    await app.unlock()
+    const browser = await app.cdp.send('Browser.getVersion')
+    assert.equal(await app.evaluate('document.querySelector("script[type=module]").src.split("/").pop()'), entry)
+    console.log(browser.product, entry, viewport, cpu + 'x CPU slowdown,', samples, 'inputs per note')
+    for (const memo of notes) console.log(JSON.stringify(await measure(app, memo)))
+  } finally {
+    app.close()
+  }
+} finally {
+  await server.close()
+}

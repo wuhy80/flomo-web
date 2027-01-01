@@ -1,8 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { RefObject } from 'react'
+import { outlineText } from '@flomo/core'
 
 import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { emptyDiary } from './editor-drafts.ts'
 import { trimMemo } from './format-tools.ts'
+import { characterCount } from './outline.ts'
+
+export function useEditorCount(value: string, outline: boolean, field: RefObject<HTMLTextAreaElement>) {
+  const previous = useRef<{ text: string; count: number }>()
+  const stats = useMemo(() => {
+    const text = outline ? outlineText(value) : value
+    return { text, count: characterCount(text, previous.current, outline ? undefined : field.current?.selectionEnd) }
+  }, [value, outline, field])
+  useLayoutEffect(() => { previous.current = stats }, [stats])
+  return stats.count
+}
 
 /** The timer lives with the session so navigating away doesn't cancel a diary save. */
 export function useEditorDraft(

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from 'react'
-import { findAddress, headingLabel, nodeRef, wikiParagraphs, type Memo } from '@flomo/core'
+import { findAddress, nodeRef, wikiParagraphs, type Memo } from '@flomo/core'
 import { diaryLine, referencesTo } from './journal.ts'
 import type { Bookmark } from './diary-review.ts'
 import { EditorCommands, type Command } from './EditorCommands.tsx'
@@ -32,8 +32,7 @@ import { hasGalleryGroup } from './gallery-edit.ts'
 import { MarkdownFind } from './MarkdownFind.tsx'
 import { sectionAt } from './outline.ts'
 import { Outline } from './Outline.tsx'
-import { updateRows } from './markdown-document.ts'
-import type { LiveRow } from './markdown-live.ts'
+import { updateDocument } from './markdown-document.ts'
 
 interface Props extends Pick<MarkdownBodyProps, 'readImage' | 'onTagClick' | 'onLinkClick' | 'onMemoOpen'> {
   header: ComponentProps<typeof EditorMode>
@@ -199,19 +198,16 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       <button type="button" onClick={() => void create(true)}>复制段落嵌入</button>
     </>
   } : undefined
-  const previous = useRef<{ value: string; rows: LiveRow[] }>()
-  const rows = useMemo(() => updateRows(value, previous.current, field.current?.selectionEnd), [value, field])
-  useLayoutEffect(() => { previous.current = { value, rows } }, [rows, value])
+  const previous = useRef<ReturnType<typeof updateDocument>>()
+  const doc = useMemo(() => updateDocument(value, previous.current, field.current?.selectionEnd), [value, field])
+  useLayoutEffect(() => { previous.current = doc }, [doc])
+  const { rows, headings, prose } = doc
   const gallery = useMemo(() => value.includes('![') && hasGalleryGroup(rows), [rows, value])
   const location = useMemo(() => target ? markdownIndex(value, target).location : undefined, [value, target])
   const paragraphActions = (line: number) => <>
     {referenceActions?.(line)}
     {notes && <button type="button" onClick={() => setTransfer(rows.findIndex(r => r.line === line))}>提取或移动段落</button>}
   </>
-  const headings = useMemo(() => rows.flatMap((r, index) => {
-    const h = /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(r.source)
-    return h ? [{ index, title: headingLabel(h[2]!.replace(/\s+#+\s*$/, '')), level: h[1]!.length, start: r.start, line: r.line }] : []
-  }), [rows])
   const [directory, setDirectory] = useState(() => drafts?.preference('md-directory', true) ?? true)
   const [section, setSection] = useState(0)
   const updateSection = () => {
@@ -632,9 +628,9 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
           <path d="M2 4h2m2 0h10M2 9h2m2 0h10M2 14h2m2 0h10" />
         </svg>
         目录
-        <select aria-label="跳转到标题" value="" onChange={(e) => jump(Number(e.target.value))}>
+        <select aria-label="跳转到标题" value="" onChange={e => jump(headings[Number(e.target.value)]!.start)}>
           <option value="" disabled>跳转到标题</option>
-          {headings.map((h) => <option key={h.start} value={h.start}>{'　'.repeat(h.level - 1)}{h.title.slice(0, 80)}</option>)}
+          {headings.map((h, i) => <option key={h.line} value={i}>{'　'.repeat(h.level - 1)}{h.title.slice(0, 80)}</option>)}
         </select>
       </label>}
       <MediaTools field={field} value={value} readImage={actions.readImage} commit={commit} />
@@ -663,7 +659,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         onScrollCapture={(e) => { if (field.current && e.target === markdownScroller(field.current)) onScroll() }}>
         <HeadingContext.Provider value={targets}>
           <MarkdownLive drafts={drafts} slot={slot} field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions} paragraphActions={paragraphActions}
-            resize={resize} rows={rows} commit={commit} dropImage={dropImage} center={!!header.writing && center}
+            resize={resize} rows={rows} prose={prose} commit={commit} dropImage={dropImage} center={!!header.writing && center}
             focus={live && focus}>
             {children}
           </MarkdownLive>

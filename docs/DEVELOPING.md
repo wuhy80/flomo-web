@@ -113,6 +113,27 @@ mock 的 `PUT` 不再丢弃请求体，而是记到 `window.__flomoWrites` —�
 > 浏览器那部分逻辑在 `harness.mjs`，`screenshot.mjs` 与 `interact.mjs` 共用。
 > 抽取时验证过：重构前后截图的**哈希完全一致**。
 
+### 测长文编辑性能
+
+在仓库根目录执行。脚本自动预览生产构建，使用独立的 Chromium 测试配置和合成笔记。
+
+```bash
+pnpm build
+pnpm bench:editor
+pnpm bench:editor --mobile --cpu 4
+```
+
+可在命令后追加一份旧版 Web 构建目录，如 `pnpm bench:editor out/baseline`。比较前后版本时保持浏览器、
+窗口和 CPU 降速参数相同，交替运行至少三轮，取各轮结果的中位数。窄屏和 CPU 降速仅用于模拟设备负载。
+
+每轮依次打开 1 万、5 万和 10 万字符的 Markdown 笔记，在正文中部逐字输入。预热 5 次后统计 40 次，
+核对全文，再连续 90 帧每帧滚动 80 像素。每篇输出一行 JSON。
+
+- `syncP50ms` 和 `syncP95ms` 记录从 `beforeinput` 到 `input` 冒泡经过 React 的同步处理时间。
+- `frameP50ms` 和 `frameP95ms` 记录至下一帧回调后的定时任务，作为画面更新延迟的近似值，受刷新率影响。
+- `scrollFps` 是滚动时动画帧回调的平均频率，`scrollP95ms` 是帧间隔的第 95 百分位数。
+- `heapMiB` 是强制垃圾回收后的整页 JavaScript 堆用量，包含已打开过的测试笔记和草稿。`elements` 只数当前编辑器内的元素。
+
 ---
 
 ## 坑

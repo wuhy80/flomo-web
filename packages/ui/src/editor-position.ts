@@ -33,7 +33,17 @@ export function readingAnchor(field: HTMLTextAreaElement) {
   for (const row of panel.children) {
     if (!(row instanceof HTMLElement) || !row.dataset.line || row.dataset.active === 'false') continue
     const rect = row.getBoundingClientRect()
-    if (rect.bottom > edge + 4) return { line: Number(row.dataset.line), top: rect.top }
+    if (rect.bottom <= edge + 4) continue
+    // A run can be taller than the viewport. Restore the actual visible
+    // paragraph inside it, even if the caret is several chapters away.
+    if (row.classList.contains('fl-md-run')) {
+      for (const child of row.children) {
+        if (!(child instanceof HTMLElement) || !child.dataset.line) continue
+        const box = child.getBoundingClientRect()
+        if (box.bottom > edge + 4) return { line: Number(child.dataset.line), top: box.top }
+      }
+    }
+    return { line: Number(row.dataset.line), top: rect.top }
   }
   return { line: field.value.slice(0, field.selectionEnd).split('\n').length - 1, top: edge + 24 }
 }

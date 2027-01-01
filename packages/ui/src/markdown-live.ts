@@ -58,12 +58,23 @@ export function imageRowKeys(rows: readonly LiveRow[]) {
   return keys
 }
 
-/** Newlines belong to the preceding row. A multi-row selection reveals all the
+/** Rows and their ends are in source order. A newline belongs to the preceding row. */
+export function rowAt(rows: readonly LiveRow[], at: number) {
+  let low = 0, high = rows.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (rows[mid]!.end < at) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
+/** A multi-row selection reveals all the
  * source it covers, so copy, drag, indentation and undo stay native. */
 export function liveRange(rows: readonly LiveRow[], from: number, to: number) {
-  const first = rows.findIndex((row) => row.end >= from)
-  const last = from === to ? first : rows.findIndex((row) => row.end >= to)
-  return { first: first < 0 ? rows.length - 1 : first, last: last < 0 ? rows.length - 1 : last }
+  const first = Math.min(rows.length - 1, rowAt(rows, from))
+  const last = from === to ? first : Math.min(rows.length - 1, rowAt(rows, to))
+  return { first, last }
 }
 
 /** Keep source coordinates for every visible run. Multiline structures and

@@ -22,6 +22,7 @@ interface Props {
   focus: boolean
   dropImage: (data: DataTransfer, at?: number) => void
   rows: LiveRow[]
+  prose: readonly boolean[]
   commit: (value: string, caret: number) => void
   enabled: boolean
   field: RefObject<HTMLTextAreaElement>
@@ -52,9 +53,12 @@ const RenderedRow = memo(function RenderedRow({ source, line, indent, number, re
   </div>
 })
 
-/** Plain short paragraphs have a known height. Keep one spacer for each run
- * far from the viewport. Rich blocks keep their own natural size and state. */
-function ParagraphRun({ first, count, children }: { first: number; count: number; children: () => ReactNode }) {
+/** Keep a single spacer for distant paragraphs. Wrapped prose uses one text
+ * node with the same line breaks so font changes and resizes stay accurate.
+ * Pass the source slice instead of a closure over the whole document. */
+const ParagraphRun = memo(function ParagraphRun({ first, source, lines, check, readImage }: {
+  first: number; source: string; lines: number
+} & Pick<Props, 'check' | 'readImage'>) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   useLayoutEffect(() => {
@@ -65,10 +69,14 @@ function ParagraphRun({ first, count, children }: { first: number; count: number
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
-  return <div ref={ref} data-line={first} className="fl-md-run" style={visible ? undefined : { height: count + 'lh' }}>
-    {visible ? children() : null}
+  return <div ref={ref} data-line={first} className="fl-md-run" style={!visible && lines ? { height: lines + 'lh' } : undefined}>
+    {visible ? source.split('\n').map((text, i) =>
+      <RenderedRow key={i} source={text} line={first + i} indent={0} collapsed={false} check={check} readImage={readImage} />
+    ) : !lines && <div className="fl-md-spacer fl-memo-body" aria-hidden="true">
+      {source.endsWith('\n') ? source + '\u200b' : source}
+    </div>}
   </div>
-}
+})
 
 /** Hit testing uses the rendered text only. The caret itself is always placed
  * in the original source, even for a backward selection or a wrapped line. */
@@ -206,7 +214,7 @@ export function revealCaret(field: HTMLTextAreaElement, offset: number, savedScr
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ drafts, slot, enabled, field, value, children, readImage, check, editTable, resize, rows, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
+export function MarkdownLive({ drafts, slot, enabled, field, value, children, readImage, check, editTable, resize, rows, prose, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(12)
   const long = enabled && rows.length > 240
@@ -482,7 +490,7 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
     const edit = changeBlock(rows, from, at, action)
     if (edit) { setFolds(new Set()); commit(edit.value, edit.caret) }
   }
-  const cache = useRef(new Map<number, { row: LiveRow; image: Props['readImage']; element: ReactNode }>())
+  const cache = useRef(new Map<number, { row: LiveRow; image: Props['readImage']; collapsed: boolean; element: ReactNode }>())
   const cellInput = (block: LiveRow): MarkdownBodyProps['activeCell'] => {
     if (!cell || cell.block !== block) return
     const { row, column } = cell
@@ -515,38 +523,37 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
     const notes = liveFootnotes(rows)
     return notes.size ? { notes, jump: (at: number) => place(at, at) } : null
   }, [enabled, rows, value, place])
-  const imageKeys = useMemo(() => imageRowKeys(rows), [rows])
+  const imageKeys = useMemo(() => value.includes('![') ? imageRowKeys(rows) : null, [rows, value])
   const render = (r: LiveRow) => {
     if (folded.has(r.line)) return null
     const prior = cache.current.get(r.line)
-    const collapsed = folds.has(r.line + r.source)
+    const collapsed = !!folds.size && folds.has(r.line + r.source)
     const activeCell = cellInput(r)
-    if (!activeCell && prior && prior.image === readImage && prior.row.source === r.source && prior.row.indent === r.indent && !r.source.trimStart().startsWith('#')) return prior.element
-    const key = imageKeys.get(r.line) ?? r.line
+    if (!activeCell && prior && prior.image === readImage && prior.collapsed === collapsed &&
+      prior.row.source === r.source && prior.row.indent === r.indent && prior.row.number === r.number) return prior.element
+    const key = imageKeys?.get(r.line) ?? r.line
     const row = <RenderedRow key={key} source={r.source} line={r.line}
       activeCell={activeCell} indent={r.indent} number={r.number} readImage={readImage} check={checkLine} collapsed={collapsed} />
     if (r.source.includes('![')) return <ImageSizeContext.Provider key={key}
       value={(...args) => resize(r.source, r.start, ...args)}>{row}</ImageSizeContext.Provider>
-    if (!activeCell) cache.current.set(r.line, { row: r, image: readImage, element: row })
+    if (!activeCell) cache.current.set(r.line, { row: r, image: readImage, collapsed, element: row })
     return row
   }
   // Keep stable sibling keys when a dialog temporarily takes focus. Image
   // elements and their decrypted object URLs must survive the active row moving.
   const content: ReactNode[] = []
-  const ordinary = (r: LiveRow) => !r.indent && !r.prefix && !folded.has(r.line) &&
-    r.source.length <= columns && /^[\p{L}\p{N} ，。？！、：；,.!?…]*$/u.test(r.source)
+  const ordinary = (i: number) => prose[i] && !folded.has(rows[i]!.line)
   const append = (start: number, end: number) => {
     for (let i = start; i < end;) {
       const row = rows[i]!
-      if (!long || !columns || !ordinary(row)) { content.push(render(row)); i++; continue }
+      if (!long || !ordinary(i)) { content.push(render(row)); i++; continue }
       const begin = i++
-      while (i < end && i - begin < 32 && ordinary(rows[i]!)) i++
-      const stop = i
-      if (stop - begin < 3) {
-        for (let j = begin; j < stop; j++) content.push(render(rows[j]!))
-      } else content.push(<ParagraphRun key={'run' + row.line} first={row.line} count={stop - begin}>
-        {() => rows.slice(begin, stop).map(render)}
-      </ParagraphRun>)
+      let width = row.source.length
+      while (i < end && i - begin < 32 && ordinary(i)) width = Math.max(width, rows[i++]!.source.length)
+      if (i - begin < 3) {
+        for (let j = begin; j < i; j++) content.push(render(rows[j]!))
+      } else content.push(<ParagraphRun key={'run' + row.line} first={row.line} lines={width <= columns ? i - begin : 0}
+        source={value.slice(row.start, rows[i - 1]!.end)} check={checkLine} readImage={readImage} />)
     }
   }
   if (enabled) append(0, active ? first : rows.length)

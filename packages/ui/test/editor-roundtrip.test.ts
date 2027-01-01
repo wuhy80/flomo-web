@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import { FlomoVault, MemoryCacheArea, readOutline, writeOutline, branchMarkdown, outlineText } from '@flomo/core'
 import { MemoryStore } from '@flomo/core/testing'
 import { diaryContent, EditorDrafts } from '../src/editor-drafts.ts'
-import { changeBlock, documentHits, sectionEnd, shiftSection, tableCell, updateRows } from '../src/markdown-document.ts'
+import { changeBlock, documentHits, sectionEnd, shiftSection, tableCell, updateDocument } from '../src/markdown-document.ts'
 import { pairEdit, sheetRows } from '../src/smart-edit.ts'
 import { liveRows } from '../src/markdown-live.ts'
 import { continueListOnEnter, createFormatTools, indentLines } from '../src/format-tools.ts'
@@ -159,14 +159,35 @@ describe('long Markdown notes', () => {
   })
   it('incremental editing agrees with a full parse across edits and block changes', () => {
     let value = '章节正文\n'.repeat(115) + '最后一行'
-    let rows = liveRows(value)
+    let doc = updateDocument(value)
     for (const insert of ['甲乙', '多一行\n', '```\n', '# 题目', '\n```\n', '表格 | 内容']) {
       const pos = 200
       const text = value.slice(0, pos) + insert + value.slice(pos)
-      rows = updateRows(text, { value, rows }, pos + insert.length)
-      assert.deepEqual(rows, liveRows(text))
+      doc = updateDocument(text, doc, pos + insert.length)
+      assert.deepEqual(doc.rows, liveRows(text))
+      assert.deepEqual(doc, updateDocument(text))
       value = text
     }
+  })
+  it('retains heading labels and shifts later offsets when typing before another chapter', () => {
+    const value = '## **开头**\n' + '普通段落\n'.repeat(250) + '## 收尾\n末尾'
+    const doc = updateDocument(value)
+    const at = value.indexOf('段落', 450)
+    const next = updateDocument(value.slice(0, at) + '测试' + value.slice(at), doc, at + 2)
+    assert.deepEqual(next, updateDocument(next.value))
+    assert.equal(next.headings[0], doc.headings[0])
+    assert.equal(next.headings[1]?.start, value.indexOf('## 收尾') + 2)
+    assert.equal(next.prose, doc.prose)
+    assert.equal(updateDocument(next.value, next), next)
+    const marked = updateDocument(next.value.replace('测试', '**重点**'), next, at + 6)
+    assert.deepEqual(marked, updateDocument(marked.value))
+    assert.notEqual(marked.prose, next.prose)
+    assert.deepEqual(updateDocument(value, marked, at), doc)
+  })
+  it('never groups rich blocks or Markdown marks with plain prose', () => {
+    const value = '普通段落\n\n## 标题\n- 任务\n3. 序号\n> 引用\n~~~\n代码\n~~~\n[[引用]]\n![图](x)\n表 | 头\n--- | ---\n1 | 2\n末尾'
+    const doc = updateDocument(value)
+    assert.deepEqual(doc.rows.filter((_, i) => doc.prose[i]).map(r => r.source), ['普通段落', '', '末尾'])
   })
 })
 

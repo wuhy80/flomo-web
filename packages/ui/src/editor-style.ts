@@ -4,6 +4,12 @@ export const EDITOR_CSS = `
   content-visibility: auto; contain-intrinsic-size: auto 42px; overflow-clip-margin: 26px;
 }
 .fl-md-live[data-long] > .fl-md-row:focus-within { content-visibility: visible; }
+/* The reading card enlarges its body text. Match the editor's textarea
+   metrics for both the placeholder and the rows that replace it. */
+.fl-md-live[data-long] .fl-md-row, .fl-md-run .fl-md-spacer {
+  font-size: inherit; line-height: inherit; min-height: 1lh;
+}
+.fl-md-spacer { visibility: hidden; }
 .fl-editor-actions { gap: 4px; }
 .fl-editor-actions[data-expanded=false] > :not(.fl-view-switch, .fl-jump, .fl-edit-more, .fl-writing-toggle,
   [aria-label="编辑命令"], [aria-label="查找本篇"], dialog) { display: none; }

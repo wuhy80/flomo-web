@@ -22,7 +22,7 @@ import { MarkdownEditor } from './MarkdownEditor.tsx'
 import { lastPosition, rememberPosition } from './editor-position.ts'
 import { markdownScroller } from './MarkdownLive.tsx'
 import { CompareDraft, NoteActionsContext } from './EditorSafety.tsx'
-import { readingMinutes } from './outline.ts'
+import { minutesForCount } from './outline.ts'
 import { DiaryTools } from './DiaryTools.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import { appendToDay } from './diary-review.ts'
@@ -30,13 +30,13 @@ import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
-import { useEditorDraft } from './useEditorDraft.ts'
+import { useEditorCount, useEditorDraft } from './useEditorDraft.ts'
 import { SAVED_DRAFT_LIMIT, type EditorDrafts, type EditorModeName } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
 import { ImageOptions } from './ImageSize.tsx'
 import { TableEditor, useTableTool } from './TableEditor.tsx'
 
-import { outlineText, type Memo, type TagStat } from '@flomo/core'
+import type { Memo, TagStat } from '@flomo/core'
 
 export interface ComposerProps {
   historyId?: string
@@ -249,7 +249,7 @@ export function Composer({
       requestAnimationFrame(() => textarea.current?.focus())
     }
   }
-  const count = useMemo(() => (outline ? outlineText(value) : value).replace(/\s+/g, '').length, [outline, value])
+  const count = useEditorCount(value, outline, textarea)
   const header = { outline, choose, busy: busyImage, writing, toggleWriting: () => setWriting(!writing),
     history: historyId && drafts ? { id: historyId, drafts, value, day, restore: applyDiaryEdit } : undefined,
     diary: tall ? { drafts, slot: draftSlot, value, setValue: applyDiaryEdit } : undefined }
@@ -370,7 +370,7 @@ export function Composer({
           ) : null}
           {value.length > 0 ? (
             <span className="fl-composer-count" aria-hidden="true">
-              {count} 字{count >= 400 ? ' · 约 ' + readingMinutes(outline ? outlineText(value) : value) + ' 分钟' : ''}
+              {count} 字{count >= 400 ? ' · 约 ' + minutesForCount(count) + ' 分钟' : ''}
             </span>
           ) : null}
           {drafts && onOpenDrafts && <button type="button" className="fl-button fl-save-draft"

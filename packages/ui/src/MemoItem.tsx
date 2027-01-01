@@ -29,7 +29,7 @@ import { OutlineEditor } from './OutlineEditor.tsx'
 import { createFormatTools, flipTaskLine, trimMemo } from './format-tools.ts'
 import { applyTextareaEdit, composing, handleEditorKey } from './textarea-edit.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
-import { useEditorDraft } from './useEditorDraft.ts'
+import { useEditorCount, useEditorDraft } from './useEditorDraft.ts'
 import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 import { memoEditorMode } from './editor-drafts.ts'
 import { useEditorImages } from './useEditorImages.tsx'
@@ -41,7 +41,7 @@ import type { Memo, TagStat } from '@flomo/core'
 
 import { MarkdownBody, WikiContext, ZoomableImage } from './MarkdownBody.tsx'
 import { useVaultImage } from './useVaultImage.ts'
-import { needsOutline, outlineOf, readingMinutes } from './outline.ts'
+import { minutesForCount, needsOutline, outlineOf, readingMinutes } from './outline.ts'
 
 import { ImageZoom } from './ImageLightbox.tsx'
 import { OutlineReader } from './OutlineView.tsx'
@@ -151,7 +151,7 @@ export const MemoItem = memo(function MemoItem({
   const editor = useEditorDraft(drafts, slot, memo.content)
   const insertion = useRef<{ before: string; after: string } | null>(null)
   const { value: draft, setValue: setDraft } = editor
-  const count = useMemo(() => editing ? (outline ? outlineText(draft) : draft).replace(/\s+/g, '').length : 0, [editing, outline, draft])
+  const count = useEditorCount(editing ? draft : '', outline, editArea)
   // The chapters the detail page lists beside the memo, which is where the
   // card offers a way in to a long one.
   const chapters = useMemo(() => outlineOf(memo.content), [memo.content])
@@ -421,7 +421,7 @@ export const MemoItem = memo(function MemoItem({
             />}
             <SaveFeedback status={editor.status} drafts={drafts} slot={slot} saved={saved && trimMemo(draft) === memo.content} />
             <span className="fl-edit-count" aria-hidden="true">
-              {count} 字{count >= 400 ? ' · 约 ' + readingMinutes(outline ? outlineText(draft) : draft) + ' 分钟' : ''}
+              {count} 字{count >= 400 ? ' · 约 ' + minutesForCount(count) + ' 分钟' : ''}
             </span>
             <span className="fl-memo-edit-actions">
               {imageError ? (

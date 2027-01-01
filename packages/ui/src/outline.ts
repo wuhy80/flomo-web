@@ -64,7 +64,28 @@ export function sectionAt(headings: readonly OutlineHeading[], line: number) {
   return left - 1
 }
 
+const lengthOf = (text: string) => text.replace(/\s+/g, '').length
+
+/** A caret is only a hint. Accept a single insertion or deletion when both
+ * surrounding strings agree. Replacements and undo can move it anywhere. */
+export function characterCount(text: string, previous?: { text: string; count: number }, caret?: number) {
+  if (previous && caret !== undefined && text.length > 4000) {
+    const delta = text.length - previous.text.length
+    const from = caret - Math.max(0, delta)
+    const oldEnd = caret - delta
+    if (delta && from >= 0 && caret <= text.length &&
+        text.startsWith(previous.text.slice(0, from)) && text.endsWith(previous.text.slice(oldEnd))) {
+      return previous.count + (delta > 0 ? lengthOf(text.slice(from, caret)) : -lengthOf(previous.text.slice(from, oldEnd)))
+    }
+  }
+  return lengthOf(text)
+}
+
 /** Rough reading time, at the pace of about four hundred characters a minute. */
 export function readingMinutes(content: string): number {
-  return Math.max(1, Math.round(content.replace(/\s+/g, '').length / 400))
+  return minutesForCount(lengthOf(content))
+}
+
+export function minutesForCount(count: number): number {
+  return Math.max(1, Math.round(count / 400))
 }

@@ -1,13 +1,28 @@
-import { codeFenceRanges, decodeTableCell, encodeTableCell, protectedInlineSpans, tableRowParts } from '@flomo/core'
-import { liveRows } from './markdown-live.ts'
+import { codeFenceRanges, decodeTableCell, encodeTableCell, headingLabel, protectedInlineSpans, tableRowParts } from '@flomo/core'
+import { liveRows, rowAt } from './markdown-live.ts'
 import type { LiveRow } from './markdown-live.ts'
+import type { OutlineHeading } from './outline.ts'
+
+interface LiveDocument {
+  value: string
+  rows: LiveRow[]
+  headings: (OutlineHeading & { index: number; start: number })[]
+  prose: boolean[]
+}
+
+// Only plain, single-line source rows can use a shared text placeholder.
+// Lists, inline markup and rich blocks retain their own state and geometry.
+function plain(source: string) {
+  return /^[\p{L}\p{N} ，。？！、：；,.!?…]*$/u.test(source)
+}
 
 /** Fast path for typing within one ordinary paragraph. Block syntax always
  * goes back through the full parser, including table and fence boundaries. */
-export function updateRows(value: string, previous?: { value: string; rows: LiveRow[] }, caret = value.length) {
+export function updateDocument(value: string, previous?: LiveDocument, caret = value.length): LiveDocument {
+  if (previous?.value === value) return previous
   if (previous && previous.rows.length > 80) {
     const delta = value.length - previous.value.length
-    const index = previous.rows.findIndex(row => row.end >= caret - delta)
+    const index = rowAt(previous.rows, caret - delta)
     const old = previous.rows[index]
     if (old && old.end + delta >= old.start && !old.prefix && !old.indent) {
       const source = value.slice(old.start, old.end + delta)
@@ -20,11 +35,29 @@ export function updateRows(value: string, previous?: { value: string; rows: Live
           const row = rows[i]!
           rows[i] = { ...row, start: row.start + delta, end: row.end + delta }
         }
-        return rows
+        // Plain typing cannot change section boundaries. Reuse the parsed
+        // labels and classification, updating only offsets after this edit.
+        let prose = previous.prose
+        const simple = plain(source)
+        if (prose[index] !== simple) {
+          prose = prose.slice()
+          prose[index] = simple
+        }
+        const headings = delta && (previous.headings.at(-1)?.index ?? -1) > index
+          ? previous.headings.map(h => h.index > index ? { ...h, start: h.start + delta } : h)
+          : previous.headings
+        return { value, rows, headings, prose }
       }
     }
   }
-  return liveRows(value)
+  const rows = liveRows(value)
+  const headings: LiveDocument['headings'] = []
+  const prose = rows.map((r, index) => {
+    const h = /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(r.source)
+    if (h) headings.push({ index, title: headingLabel(h[2]!.replace(/\s+#+\s*$/, '')), level: h[1]!.length, start: r.start, line: r.line })
+    return !r.indent && !r.prefix && plain(r.source)
+  })
+  return { value, rows, headings, prose }
 }
 
 export function sectionEnd(rows: LiveRow[], index: number) {

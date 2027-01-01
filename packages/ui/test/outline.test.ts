@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { needsOutline, outlineOf, readingMinutes, sectionAt } from '../src/outline.ts'
+import { characterCount, minutesForCount, needsOutline, outlineOf, readingMinutes, sectionAt } from '../src/outline.ts'
+
+it('counts insertions and deletions exactly, falling back on replacements or stale carets', () => {
+  const text = '开头\n' + '正文 甲\t乙\n'.repeat(1000) + '末尾'
+  const previous = { text, count: 4004 }
+  for (const [at, remove, insert, caret] of [
+    [0, 0, '  甲', 3], [100, 0, '测 试\n📝', 106], [500, 12, '', 500],
+    [2000, 1, ' ', 2001], [50, 3, ' 段 ', 50], [text.length, 0, ' 尾', 0],
+    [0, 10, '三\n字', 3], [50, 30, '', 5000],
+  ] as const) {
+    const value = text.slice(0, at) + insert + text.slice(at + remove)
+    const count = characterCount(value, previous, caret)
+    assert.equal(count, value.replace(/\s/g, '').length)
+    assert.equal(minutesForCount(count), readingMinutes(value))
+  }
+})
 
 it('tracks the source line independently of repeated titles and heading depths', () => {
   const headings = outlineOf('引言\n## 说明\n正文\n### 说明\n# 总结')
