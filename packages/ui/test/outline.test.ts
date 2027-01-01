@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { needsOutline, outlineOf, readingMinutes } from '../src/outline.ts'
+
+const NOTE = [
+  '# 一天的安排',
+  '',
+  '## 上午',
+  '写一点东西。',
+  '',
+  '```md',
+  '## 代码里的标题',
+  '```',
+  '',
+  '> ## 引用里的标题',
+  '',
+  '## 下午 **重点** #计划',
+  '',
+  '### 收尾 ##',
+  '',
+  '$$',
+  '# 公式里的标题',
+  '$$',
+  '',
+  '    # 缩进代码里的标题',
+  '',
+  '###### 最深的一级',
+  '####### 七个井号不是标题',
+].join('\n')
+
+describe('outline of a note', () => {
+  it('lists the headings the note renders, each on the line it is written on', () => {
+    assert.deepEqual(outlineOf(NOTE), [
+      { title: '一天的安排', level: 1, line: 0 },
+      { title: '上午', level: 2, line: 2 },
+      { title: '下午 重点 #计划', level: 2, line: 11 },
+      { title: '收尾', level: 3, line: 13 },
+      { title: '最深的一级', level: 6, line: 21 },
+    ])
+  })
+
+  it('labels a heading the way the page does, so an entry finds its element', () => {
+    // MarkdownBody labels each heading with headingLabel(block.text) as
+    // data-heading; the outline is to ask for exactly that.
+    assert.deepEqual(outlineOf('## **加粗** 和 `代码`').map(h => h.title), ['加粗 和 代码'])
+    assert.deepEqual(outlineOf('## 重复\n\n## 重复').map(h => h.title), ['重复', '重复'])
+  })
+
+  it('reads no heading into a code sample, a quote or a formula', () => {
+    const sample = ['```', '# 一', '```', '> # 二', '$$', '# 三', '$$', '    # 四'].join('\n')
+    assert.deepEqual(outlineOf(sample), [])
+  })
+
+  it('is empty for a note without headings', () => {
+    assert.deepEqual(outlineOf(''), [])
+    assert.deepEqual(outlineOf('一段话。\n\n另一段。'), [])
+  })
+})
+
+describe('whether a note is worth an outline', () => {
+  it('takes two headings: one is a title, two make a structure', () => {
+    assert.equal(needsOutline([]), false)
+    assert.equal(needsOutline(outlineOf('# 只有一个')), false)
+    assert.equal(needsOutline(outlineOf('## 一\n\n## 二')), true)
+  })
+})
+
+describe('reading time', () => {
+  it('is about four hundred characters a minute, never less than one', () => {
+    assert.equal(readingMinutes('短'), 1)
+    assert.equal(readingMinutes('字'.repeat(200)), 1)
+    assert.equal(readingMinutes('字'.repeat(1200)), 3)
+  })
+
+  it('does not count the whitespace between the characters', () => {
+    assert.equal(readingMinutes('字\n\n'.repeat(400)), 1)
+  })
+})

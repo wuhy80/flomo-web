@@ -393,6 +393,32 @@ export const FLOMO_CSS = `
   margin-inline: auto;
 }
 
+/* A table of contents: one line per heading, indented by level, the current
+   one marked. The editor shows it in its own column (.fl-directory, which also
+   sets that column's width); the reading page beside a note. */
+.fl-toc button {
+  flex: none;
+  display: block;
+  text-align: left;
+  color: var(--flomo-text-soft);
+  border: 0;
+  background: none;
+  font: 13px/2.25 var(--flomo-font);
+  border-radius: 5px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+}
+.fl-toc button[data-level="2"] { padding-left: 18px; }
+.fl-toc button[data-level="3"] { padding-left: 28px; }
+.fl-toc button[data-level="4"] { padding-left: 38px; }
+.fl-toc button[data-level="5"] { padding-left: 48px; }
+.fl-toc button[data-level="6"] { padding-left: 58px; }
+.fl-toc button:hover,
+.fl-toc button[aria-current="true"] { color: var(--flomo-green); background: var(--flomo-green-soft); }
+
 .fl-column-head {
   display: flex;
   align-items: baseline;
@@ -1567,12 +1593,6 @@ del { color: var(--flomo-text-faint); }
     display: flex; flex-direction: column; grid-area: 1 / 1; width: 154px; contain: size; overflow: auto;
     border-right: 1px solid var(--flomo-border); padding: 0 9px 0 0; scrollbar-width: thin;
   }
-  .fl-directory button {
-    flex: none; text-align: left; color: var(--flomo-text-soft); border: 0; background: none;
-    font: 13px/2.25 var(--flomo-font); border-radius: 5px; cursor: pointer;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .fl-directory button:hover, .fl-directory button[aria-current=true] { color: var(--flomo-green); background: var(--flomo-green-soft); }
 }
 @media (max-width: 720px) {
   .fl-directory-toggle { display: none; }

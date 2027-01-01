@@ -24,6 +24,7 @@ import { ShareFragment } from './ShareFragment.tsx'
 import { GalleryTool } from './GalleryTool.tsx'
 import { hasGalleryGroup } from './gallery-edit.ts'
 import { MarkdownFind } from './MarkdownFind.tsx'
+import { Outline } from './Outline.tsx'
 import { updateRows } from './markdown-document.ts'
 import type { LiveRow } from './markdown-live.ts'
 
@@ -565,10 +566,8 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     {notice && <span className="fl-draft-status" role="status">{notice}</span>}
     <WikiContext.Provider value={{ memos: memos ?? [], memoId, open: actions.onLinkClick }}>
     <div className="fl-md-workspace" data-preview={preview} data-directory={showDirectory}>
-      {showDirectory && <nav ref={directoryPanel} className="fl-directory" aria-label="章节目录">
-        {headings.map(h => <button type="button" key={h.line} title={h.title} aria-current={section === h.line}
-          style={{ paddingLeft: 8 + (h.level - 1) * 10 }} onClick={() => jump(h.start)}>{h.title.slice(0, 80)}</button>)}
-      </nav>}
+      {showDirectory && <Outline ref={directoryPanel} className="fl-directory" headings={headings}
+        current={headings.findIndex(h => h.line === section)} onJump={index => jump(headings[index]!.start)} />}
       <div className="fl-md-source" onKeyDownCapture={shortcut} onSelectCapture={select}
         onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(undefined) }}
         onInputCapture={() => { setSelection(undefined); setNotice('') }}
