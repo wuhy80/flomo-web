@@ -1,9 +1,13 @@
 import type { DailyRelease } from '../../ui/src/ReleaseNotes.tsx'
 
-// First second after the last curated change (fb9ead0). A time boundary also
+// First second after the last curated change (247fab6). A time boundary also
 // works in forks that imported the source without the original commit IDs.
-export const collectFrom = '2026-12-31T23:54:58+08:00'
+export const collectFrom = '2027-01-01T13:14:31+08:00'
 export const archive: DailyRelease[] = [
+  { day: '2027-01-01', changes: [
+    ['新增', '阅读较长的笔记时带上目录：单条笔记的详情页左侧固定显示章节，读到哪一节高亮到哪一节，点一下就跳过去；手机上是顶部一条可左右滑动的章节条。'],
+    ['新增', '标题不少于两个的笔记，卡片上显示「N 个章节 · 约 N 分钟」，点一下进入按章节阅读。'],
+  ] },
   { day: '2026-12-31', changes: [
     ['新增', '支持深色模式，可跟随系统或手动选择，页面打开时不会先闪一下白屏。'],
     ['新增', '设置里新增「外观」，可以调整字号、行高和行宽，改动即时生效并只保存在本机。'],
