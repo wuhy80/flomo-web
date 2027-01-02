@@ -217,7 +217,7 @@ export function calloutHeader(line: string) {
 }
 
 /** An ATX heading, allowing optional closing hashes. */
-const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/
+const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?\r?$/
 
 /** A horizontal rule: three or more of one marker, spaces allowed. */
 const HR = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/

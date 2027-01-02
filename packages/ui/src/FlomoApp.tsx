@@ -100,6 +100,21 @@ const Sidebar = memo(SidebarView)
 const HeatmapView = deferredView(() => import('./HeatmapView.tsx'), (module) => module.HeatmapView, '热力图')
 const InsightView = deferredView(() => import('./InsightView.tsx'), (module) => module.InsightView, '洞察')
 const TagManager = deferredView(() => import('./TagManager.tsx'), (module) => module.TagManager, '标签管理')
+const LinkTools = deferredView(() => import('./LinkTools.tsx'), (module) => module.LinkTools, '双链管理')
+
+function NoteLinks(props: React.ComponentProps<typeof LinkTools>) {
+  const [open, setOpen] = useState(false)
+  // A closed <details> slows native textarea edits in Chromium even when
+  // the panel is empty. Mount its contents only while the button is expanded.
+  return <div className="fl-link-tools">
+    <button type="button" className="fl-link-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+      双链管理
+    </button>
+    {open && <LinkTools {...props} />}
+  </div>
+}
 
 export interface FlomoAppProps {
   /** The data backend. */
@@ -636,10 +651,10 @@ export function FlomoApp({
       drafts: session.drafts,
       recentMemos: snapshot.memos,
       knownTags: snapshot.tags,
-      onEdit: (id: string, content: string, mode?: EditorModeName, base?: string) => {
+      onEdit: (id: string, content: string, mode?: EditorModeName, base?: string, automatic = base !== undefined) => {
         const old = session.getSnapshot().memos.find(m => m.id === id)
         if (!old || (base !== undefined && old.content !== base)) return false
-        if (old.content !== content) void session.drafts?.rememberVersion(id, old.content, base !== undefined)
+        if (old.content !== content) void session.drafts?.rememberVersion(id, old.content, automatic)
         session.edit(id, content, mode)
         return true
       },
@@ -1223,6 +1238,9 @@ export function FlomoApp({
                 content={focused.content}
                 after={
                   <>
+                    <NoteLinks key={focused.id} note={focused} memos={snapshot.memos} session={session}
+                      readOnly={preview} onOpen={handleOpen} onLink={handleLinkClick}
+                      onEdit={(memo, content) => memoHandlers.onEdit(memo.id, content, memo.editorMode, memo.content, false)} />
                     {focusedLinks.length > 0 ? (
                       <>
                         <div className="fl-sidebar-section" style={{ margin: '24px 0 6px' }}>

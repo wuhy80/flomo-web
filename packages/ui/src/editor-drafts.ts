@@ -313,6 +313,12 @@ export class EditorDrafts {
     return this.entries.get(slot)
   }
 
+  /** A batch edit must also leave untouched a draft that appeared in another
+   * tab since unlocking. Checking for one never opens or replaces its contents. */
+  hasDraft(slot: string) {
+    return this.entries.has(slot) || this.staleSlots.has(slot) || this.area?.getItem(this.prefix + slot) != null
+  }
+
   /** Include unfinished input before its backup timer and encrypted drafts
    * that haven't been opened yet, e.g. at the lock screen. Ignore settings. */
   hasLocalDrafts() {

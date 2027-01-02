@@ -20,6 +20,7 @@ import { EDITOR_CSS } from './editor-style.ts'
 import { TOOLBAR_CSS } from './toolbar-style.ts'
 import { MEDIA_CSS } from './media-style.ts'
 import { WRITING_TOOLS_CSS } from './writing-tools-style.ts'
+import { LINK_TOOLS_CSS } from './link-tools-style.ts'
 import { NOTE_TABS_CSS } from './note-tabs-style.ts'
 
 /** `id` of the injected `<style>` element, so injection stays idempotent. */
@@ -5316,7 +5317,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 
   .fl-memo { display: flex; flex-direction: column; }
 }
-` + EDITOR_CSS + TOOLBAR_CSS + MEDIA_CSS + WRITING_TOOLS_CSS + NOTE_TABS_CSS
+` + EDITOR_CSS + TOOLBAR_CSS + MEDIA_CSS + WRITING_TOOLS_CSS + NOTE_TABS_CSS + LINK_TOOLS_CSS
 
 /**
  * Inject the stylesheet once per document.

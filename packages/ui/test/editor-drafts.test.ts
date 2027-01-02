@@ -42,6 +42,23 @@ describe('saved drafts', () => {
     }
   })
 
+  it('protects an in-memory edit and a new draft from another tab during batch edits', async () => {
+    const { drafts, vault, area } = await setup()
+    const other = new EditorDrafts(area, 'notes@main')
+    await other.load(vault, [])
+    assert.equal(drafts.hasDraft('memo:a'), false)
+    drafts.backup('memo:a', entry)
+    assert.equal(drafts.hasDraft('memo:a'), true)
+    drafts.discard('memo:a')
+    await other.put('memo:a', entry)
+    assert.equal(drafts.get('memo:a'), undefined)
+    assert.equal(drafts.hasDraft('memo:a'), true)
+    assert.equal(drafts.hasDraft('memo:b'), false)
+    other.discard('memo:a')
+    assert.equal(drafts.hasDraft('memo:a'), false)
+    other.close()
+  })
+
   it('only notifies note tabs when the draft status changes', async () => {
     const { drafts } = await setup()
     let count = 0

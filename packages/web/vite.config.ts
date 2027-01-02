@@ -91,7 +91,7 @@ export default defineConfig({
           // These readers and utilities are used both on the first screen and in
           // lazy views. Importing them from the entry would invalidate those
           // views every time e.g. the release log or the editor changes.
-          if (/\/packages\/ui\/src\/(?:MarkdownBody|OutlineView|EditorSafety|Heatmap|AiPreferences|editor-drafts|views|feed-pages|download|table-grid|table-data|image-attach|textarea-edit|shortcuts|diary-review|ai-insights|archive|useRowActions)\.tsx?$/.test(id)) return 'shared'
+          if (/\/packages\/ui\/src\/(?:MarkdownBody|OutlineView|EditorSafety|Heatmap|AiPreferences|editor-drafts|note-tabs|views|feed-pages|download|table-grid|table-data|image-attach|textarea-edit|shortcuts|diary-review|ai-insights|archive|useRowActions)\.tsx?$/.test(id)) return 'shared'
           return undefined
         },
       },
