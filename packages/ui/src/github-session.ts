@@ -158,7 +158,9 @@ export class GitHubVaultSession implements FlomoSession {
 
   private syncDue = 0
   private editorPending = false
-  private checkAfterWrite = false
+  // One trailing check per open vault, even if several tabs finish together.
+  // Locking, disconnecting or replacing a vault invalidates its generation.
+  private checkQueuedFor?: number
   private autoSaveTimer: ReturnType<typeof setTimeout> | null = null
 
   /**
@@ -555,7 +557,17 @@ export class GitHubVaultSession implements FlomoSession {
         : describeError(error)
       this.syncFromVault({ status: 'locked', preview: false, syncing: false, progress: '',
         error: message, authFailed: isAuthFailure(error) })
+    } finally {
+      if (current()) await this.finishQueuedCheck()
     }
+  }
+
+  private finishQueuedCheck() {
+    if (this.checkQueuedFor !== this.generation || this.pendingSaves || this.snapshot.syncing) return
+    this.checkQueuedFor = undefined
+    // A failed check already has a retry deadline or needs user intervention.
+    if (!this.vault || this.unverified || this.snapshot.error || this.snapshot.syncIssue) return
+    return this.checkSync(true)
   }
 
   async retrySync(): Promise<void> {
@@ -565,9 +577,12 @@ export class GitHubVaultSession implements FlomoSession {
 
   /** Debounce frequent focus events. Explicit requests and other tabs can bypass this. */
   async checkSync(force = false): Promise<void> {
-    if (!this.vault || this.snapshot.authFailed || this.snapshot.syncing) return
+    if (!this.vault || this.snapshot.authFailed) return
     if (!force && Date.now() < (this.snapshot.retryAt ?? this.lastCheck + 30_000)) return
-    if (this.pendingSaves) { this.checkAfterWrite = true; return }
+    if (this.snapshot.syncing || this.pendingSaves) {
+      if (force || !this.snapshot.syncing) this.checkQueuedFor = this.generation
+      return
+    }
     await this.open(this.vault.rawKeyBase64, 'trust', undefined, true)
   }
 
@@ -1204,10 +1219,7 @@ export class GitHubVaultSession implements FlomoSession {
       if (vault === this.vault) {
         this.pendingSaves--
         this.update({ saving: this.pendingSaves > 0 })
-        if (!this.pendingSaves && this.checkAfterWrite) {
-          this.checkAfterWrite = false
-          void this.checkSync(true)
-        }
+        await this.finishQueuedCheck()
       }
     }
   }

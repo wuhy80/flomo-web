@@ -196,6 +196,7 @@ class FakeGitHub {
   readonly notModified: string[] = []
   offline = false
   pause?: Promise<void>
+  afterList?: () => Promise<void>
   /** When true, every write answers 500. */
   failWrites = false
   /** When true, every request answers 401, the way GitHub rejects a dead token. */
@@ -241,7 +242,7 @@ class FakeGitHub {
         (key) => key.startsWith(prefix) && !key.slice(prefix.length).includes('/'),
       )
       if (children.length > 0) {
-        return json(
+        const listing = json(
           children.map((child) => ({
             type: 'file',
             name: child.slice(prefix.length),
@@ -249,6 +250,8 @@ class FakeGitHub {
             sha: this.shas.get(child) ?? 'sha-0',
           })),
         )
+        await this.afterList?.()
+        return listing
       }
       return new Response('not found', { status: 404 })
     }
@@ -776,6 +779,70 @@ describe('incremental loading', () => {
     assert.deepEqual(api.notModified, ['todo.json'])
     assert.deepEqual(second.getSnapshot().tags, [])
     assert.equal(second.getSnapshot().todos, after.todos)
+  })
+
+  it('coalesces other tabs’ saves during a stale directory read without losing a draft', async () => {
+    const { session: writer, api } = await unlockedSession()
+    const memo = writer.add('第一版')
+    await writer.save()
+    const client = reader(new MemoryCacheArea())
+    await client.unlock('pw')
+    await client.drafts.put('memo:' + memo.id, { value: '本地草稿', base: memo.content })
+    api.reads.length = 0
+    api.afterList = async () => {
+      api.afterList = undefined
+      writer.edit(memo.id, '第二版')
+      await writer.save()
+      client.drafts.onRemoteSave?.()
+      writer.edit(memo.id, '第三版')
+      await writer.save()
+      client.drafts.onRemoteSave?.()
+      client.drafts.onRemoteSave?.()
+    }
+    await client.checkSync(true)
+    assert.equal(api.reads.filter(path => path === 'data').length, 2)
+    assert.equal(client.getSnapshot().memos[0]?.content, '第三版')
+    assert.equal(client.drafts.get('memo:' + memo.id)?.value, '本地草稿')
+    assert.equal(client.getSnapshot().syncing, false)
+  })
+
+  it('coalesces notifications during a write and checks once after it finishes', async () => {
+    const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
+    session.add('保存时收到通知')
+    api.reads.length = 0
+    let release!: () => void
+    api.pause = new Promise(resolve => { release = resolve })
+    const saving = session.save()
+    assert.equal(session.getSnapshot().saving, true)
+    session.drafts.onRemoteSave?.()
+    session.drafts.onRemoteSave?.()
+    assert.equal(api.reads.includes('data'), false)
+    release()
+    await saving
+    assert.equal(api.reads.filter(path => path === 'data').length, 1)
+    assert.equal(session.getSnapshot().saving, false)
+    assert.equal(session.getSnapshot().memos[0]?.content, '保存时收到通知')
+  })
+
+  it('ignores focus during a check and discards queued checks on failure or lock', async () => {
+    const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
+    session.add('已保存')
+    await session.save()
+    for (const action of ['focus', 'failure', 'lock']) {
+      api.reads.length = 0
+      api.afterList = async () => {
+        api.afterList = undefined
+        if (action === 'focus') return session.checkSync()
+        session.drafts.onRemoteSave?.()
+        if (action === 'lock') await session.lock()
+        else throw readTimeout()
+      }
+      await session.checkSync(true)
+      assert.equal(api.reads.filter(path => path === 'data').length, 1, action)
+      if (action === 'failure') assert.ok(session.getSnapshot().retryAt)
+    }
+    assert.equal(session.getSnapshot().status, 'locked')
+    assert.equal(session.getSnapshot().memos.length, 0)
   })
 
   it('updates from a shared warm cache even if another tab already fetched the new SHA', async () => {
