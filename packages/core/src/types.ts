@@ -47,10 +47,9 @@ export interface VaultHeader {
 }
 
 /**
- * One month of memos, sealed as a single blob.
+ * One month of memos, sealed as a single blob (v1 and reassembled v2).
  *
- * Larger envelopes are split across multiple transport files. This shape is
- * always the complete ciphertext that the vault authenticates.
+ * The independently sealed groups in v3 use a separate, authenticated index.
  */
 export interface Shard {
   /** Format version. */

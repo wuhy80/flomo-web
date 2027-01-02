@@ -8,8 +8,8 @@
  * vault.json          KDF params + a sealed known plaintext — safe to publish
  * todo.json           the TODO checklist, sealed under the vault key
  * data/2025-06.json   one month of memos, sealed under the vault key
- * data/2025-07.json   first chunk and index when the sealed month exceeds 1 MB
- * data/parts/2025-07/<revision>/1.part   remaining ciphertext
+ * data/2025-07.json   v2 split envelope or v3 authenticated group index
+ * data/parts/2025-07/<revision>/0.part   immutable encrypted groups and pieces
  * ```
  *
  * `vault.json` holds no secrets. The salt and iteration count are public by
@@ -41,7 +41,7 @@ import {
   CHECK_PLAINTEXT,
 } from './crypto.ts'
 import { GitHubConflictError, GitHubError, type GitHubDirEntry, type GitHubFile } from './github.ts'
-import { DATA_DIR, VaultHeaderError, archiveParts, monthRevision, readMonth, retireParts, writeMonth, type MonthRevision } from './shard-storage.ts'
+import { DATA_DIR, VaultHeaderError, archiveParts, openMonth, readMonth, retireParts, writeMonth, type MonthRevision } from './shard-storage.ts'
 import { EXTERNAL_MEDIA_PREFIX, isExternalMediaRef } from './r2.ts'
 import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, collectCompleted, flattenTodos, insertAfterTodoAt, reopenAncestors, TODO_FILE, updateTodoAt } from './todos.ts'
@@ -50,7 +50,7 @@ import type { TodoDocument } from './todos.ts'
 import { dayOf, monthOf } from './time.ts'
 import { archivedMediaName, mapMemoImages, storedImage, type ArchiveWriter } from './archive.ts'
 import { TAGS_FILE, deleteTag, normaliseTagName, parseTags, tagKey, tagNameProblem } from './tags.ts'
-import type { Memo, Shard, ShardIndex, Todo, TodoPatch, VaultHeader } from './types.ts'
+import type { Memo, ShardIndex, Todo, TodoPatch, VaultHeader } from './types.ts'
 
 export interface VaultChanges {
   memos: { id: string; before: Memo | null; after: Memo | null }[]
@@ -156,7 +156,7 @@ export async function readVaultFiles(
     const entry = files[month]!
     const previous = cached?.months[month]
     const hit = !!entry.sha && previous?.sha === entry.sha
-    const file = hit ? previous : await readMonth(store, month)
+    const file = hit ? previous : await readMonth(store, month, previous)
     if (!file) throw new VaultHeaderError(`分片 ${entry.name} 已变更，请重新同步。`)
     if (hit) hits++
     progress?.(++done, months.length, hits)
@@ -242,27 +242,6 @@ function parseHeader(text: string): VaultHeader {
     kdf: candidate.kdf,
     check: candidate.check,
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
-  }
-}
-
-/**
- * Parse and validate a shard payload.
- * @param text - the raw file text.
- * @param month - the month the filename implies.
- * @returns the validated shard.
- */
-function parseShard(text: string, month: string): Shard & { partShas?: unknown } {
-  const parsed = JSON.parse(text) as Partial<Shard> & { partShas?: unknown }
-  if (parsed.v !== 1 || typeof parsed.iv !== 'string' || typeof parsed.ct !== 'string') {
-    throw new VaultHeaderError(`分片 ${month}.json 结构无法识别。`)
-  }
-  return {
-    v: 1,
-    month,
-    iv: parsed.iv,
-    ct: parsed.ct,
-    partShas: parsed.partShas,
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
   }
 }
 
@@ -615,6 +594,8 @@ export class FlomoVault {
     return this.loadFiles(await readVaultFiles(this.store, undefined, progress))
   }
 
+  pendingMemoIds(): string[] { return [...this.originals.keys()] }
+
   /** Only modified records and their common ancestors go into the encrypted local queue. */
   pendingChanges(): VaultChanges {
     return {
@@ -722,12 +703,9 @@ export class FlomoVault {
         progress?.(++done, months.length, 0)
         return { month, revision: confirmed }
       }
-      const shard = parseShard(file.text, month)
-      const plain = await openSealed(this.key, shard)
-      const memos = JSON.parse(plain) as Memo[]
-      if (!Array.isArray(memos)) throw new VaultHeaderError('分片内容无法识别。')
+      const revision = await openMonth(this.key, month, file, confirmed || undefined)
       progress?.(++done, months.length, 0)
-      return { month, revision: { ...monthRevision(file.sha, shard), memos } }
+      return { month, revision }
     })
 
     const keepTasks = preserveChanges && (files.todo ? !!files.todo.sha && files.todo.sha === this.todoSha : this.todoSha === null)
@@ -908,25 +886,44 @@ export class FlomoVault {
    * @throws when the backing store cannot hold blobs.
    */
   async addImage(bytes: Uint8Array, mime: string, day?: string): Promise<string> {
+    const { ref, payload } = await this.prepareAttachment(bytes, mime, day)
+    return this.uploadAttachment(ref, payload)
+  }
+
+  /** Assign the final name before going online so saved Markdown and local
+   * drafts can share the same reference during a retry or after a restart. */
+  async prepareAttachment(bytes: Uint8Array, mime: string, day?: string) {
     const sealed = await sealBytes(this.key, bytes)
-    const name = `${bytesToBase64(randomBytes(6)).replace(/[+/=]/g, '').slice(0, 10)}.jpg`
+    const name = Array.from(randomBytes(12), byte => byte.toString(16).padStart(2, '0')).join('') + '.jpg'
     const dayKey = day ?? dayOf(new Date().toISOString())
     const payload = new TextEncoder().encode(
       JSON.stringify({ v: 1, mime, iv: sealed.iv, ct: sealed.ct }),
     )
-    // Object storage first when the reader opted into it: the repository then
-    // keeps only the ref, which is what stops a screenshot habit from growing
-    // the Git history without bound.
-    if (this.externalMedia !== null) {
-      return await this.externalMedia.put(dayKey, name, payload)
+    const ref = (this.externalMedia ? EXTERNAL_MEDIA_PREFIX : '') + dayKey + '/' + name
+    return { ref, payload }
+  }
+
+  async uploadAttachment(ref: string, payload: Uint8Array): Promise<string> {
+    const external = isExternalMediaRef(ref)
+    const path = external ? ref.slice(EXTERNAL_MEDIA_PREFIX.length) : ref
+    if (!/^\d{4}-\d{2}-\d{2}\/[\w-]+\.jpg$/.test(path)) throw new VaultHeaderError('图片引用不合法。')
+    if (external) {
+      if (!this.externalMedia) throw new VaultHeaderError('上传这张图片需要原来的对象存储配置。')
+      return this.externalMedia.put(path.slice(0, 10), path.slice(11), payload)
     }
     if (this.store.writeBlob === undefined) {
       throw new Error('当前存储不支持图片。')
     }
-    await this.store.writeBlob(`${MEDIA_DIR}/${dayKey}/${name}`, payload, {
-      message: `flomo: media ${dayKey}/${name}`,
-    })
-    return `${dayKey}/${name}`
+    try {
+      await this.store.writeBlob(`${MEDIA_DIR}/${path}`, payload, { message: `flomo: media ${path}` })
+    } catch (error) {
+      // The earlier PUT may have reached GitHub even if its response was lost.
+      if (!(error instanceof GitHubConflictError) || !this.store.readBlob) throw error
+      const found = await this.store.readBlob(`${MEDIA_DIR}/${path}`)
+      if (!found || found.bytes.length !== payload.length ||
+          !found.bytes.every((v, i) => v === payload[i])) throw error
+    }
+    return ref
   }
 
   /**
@@ -1008,7 +1005,7 @@ export class FlomoVault {
 
   /** Build an independent repository snapshot without saving to the live store.
    * Reuse the normal shard writer and validate each attachment before including it. */
-  async backup({ write, progress, signal }: ArchiveWriter) {
+  async backup({ write, progress, signal }: ArchiveWriter, localImage?: (ref: string) => Promise<Uint8Array | undefined>) {
     const encode = (text: string) => new TextEncoder().encode(text)
     const copy = new FlomoVault({
       readText: async () => null, listDir: async () => [],
@@ -1041,7 +1038,7 @@ export class FlomoVault {
     progress(0, paths.size)
     for (const [ref, to] of paths) {
       signal.throwIfAborted()
-      const { bytes } = await this.readStoredPayload(ref)
+      const bytes = await localImage?.(ref) ?? (await this.readStoredPayload(ref)).bytes
       await this.openImagePayload(bytes)
       signal.throwIfAborted()
       write(MEDIA_DIR + '/' + to, bytes)
@@ -1747,15 +1744,7 @@ export class FlomoVault {
       inMonth.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
       revision = this.dirty.get(month)
       uploaded = inMonth
-      const body = await seal(this.key, JSON.stringify(inMonth))
-      const shard: Shard = {
-        v: 1,
-        month,
-        iv: body.iv,
-        ct: body.ct,
-        updatedAt: new Date().toISOString(),
-      }
-      return writeMonth(this.store, shard, this.shardRevisions.get(month))
+      return writeMonth(this.store, this.key, month, inMonth, this.shardRevisions.get(month))
     }
     const path = `${DATA_DIR}/${month}.json`
     let savedRevision: MonthRevision
@@ -1796,16 +1785,15 @@ export class FlomoVault {
    * @param month - the shard month.
    */
   private async mergeRemoteShard(month: string): Promise<void> {
-    const file = await readMonth(this.store, month)
+    const previous = this.shardRevisions.get(month)
+    const file = await readMonth(this.store, month, previous)
     if (!file) {
       // Gone from the repository altogether: the retry recreates it.
       this.shardRevisions.delete(month)
       return
     }
-    const shard = parseShard(file.text, month)
-    const plain = await openSealed(this.key, shard)
-    const remote = JSON.parse(plain) as Memo[]
-    if (!Array.isArray(remote)) throw new VaultHeaderError('分片内容无法识别。')
+    const revision = await openMonth(this.key, month, file, previous)
+    const remote = revision.memos
     const pending = this.pendingChanges().memos.filter(({ before, after }) =>
       (before || after) && monthOf((before ?? after)!.createdAt) === month)
     for (const [id, memo] of this.memos) {
@@ -1816,7 +1804,7 @@ export class FlomoVault {
       if (monthOf(memo.createdAt) === month) this.memos.set(memo.id, memo)
     }
     this.applyChanges({ memos: pending })
-    this.shardRevisions.set(month, { ...monthRevision(file.sha, shard), memos: remote })
+    this.shardRevisions.set(month, revision)
   }
 
   /**

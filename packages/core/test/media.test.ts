@@ -35,6 +35,29 @@ function fakeMedia(): ExternalMediaStore & { puts: Array<{ day: string; name: st
 }
 
 describe('images without a bucket', () => {
+  it('can retry a lost acknowledgement, but refuses to overwrite other bytes', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const { ref, payload } = await vault.prepareAttachment(new Uint8Array([12]), 'image/png')
+    assert.equal(store.raw('media/' + ref), undefined)
+    assert.equal(await vault.uploadAttachment(ref, payload), ref)
+    assert.equal(await vault.uploadAttachment(ref, payload), ref)
+    await assert.rejects(vault.uploadAttachment(ref, new Uint8Array([13])), /已存在/)
+    assert.deepEqual([...(await vault.readImage(ref)).bytes], [12])
+  })
+
+  it('can back up a note with an image that is still in the local queue', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const { ref, payload } = await vault.prepareAttachment(new Uint8Array([12]), 'image/png')
+    vault.add('离线草稿\n![图](' + ref + ')')
+    const files = new Map<string, Uint8Array>()
+    await vault.backup({ signal: new AbortController().signal, progress() {},
+      write(path, bytes) { files.set(path, bytes) } }, async name => name === ref ? payload : undefined)
+    assert.deepEqual(files.get('media/' + ref), payload)
+    assert.equal(store.raw('media/' + ref), undefined)
+  })
+
   it('files the ciphertext in the repository and reads it back', async () => {
     const store = new MemoryStore()
     const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
@@ -51,6 +74,24 @@ describe('images without a bucket', () => {
 })
 
 describe('images with a bucket', () => {
+  it('keeps the original storage destination when an offline image is retried', async () => {
+    const store = new MemoryStore()
+    const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
+    const media = fakeMedia()
+    const repoImage = await vault.prepareAttachment(new Uint8Array([1]), 'image/png')
+    vault.attachMediaStore(media)
+    const bucketImage = await vault.prepareAttachment(new Uint8Array([2]), 'image/png')
+    await vault.uploadAttachment(repoImage.ref, repoImage.payload)
+    assert.equal(media.puts.length, 0)
+    vault.attachMediaStore(null)
+    await assert.rejects(vault.uploadAttachment(bucketImage.ref, bucketImage.payload), /对象存储/)
+    vault.attachMediaStore(media)
+    assert.equal(await vault.uploadAttachment(bucketImage.ref, bucketImage.payload), bucketImage.ref)
+    assert.equal(media.puts.length, 1)
+    assert.deepEqual([...(await vault.readImage(bucketImage.ref)).bytes], [2])
+    assert.deepEqual([...(await vault.readImage(repoImage.ref)).bytes], [1])
+  })
+
   it('uploads the sealed payload and returns a r2/ ref', async () => {
     const store = new MemoryStore()
     const { vault } = await FlomoVault.create(store, PASSWORD, FAST)
