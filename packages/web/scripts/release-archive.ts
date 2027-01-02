@@ -1,9 +1,18 @@
 import type { DailyRelease } from '../../ui/src/ReleaseNotes.tsx'
 
-// First second after the last curated change (b710a9d). A time boundary also
+// First second after the last curated change (7fcd8e8). A time boundary also
 // works in forks that imported the source without the original commit IDs.
-export const collectFrom = '2027-01-01T21:42:42+08:00'
+export const collectFrom = '2027-01-02T10:03:12+08:00'
 export const archive: DailyRelease[] = [
+  { day: '2027-01-02', changes: [
+    ['新增', '按 Ctrl/Cmd + O 快速切换笔记，或从侧栏查看最近访问。顶部标签可以切换多篇笔记，回来时继续在上次的位置编辑。'],
+    ['新增', '在笔记详情页按住 Shift 点击双链，可分栏阅读另一篇笔记。手机上下排列，点「切换到主栏」就能编辑参考笔记。'],
+    ['优化', '笔记和日记停笔约 2 秒后自动存入本机，约 15 秒后合并上传。按 Ctrl/Cmd + S 可立即保存，点标题旁的云朵可查看状态或同步。'],
+    ['新增', '切回窗口或恢复联网时自动核对云端更新。同一篇笔记出现两份改动时，点「对比处理」可合并正文或保留两份。'],
+    ['优化', '本机历史按日期分组，每篇最多保留 50 版，全部笔记共用 20 MB。历史和离线待同步内容加密保存在本机。'],
+    ['优化', '长篇 Markdown 优先重新解析受影响的段落，滚动时按需显示列表和引用。全文搜索和双链在后台准备索引。'],
+    ['优化', '超过 1 MB 的月度密文会自动拆分。旧客户端无法读取拆分后的月份，请更新使用同一笔记库的所有网页和插件。'],
+  ] },
   { day: '2027-01-01', changes: [
     ['新增', '解锁后可以直接编辑本机已有的笔记。断网时改动会加密保存在本机，联网后自动同步。两台设备同时改写正文时会保留两份。'],
     ['新增', '编辑已有笔记时，停笔 2 秒自动保存，可在设置中关闭。快速记录仍需点「发送」。重新打开时可回到上次编辑的笔记和光标位置。'],
