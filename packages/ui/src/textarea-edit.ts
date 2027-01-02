@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from 'react'
 import { formatActions, formatKey, markdownKeys } from './markdown-keys.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
+import { textareaHistory } from './editor-undo.ts'
 import { pairEdit } from './smart-edit.ts'
 
 import { continueListOnEnter, indentLines, moveLines } from './format-tools.ts'
@@ -32,6 +33,9 @@ export function applyTextareaEdit(
       end--
       nextEnd--
     }
+    // Keep the user's selection, not the minimal replacement range. This
+    // also covers webviews where insertText won't dispatch an input event.
+    textareaHistory.get(field)?.replace({ value: next, start: caret, end: selectionEnd, direction: selectionDirection })
     field.setSelectionRange(start, end)
     field.ownerDocument.execCommand?.('insertText', false, next.slice(start, nextEnd))
     // Some webviews don't support insertText or an empty replacement.

@@ -3,6 +3,7 @@ import type * as React from 'react'
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { EditorDrafts } from './editor-drafts.ts'
+import { textareaHistory } from './editor-undo.ts'
 import { keyTitle, markdownKeys } from './markdown-keys.ts'
 import type { FormatTools } from './format-tools.ts'
 import { defaultTools, directTools, menuPosition, menuWidth, toolbarLabels, toolbarOrder, toolbarPreference, type ToolbarTool } from './toolbar.ts'
@@ -17,11 +18,13 @@ export interface FormatToolsBarProps {
 
 const desktopTools: ToolbarTool[] = ['tag', 'image', 'format', 'ul', 'ol', 'task', 'outdent', 'indent', 'mention', 'table', 'undo', 'redo']
 
-/** The native editor already owns undo history, including paste and formatting. */
 function history(field: HTMLTextAreaElement | null | undefined, action: 'undo' | 'redo') {
   if (!field?.isConnected || field.readOnly || field.disabled) return
   field.focus({ preventScroll: true })
-  if (field.ownerDocument.activeElement === field) field.ownerDocument.execCommand?.(action)
+  if (field.ownerDocument.activeElement !== field) return
+  const timeline = textareaHistory.get(field)
+  if (timeline) timeline.move(action === 'redo')
+  else field.ownerDocument.execCommand?.(action)
 }
 
 type Menu = 'format' | 'more'

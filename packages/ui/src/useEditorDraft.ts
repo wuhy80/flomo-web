@@ -90,6 +90,7 @@ export function useEditorDraft(
   }, [])
 
   const reset = useCallback(() => {
+    drafts?.undo.drop(slot)
     drafts?.abandon(slot)
     base.current = initial
     display(initial)

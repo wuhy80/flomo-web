@@ -703,6 +703,35 @@ describe('incremental loading', () => {
     assert.equal(before, session.getSnapshot().memos, 'no rerender of the feed for unchanged content')
   })
 
+  it('restores grouped months offline and only transfers the edited group across devices', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const text = '长文'.repeat(33_000)
+    const one = session.add('甲' + text)
+    const two = session.add('乙' + text)
+    await session.save()
+    const second = reader(new MemoryCacheArea())
+    await second.refresh()
+    await second.unlock('pw')
+    const offline = reader(cache)
+    api.offline = true
+    await offline.refresh()
+    await offline.unlock('pw')
+    assert.equal(offline.getSnapshot().memos.length, 2)
+    offline.edit(one.id, '改' + text)
+    assert.deepEqual(offline.getSnapshot().pendingMemoIds, [one.id])
+    api.offline = false
+    const start = api.writes.length
+    await offline.retrySync()
+    assert.deepEqual(offline.getSnapshot().pendingMemoIds, [])
+    assert.equal(api.writes.slice(start).filter(p => p.startsWith('data/parts/')).length, 1)
+    api.reads.length = 0
+    await second.checkSync(true)
+    assert.equal(api.reads.filter(p => p.startsWith('data/parts/')).length, 1)
+    assert.equal(second.getSnapshot().memos.find(m => m.id === one.id)?.content.charAt(0), '改')
+    assert.equal(second.getSnapshot().memos.find(m => m.id === two.id)?.content.charAt(0), '乙')
+  })
+
   it('opens a large split month from the local cache offline and updates it online', async () => {
     const cache = new MemoryCacheArea()
     const { session, api } = await unlockedSession(60_000, cache)
@@ -780,6 +809,21 @@ describe('incremental loading', () => {
     assert.equal(api.writes.length, before + 4)
     assert.equal(session.getSnapshot().memos[0]?.content, '后续56', 'deadline captures input after the brief pause')
     assert.equal(session.getSnapshot().pendingSync, false)
+  })
+
+  it('prompts before disconnect even if a draft has no queued cloud write', async () => {
+    const cache = new MemoryCacheArea()
+    const { session } = await unlockedSession(60_000, cache)
+    assert.equal(await session.hasLocalEdits(), false)
+    session.drafts.backup('capture', { value: '未发送的记录', base: '' })
+    assert.equal(session.getSnapshot().pendingSync, false)
+    assert.equal(await session.hasLocalEdits(), true)
+    await session.lock()
+    assert.equal(session.getSnapshot().status, 'locked')
+    assert.equal(await session.hasLocalEdits(), true)
+    session.clearCache()
+    assert.equal(await session.hasLocalEdits(), false)
+    session.dispose()
   })
 
   it('reads the header once, reuses authenticated months and updates only after a full sync', async () => {

@@ -31,6 +31,7 @@ import {
 } from '@flomo/core'
 import type { ArchiveWriter, CacheArea, ExternalMediaStore, GitHubFile, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
 
+import { PendingImages } from './pending-images.ts'
 import { PendingEdits } from './pending-edits.ts'
 import { clearTrust, loadTrust, rememberUnlock } from './device-trust.ts'
 import { VaultCache, type CachedVault } from './vault-cache.ts'
@@ -107,6 +108,7 @@ export class GitHubVaultSession implements FlomoSession {
   private probe?: { header: GitHubFile; at: number }
   private generation = 0
   private readonly pending?: PendingEdits
+  private readonly attachments?: PendingImages
   private unverified = false
   private restoreWarning = ''
   private readonly images = new Map<string, Promise<{ bytes: Uint8Array; mime: string }>>()
@@ -141,7 +143,8 @@ export class GitHubVaultSession implements FlomoSession {
    */
   constructor(options: GitHubSessionOptions) {
     this.repository = `${options.owner}/${options.repo}`
-    this.drafts = new EditorDrafts(options.cache, `${this.repository}@${options.branch ?? ''}`)
+    const scope = this.repository + '@' + (options.branch ?? '')
+    this.drafts = new EditorDrafts(options.cache, scope)
 
     const connect = (token: string) => new GitHubContentsStore({
       token,
@@ -153,7 +156,8 @@ export class GitHubVaultSession implements FlomoSession {
     let inner = connect(options.token)
     if (options.cache) {
       this.cache = new VaultCache(options.cache, this.repository, options.branch)
-      this.pending = new PendingEdits(options.cache, this.repository + '@' + (options.branch ?? ''))
+      this.pending = new PendingEdits(options.cache, scope)
+      this.attachments = new PendingImages(scope)
     }
     // Only acknowledged PUTs update the encrypted snapshot. Optimistic write
     // preconditions always come from the vault that supplied the edited text.
@@ -171,6 +175,12 @@ export class GitHubVaultSession implements FlomoSession {
       deleteText: (...args) => inner.deleteText(...args),
       writeText: async (path, text, options) => {
         const generation = this.generation
+        // An attachment can arrive while a preceding revision is flushing.
+        if (this.attachments?.count && /^data\/\d{4}-\d{2}\.json$/.test(path)) {
+          const vault = this.vault
+          if (!vault) throw Error('保险库尚未解锁。')
+          await this.flushImages(vault)
+        }
         const sha = await inner.writeText(path, text, options)
         if (generation === this.generation && this.cache) {
           const file = { text: options.cacheText ?? text, sha }
@@ -199,7 +209,9 @@ export class GitHubVaultSession implements FlomoSession {
 
   /** Includes work that has not been decrypted yet, e.g. on the lock screen. */
   async hasLocalEdits(): Promise<boolean> {
-    return !!this.vault?.hasPendingWrites || !!await this.pending?.hasStoredEdits().catch(() => true)
+    return this.drafts.hasLocalDrafts() || !!this.vault?.hasPendingWrites ||
+      !!await this.pending?.hasStoredEdits().catch(() => true) ||
+      !!await this.attachments?.hasStored().catch(() => true)
   }
 
   /**
@@ -212,7 +224,7 @@ export class GitHubVaultSession implements FlomoSession {
    */
   private async adopt(vault: FlomoVault, generation = this.generation): Promise<void> {
     vault.attachMediaStore(this.media)
-    const complete = await this.pending?.restore(vault)
+    const [complete] = await Promise.all([this.pending?.restore(vault), this.attachments?.restore()])
     if (generation !== this.generation) return
     this.restoreWarning = complete === false ? '有待同步的本机副本无法解密，已保留原始密文。请核对保险库。' : ''
     await this.drafts.load(vault, vault.all())
@@ -240,6 +252,7 @@ export class GitHubVaultSession implements FlomoSession {
     this.drafts.clear()
     this.cancelAutoSave()
     this.pending?.clear()
+    this.attachments?.clear()
     this.pendingSaves = 0
     this.generation++
     this.vault = null
@@ -300,7 +313,8 @@ export class GitHubVaultSession implements FlomoSession {
       }
     }
     const todos: Todo[] = vault ? vault.todos() : []
-    this.update({ memos, tags, todos, pendingSync: !!vault?.hasPendingWrites,
+    this.update({ memos, tags, todos, pendingSync: !!vault?.hasPendingWrites || !!this.attachments?.count,
+      pendingImages: this.attachments?.count ?? 0, pendingMemoIds: vault?.pendingMemoIds() ?? [],
       conflictCopies: vault?.conflictCopies ?? 0, todoTrash: vault?.todoTrash() ?? [],
       canUndoTodos: vault?.canUndoTodos ?? false, trashed: vault?.trashed() ?? [], ...patch })
   }
@@ -309,6 +323,7 @@ export class GitHubVaultSession implements FlomoSession {
   async refresh(): Promise<void> {
     if (this.vault?.hasPendingWrites || this.pendingSaves) return
     const generation = ++this.generation
+    this.attachments?.close()
     this.drafts.close()
     this.vault = null
     this.probe = undefined
@@ -417,11 +432,12 @@ export class GitHubVaultSession implements FlomoSession {
       const { header } = result
       if (!header || (cached && cached.header.text !== header.text)) {
         clearTrust()
-        if (local?.hasPendingWrites) {
+        if (local && (local.hasPendingWrites || this.attachments?.count || this.drafts.hasLocalDrafts())) {
           this.update({ syncing: false, syncIssue: '云端保险库已移除或更换。为避免跨库写入，已暂停同步，请先备份本机笔记。', progress: '' })
           return
         }
         this.vault = null
+        this.attachments?.close()
         this.drafts.close()
       }
       if (!header) {
@@ -489,7 +505,7 @@ export class GitHubVaultSession implements FlomoSession {
       this.lastCheck = syncedAt
       if (local) this.update(patch)
       else this.syncFromVault(patch)
-      if (vault.hasPendingWrites) await this.save()
+      if (vault.hasPendingWrites || this.attachments?.count) await this.save()
       else this.drafts.saved()
     } catch (error) {
       if (!current()) return
@@ -575,6 +591,7 @@ export class GitHubVaultSession implements FlomoSession {
     this.cancelAutoSave()
     this.images.clear()
     this.vault = null
+    this.attachments?.close()
     this.drafts.close()
     this.syncFromVault({ localSaving: false, status: 'probing', saving: false, syncing: false, syncIssue: '', localIssue: '',
       recoveryCode: null, error: null, authFailed: false, progress: '', lastSavedAt: null, startup: undefined })
@@ -622,7 +639,7 @@ export class GitHubVaultSession implements FlomoSession {
   ): Promise<{ migrated: number; failed: number }> {
     const vault = this.vault
     if (vault === null) throw new Error('请先解锁保险库。')
-    if (this.unverified) throw new Error('请在同步完成后迁移图片。')
+    if (this.unverified || this.attachments?.count) throw new Error('请在同步完成后迁移图片。')
     if (this.media === null) throw new Error('还没有配置对象存储。')
 
     const refs = vault.imageRefs().filter((ref) => !isExternalMediaRef(ref))
@@ -667,7 +684,7 @@ export class GitHubVaultSession implements FlomoSession {
     const vault = this.vault
     if (vault === null) throw new Error('请先解锁保险库。')
 
-    if (this.unverified) throw new Error('请在同步完成后压缩图片。')
+    if (this.unverified || this.attachments?.count) throw new Error('请在同步完成后压缩图片。')
     const refs = vault.imageRefs()
     let compressed = 0
     let skipped = 0
@@ -800,19 +817,54 @@ export class GitHubVaultSession implements FlomoSession {
 
   /** {@inheritDoc FlomoSession.addImage} */
   async addImage(bytes: Uint8Array, mime: string): Promise<string> {
-    if (!this.vault) throw new Error('保险库尚未解锁。')
-    if (this.unverified) throw new Error('上传图片需要联网，请在同步完成后重试。')
-    // Uploaded eagerly rather than through the dirty-shard path: media lives in
-    // its own day directory, and a paste should be in the repository before the
-    // memo that references it can be saved.
-    return this.vault.addImage(bytes, mime)
+    const vault = this.vault
+    if (!vault) throw new Error('保险库尚未解锁。')
+    const { ref, payload } = await vault.prepareAttachment(bytes, mime)
+    if (vault !== this.vault) throw Error('笔记库已关闭。')
+    if (!this.unverified && this.attachments && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.unverified = true
+      this.update({ offline: true })
+    }
+    if (!this.unverified) {
+      try {
+        const uploaded = await vault.uploadAttachment(ref, payload)
+        if (vault !== this.vault) throw Error('笔记库已关闭。')
+        void this.cache?.putImage(uploaded, payload)
+        return uploaded
+      } catch (error) {
+        if (!this.attachments || vault !== this.vault ||
+          !(isOffline(error) || (error instanceof GitHubError && error.status >= 500))) throw error
+        this.unverified = true
+        this.update({ offline: isOffline(error), syncIssue: describeError(error) })
+      }
+    }
+    if (!this.attachments) throw Error('上传图片需要联网，请在同步完成后重试。')
+    // Never expose a reference to the editor until the local transaction commits.
+    try { await this.attachments.put(vault, ref, payload) }
+    catch { throw Error('暂时无法保存离线图片。请检查本机存储空间或联网后重新插入。') }
+    if (vault !== this.vault) throw Error('笔记库已关闭。')
+    this.update({ pendingSync: true, pendingImages: this.attachments.count })
+    if (!this.unverified) void this.save()
+    return ref
+  }
+
+  private async flushImages(vault: FlomoVault) {
+    if (this.unverified) throw Error('请先核对云端版本。')
+    await this.attachments?.flush(vault, async (ref, bytes) => this.cache?.putImage(ref, bytes))
+    if (this.vault !== vault || this.unverified) throw Error('同步状态已变化。')
   }
 
   async backup(writer: ArchiveWriter) {
     const vault = this.vault
     if (!vault) throw new Error('保险库尚未解锁。')
     const stars = this.drafts.preference<Bookmark[]>('node-stars', [])
-    await vault.backup(writer)
+    await vault.backup(writer, async ref => {
+      const waiting = await this.attachments?.read(vault, ref)
+      if (waiting) return waiting
+      // Online backups fetch the current remote bytes, even if an older
+      // version of a recompressed image remains in this device's cache.
+      return this.snapshot.offline ? await this.cache?.image(ref) ?? undefined : undefined
+    })
     if (stars.length) {
       const data = await vault.sealDraft('diary-bookmarks/v1', JSON.stringify(stars))
       writer.write('diary-bookmarks.json', new TextEncoder().encode(data))
@@ -847,6 +899,8 @@ export class GitHubVaultSession implements FlomoSession {
     const active = this.images.get(ref)
     if (active) return active
     const load = async () => {
+      const waiting = await this.attachments?.read(vault, ref)
+      if (waiting) return vault.openImagePayload(waiting)
       const payload = await this.cache?.image(ref)
       if (payload) {
         try { return await vault.openImagePayload(payload) } catch { /* Re-fetch corrupt data. */ }
@@ -883,6 +937,9 @@ export class GitHubVaultSession implements FlomoSession {
     this.mutate(vault => vault.resolveConflict(copy, original, content))
     if (original && content !== undefined) void this.drafts.rememberVersion(original.id, original.content)
     await this.save()
+    if (this.vault?.hasPendingWrites && (!this.pending || !await this.pending.ready)) {
+      throw Error('合并结果暂留在页面中，本机保存和同步均未成功。请先复制正文或重试同步。')
+    }
   }
 
   /** {@inheritDoc FlomoSession.remove} */
@@ -1062,7 +1119,7 @@ export class GitHubVaultSession implements FlomoSession {
     const vault = this.vault
     if (!vault) return
     this.cancelAutoSave()
-    if (!vault.hasPendingWrites) {
+    if (!vault.hasPendingWrites && !this.attachments?.count) {
       // e.g. the author only changed trailing whitespace. There's no PUT to await.
       this.drafts.saved()
       this.update({})
@@ -1077,14 +1134,17 @@ export class GitHubVaultSession implements FlomoSession {
     this.update({ saving: true })
     const revision = vault.remoteRevision
     try {
+      if (this.attachments?.count) await this.flushImages(vault)
       await vault.flush()
       if (vault !== this.vault) return
       this.persistEdits(vault)
       this.drafts.notifySaved()
       if (!vault.hasPendingWrites) this.drafts.saved()
       const patch = {
-        pendingSync: vault.hasPendingWrites,
-        error: null, syncIssue: '', offline: false, lastSyncAt: Date.now(),
+        pendingSync: vault.hasPendingWrites || !!this.attachments?.count, pendingImages: this.attachments?.count ?? 0,
+        pendingMemoIds: vault.pendingMemoIds(),
+        ...(!this.unverified && { error: null, syncIssue: '', offline: false }),
+        lastSyncAt: Date.now(),
         authFailed: false,
         lastSavedAt: new Date().toISOString(),
       }
@@ -1121,6 +1181,7 @@ export class GitHubVaultSession implements FlomoSession {
     this.vault = null
     this.cached = null
     this.cache?.close()
+    this.attachments?.close()
     this.drafts.close()
     this.cancelAutoSave()
     this.listeners.clear()

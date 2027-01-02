@@ -15,6 +15,12 @@ const previous = JSON.stringify(await seal(key, JSON.stringify({ slot: legacy, t
 const init = `(() => {
   if (!sessionStorage.historySeeded) {
     sessionStorage.historySeeded = 'yes'
+    // Leave another vault's two v1 stores intact when adding attachments.
+    const seed = indexedDB.open('flomo-sim-local', 1)
+    seed.onupgradeneeded = () => {
+      for (const store of ['history', 'pending']) seed.result.createObjectStore(store).put('other-vault', 'other')
+    }
+    seed.onsuccess = () => seed.result.close()
     localStorage.setItem(${JSON.stringify(legacy)}, ${JSON.stringify(previous)})
   }
   window.inspectLocal = (name, migrate = false) => new Promise((resolve, reject) => {
@@ -28,13 +34,22 @@ const init = `(() => {
       rows.onsuccess = () => {
         if (!migrate) return
         // Simulate a pending queue from a pre-IDB version.
-        keys.result.forEach((key, i) => localStorage.setItem(key, rows.result[i]))
-        store.clear()
+        keys.result.forEach((key, i) => {
+          if (key === 'other') return
+          localStorage.setItem(key, rows.result[i])
+          store.delete(key)
+        })
       }
-      tx.oncomplete = () => { db.close(); resolve(rows.result) }
+      tx.oncomplete = () => { db.close(); resolve(rows.result.filter(value => value !== 'other-vault')) }
       tx.onabort = () => reject(tx.error)
     }
   })
+  window.versionReads = 0
+  const read = IDBObjectStore.prototype.get
+  IDBObjectStore.prototype.get = function(key) {
+    if (this.name === 'history' && String(key).includes(':archive:')) window.versionReads++
+    return read.call(this, key)
+  }
   const serve = window.fetch
   window.fetch = (...args) => sessionStorage.offline ? Promise.reject(TypeError('Failed to fetch')) : serve(...args)
 })()`
@@ -52,17 +67,31 @@ async function reload() {
 try {
   await app.unlock()
   await waitFor('!!document.querySelector("[data-memo-id=story]")', 'long story')
+  const upgrade = await evaluate(`new Promise(resolve => {
+    const open = indexedDB.open('flomo-sim-local')
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction(['history', 'pending', 'attachments'])
+      const other = ['pending', 'history'].map(name => tx.objectStore(name).get('other'))
+      tx.oncomplete = () => { db.close(); resolve([db.version, ...other.map(req => req.result)]) }
+    }
+  })`)
+  assert.deepEqual(upgrade, [2, 'other-vault', 'other-vault'])
   await app.clickInMemo('长篇旧文', '编辑')
   await app.replaceText(field, '本机短稿')
   await waitFor('inspectLocal("pending").then(rows => rows.length === 1)', 'local commit')
   assert.equal(await evaluate('window.__flomoWrites.length'), 0)
+  await evaluate('window.versionReads = 0')
   await app.clickLabel('版本历史')
   await waitFor('document.querySelectorAll(".fl-history[open] option").length === 2', 'migrated and new history')
+  await waitFor('!!document.querySelector(".fl-history[open] .fl-version-diff pre")', 'selected version loaded')
+  assert.equal(await evaluate('window.versionReads'), 1)
   assert.equal(await evaluate('!!localStorage.getItem(' + JSON.stringify(legacy) + ')'), false)
   assert.equal(await evaluate('document.querySelector(".fl-history[open] .fl-version-diff pre").textContent.length'), memo.content.length)
   assert.equal(await evaluate('inspectLocal("history").then(rows => rows.length === 3 && !/长篇旧文|迁移的旧版本/.test(JSON.stringify(rows)))'), true)
   await evaluate('const select = document.querySelector(".fl-history[open] select"); select.value = "1"; select.dispatchEvent(new Event("change", { bubbles:true }))')
   await waitFor('document.querySelector(".fl-history[open] .fl-version-diff pre")?.textContent === "迁移的旧版本"', 'select history by date')
+  assert.equal(await evaluate('window.versionReads'), 2)
   await app.clickLabel('恢复此版本')
   await app.clickLabel('确认恢复到编辑器')
   await waitFor('document.querySelector(".fl-memo-edit textarea")?.value === "迁移的旧版本"', 'history restored to editor')
@@ -95,12 +124,33 @@ try {
   assert.deepEqual(diff, ['另一台的修改', '本机第三稿'])
   assert.equal(await evaluate('document.querySelector(".fl-conflict").scrollWidth <= document.querySelector(".fl-conflict").clientWidth'), true)
   await app.replaceText('.fl-conflict textarea', '合并了两边的笔记')
+  await app.clickLabel('关闭对比')
+  await waitFor('!document.querySelector(".fl-conflict[open]")', 'close merge dialog')
+  assert.equal(await evaluate('JSON.stringify(localStorage).includes("合并了两边")'), false)
+  await app.clickLabel('对比处理')
+  const resumed = 'document.querySelector(".fl-conflict[open] textarea")?.value === "合并了两边的笔记"'
+  await waitFor(resumed, 'merge draft restored on reopen')
+  await reload()
+  await app.clickLabel('对比处理')
+  await waitFor(resumed, 'merge draft restored after reload')
+  const slot = await evaluate('Object.keys(localStorage).find(key => key.includes(":merge:"))')
+  assert.ok(slot)
   await app.clickLabel('合并到原笔记')
   await waitFor('!document.body.innerText.includes("对比处理") && window.__flomoWrites.length === 4 && ' + done, 'merge saved')
   await reload()
   await waitFor('document.body.innerText.includes("合并了两边的笔记") || document.querySelector(".fl-memo-edit textarea")?.value === "合并了两边的笔记"', 'merged content after reload')
   assert.equal(await evaluate('document.body.innerText.includes("对比处理")'), false)
-  console.log('offline pending migration, conflict review after reload and durable merge passed')
+  assert.equal(await evaluate('Object.keys(localStorage).some(key => key.includes(":merge:"))'), false)
+  // On another device the copy has already been resolved. Keep the unsent merge as a separate note.
+  const other = JSON.stringify(await seal(key, JSON.stringify({ slot, text: JSON.stringify({ value: '另一份合并草稿', base: '' }) })))
+  await evaluate('localStorage.setItem(' + JSON.stringify(slot) + ',' + JSON.stringify(other) + ')')
+  await reload()
+  await waitFor('document.body.innerText.includes("草稿另存为笔记")', 'unsent orphaned merge')
+  await app.clickLabel('草稿另存为笔记')
+  await waitFor('!document.body.innerText.includes("草稿另存为笔记") && window.__flomoWrites.length === 5 && ' + done, 'recover orphan as note')
+  await reload()
+  assert.equal(await evaluate('Object.keys(localStorage).some(key => key.includes(":merge:"))'), false)
+  console.log('IndexedDB upgrade, offline pending migration, conflict draft reload, durable merge and orphan recovery passed')
 } finally {
   app.close()
 }

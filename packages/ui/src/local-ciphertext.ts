@@ -2,7 +2,7 @@
  * Private local data that must outlive a replaced GitHub snapshot. Only random
  * keys and encrypted values are stored here. The database is shared by tabs.
  */
-export type LocalStore = 'pending' | 'history'
+export type LocalStore = 'pending' | 'history' | 'attachments'
 let connection: Promise<IDBDatabase | null> | undefined
 
 export function localDatabase() {
@@ -11,11 +11,12 @@ export function localDatabase() {
     let failed = false
     const unavailable = () => { failed = true; resolve(null) }
     try {
-      const request = indexedDB.open('flomo-sim-local', 1)
+      const request = indexedDB.open('flomo-sim-local', 2)
       request.onerror = request.onblocked = unavailable
       request.onupgradeneeded = () => {
-        request.result.createObjectStore('pending')
-        request.result.createObjectStore('history')
+        for (const name of ['pending', 'history', 'attachments']) {
+          if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name)
+        }
       }
       request.onsuccess = () => {
         const db = request.result

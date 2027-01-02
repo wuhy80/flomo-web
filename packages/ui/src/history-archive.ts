@@ -2,6 +2,14 @@ import type { FlomoVault } from '@flomo/core'
 import type { Revision } from './editor-drafts.ts'
 import { localTransaction } from './local-ciphertext.ts'
 
+export interface VersionInfo {
+  id: string
+  time: number
+  key?: string
+  size?: number
+  // Legacy localStorage keeps all bodies inside one encrypted document.
+  text?: string
+}
 type RecordRef = Omit<Revision, 'text'> & { key: string; size: number }
 export type HistoryChange =
   | { kind: 'read'; id?: string }
@@ -19,7 +27,6 @@ export class HistoryArchive {
   private readonly db: IDBDatabase
   private readonly vault: Pick<FlomoVault, 'openDraft' | 'sealDraft'>
   private records: RecordRef[] = []
-  private loaded = new Map<string, string>()
 
   constructor(db: IDBDatabase, prefix: string, vault: HistoryArchive['vault']) {
     this.db = db
@@ -31,12 +38,15 @@ export class HistoryArchive {
     return { used: this.records.reduce((sum, ref) => sum + ref.size, 0), limit: archiveBudget }
   }
 
-  history(id: string): Revision[] {
-    return this.records.filter(r => r.id === id && this.loaded.has(r.key))
-      .map(({ id, time, key }) => ({ id, time, text: this.loaded.get(key)! }))
+  history(id: string): VersionInfo[] {
+    return this.records.filter(r => r.id === id)
   }
 
-  release() { this.loaded.clear() }
+  async versionText(item: VersionInfo): Promise<string> {
+    const ref = this.records.find(r => r.id === item.id && r.key === item.key)
+    if (!ref) throw Error('该版本已被清理，请重新选择。')
+    return this.body(ref)
+  }
 
   private async read(key: string) {
     let value: string | undefined
@@ -48,7 +58,9 @@ export class HistoryArchive {
   }
 
   private async body(ref: RecordRef) {
-    return this.loaded.get(ref.key) ?? this.vault.openDraft(ref.key, (await this.read(ref.key))!)
+    const data = await this.read(ref.key)
+    if (!data) throw Error('历史版本已不存在。')
+    return this.vault.openDraft(ref.key, data)
   }
 
   async run(change: HistoryChange, active: () => boolean) {
@@ -104,14 +116,7 @@ export class HistoryArchive {
         })
         if (!committed) continue
       }
-      if (change.kind === 'read' && change.id) {
-        const rows = refs.filter(r => r.id === change.id)
-        const bodies = await Promise.all(rows.map(async r => [r.key, await this.body(r)] as const))
-        if (!active()) return false
-        this.loaded = new Map(bodies)
-      } else {
-        for (const key of this.loaded.keys()) if (!keep.has(key)) this.loaded.delete(key)
-      }
+      if (!active()) return false
       this.records = refs
       return true
     }

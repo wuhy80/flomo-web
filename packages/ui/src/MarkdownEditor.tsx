@@ -19,6 +19,7 @@ import { ImageSizeContext } from './ImageSize.tsx'
 import { resizeImage } from './image-size.ts'
 import type { ImageChange } from './image-size.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
+import { useMarkdownUndo } from './useMarkdownUndo.ts'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import type { DiaryNavigation } from './DiaryTools.tsx'
 import type { FormatTools } from './format-tools.ts'
@@ -86,6 +87,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   const notes = useContext(NoteActionsContext)
   const wiki = useMemo(() => ({ memos: memos ?? [], memoId, open: actions.onLinkClick }), [memos, memoId, actions.onLinkClick])
   const slot = memoId ? 'memo:' + memoId : header.diary?.slot
+  useMarkdownUndo(field, drafts, slot, value, commit)
   const [last] = useState(() => slot && lastPosition(drafts, slot, value))
   const [chapters, setChapters] = useState(false)
   const [transfer, setTransfer] = useState<number>()

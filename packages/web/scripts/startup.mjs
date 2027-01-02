@@ -191,11 +191,16 @@ try {
 
   await evaluate('location.hash = "#view=settings"')
   await waitFor('document.querySelector("details")?.innerText.includes("启动详情")', 'startup stats')
+  await evaluate('window.disconnectWarnings = []; window.confirm = msg => { disconnectWarnings.push(msg); return false }')
+  await app.clickLabel('断开并清除本机凭据')
+  assert.equal(await evaluate('disconnectWarnings[0]?.includes("草稿") && !!localStorage.getItem("flomo-sim:config:v1")'), true)
+  await evaluate('window.confirm = () => true')
   await app.clickLabel('断开并清除本机凭据')
   await waitFor('!localStorage.getItem("flomo-sim:trust:v1")', 'forget trusted key')
   assert.deepEqual(await evaluate('cachedData()'), [[], [], []])
   assert.deepEqual(await evaluate('localValues("history")'), [])
   assert.deepEqual(await evaluate('localValues("pending")'), [])
+  assert.deepEqual(await evaluate('localValues("attachments")'), [])
   console.log('disconnect cleared cached ciphertext, encrypted history, pending data and device trust')
 } finally {
   app.close()

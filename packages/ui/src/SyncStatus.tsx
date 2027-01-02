@@ -47,6 +47,9 @@ export function syncLabel(state: SessionSnapshot) {
   if (state.localIssue) return '本机保存异常'
   if (state.localSaving) return '正在存入本机…'
   if (state.saving || state.syncing) return '同步中…'
+  if (state.pendingImages && (state.offline || !state.syncIssue && !state.error)) {
+    return '已存本机 · ' + state.pendingImages + ' 张图片待同步'
+  }
   if (state.pendingSync && state.offline) return '已存本机 · 离线'
   if (state.error || state.syncIssue && !state.offline) return '同步失败'
   if (state.pendingSync) return '已存本机 · 待同步'

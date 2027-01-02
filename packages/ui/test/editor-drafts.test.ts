@@ -22,6 +22,40 @@ describe('saved drafts', () => {
     return { area, vault, drafts, store }
   }
 
+  it('protects uncommitted text in memory and on the lock screen, but ignores preferences', async () => {
+    const { area, vault, drafts } = await setup()
+    await drafts.savePreference('template', '偏好')
+    await drafts.rememberVersion('test', '旧文章')
+    assert.equal(drafts.hasLocalDrafts(), false)
+    for (const slot of ['capture', 'memo:n', 'diary:day', 'merge:copy']) {
+      drafts.backup(slot, entry)
+      assert.equal(drafts.hasLocalDrafts(), true)
+      drafts.flushBackups()
+      await drafts.drain()
+      drafts.close()
+      assert.equal(drafts.hasLocalDrafts(), true)
+      assert.equal(new EditorDrafts(area, 'other').hasLocalDrafts(), false)
+      await drafts.load(vault, [])
+      if (slot === 'merge:copy') assert.equal(drafts.mergeDrafts()[0]?.[1].value, entry.value)
+      drafts.discard(slot)
+      assert.equal(drafts.hasLocalDrafts(), false)
+    }
+  })
+
+  it('only notifies note tabs when the draft status changes', async () => {
+    const { drafts } = await setup()
+    let count = 0
+    const stop = drafts.subscribe(() => count++)
+    drafts.backup('memo:x', entry)
+    drafts.backup('memo:x', { ...entry, value: '又一个字' })
+    assert.equal(count, 1)
+    drafts.submitted('memo:x', 'x', '又一个字')
+    assert.equal(count, 2)
+    drafts.saved()
+    assert.equal(count, 3)
+    stop()
+  })
+
   it('retains seven encrypted entries newest first across reloads, without touching automatic backups', async () => {
     const { area, vault, drafts, store } = await setup()
     await drafts.put('diary:2026-12-25', entry)

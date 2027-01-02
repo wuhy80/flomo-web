@@ -1,7 +1,8 @@
 import { isInsideFence, parseTags, tagKey } from '@flomo/core'
 import type { CacheArea, FlomoVault, Memo } from '@flomo/core'
 import { localDatabase, clearLocal } from './local-ciphertext.ts'
-import { HistoryArchive, archiveBudget, versionLimit, type HistoryChange } from './history-archive.ts'
+import { EditorUndo } from './editor-undo.ts'
+import { HistoryArchive, archiveBudget, versionLimit, type HistoryChange, type VersionInfo } from './history-archive.ts'
 import { diaryDayOf, diaryFor, diaryTagOf } from './views.ts'
 
 export type EditorModeName = NonNullable<Memo['editorMode']>
@@ -68,6 +69,7 @@ export function emptyDiary(slot: string, text: string): boolean {
 
 /** One unlocked session owns the in-memory drafts and the timers across view changes. */
 export class EditorDrafts {
+  readonly undo = new EditorUndo()
   private readonly entries = new Map<string, EditorDraft>()
   // A second edit can start while the preceding Ctrl+S is still uploading.
   // Discarding that edit must restore the unacknowledged save, not erase it.
@@ -311,13 +313,42 @@ export class EditorDrafts {
     return this.entries.get(slot)
   }
 
+  /** Include unfinished input before its backup timer and encrypted drafts
+   * that haven't been opened yet, e.g. at the lock screen. Ignore settings. */
+  hasLocalDrafts() {
+    const isDraft = (slot: string) => !slot.startsWith('pref:')
+    for (const [slot, item] of this.entries) {
+      if (isDraft(slot) && !item.submitted && (item.value.trim() || item.base)) return true
+    }
+    return (this.area?.keys() ?? []).some(key => key.startsWith(this.prefix) && isDraft(key.slice(this.prefix.length)))
+  }
+
+  mergeDrafts() {
+    return [...this.entries].filter(([slot, draft]) => slot.startsWith('merge:') && !draft.submitted)
+  }
+
+  private setEntry(slot: string, draft?: EditorDraft) {
+    const previous = this.entries.get(slot)
+    if (draft) this.entries.set(slot, draft)
+    else this.entries.delete(slot)
+    // Tabs only render a status marker. Do not notify them on every keystroke.
+    if ((slot.startsWith('memo:') || slot.startsWith('diary:')) &&
+        (!!draft !== !!previous || !!draft?.submitted !== !!previous?.submitted)) this.emit()
+  }
+
   private revisions(): Revision[] {
     const saved = this.preference<Revision[]>('history', [])
     return Array.isArray(saved) ? saved.filter(r => r && typeof r.id === 'string' && typeof r.text === 'string' && Number.isFinite(r.time)) : []
   }
 
-  history(id: string) {
+  history(id: string): VersionInfo[] {
     return this.archive?.history(id) ?? this.revisions().filter(r => r.id === id)
+  }
+
+  async versionText(item: VersionInfo) {
+    if (item.text !== undefined) return item.text
+    if (!this.archive) throw Error('请重新打开版本历史。')
+    return this.archive.versionText(item)
   }
 
   historyUsage() {
@@ -386,10 +417,8 @@ export class EditorDrafts {
       if (!active() || !await archive.run(change, active) || !active()) return false
       if (change.kind !== 'read') {
         this.channel?.postMessage('history')
-        if (this.selectedHistory) await archive.run({ kind: 'read', id: this.selectedHistory }, active)
       }
       if (active()) {
-        if (!this.selectedHistory) archive.release()
         this.historyWarning = ''
         this.emit()
       }
@@ -412,7 +441,6 @@ export class EditorDrafts {
   releaseHistory(id: string) {
     if (this.selectedHistory !== id) return
     this.selectedHistory = undefined
-    this.archive?.release()
   }
 
   /** Only the previously saved body goes into history. Group frequent diary
@@ -491,7 +519,7 @@ export class EditorDrafts {
     this.cancel(slot)
     this.cancelBackup(slot)
     if (draft.submitted && (slot.startsWith('memo:') || slot.startsWith('diary:'))) this.pending.set(slot, draft)
-    this.entries.set(slot, draft)
+    this.setEntry(slot, draft)
     return this.write(slot, draft, this.nextWrite(slot), canWrite)
   }
 
@@ -519,7 +547,7 @@ export class EditorDrafts {
     }
     this.cancel(slot)
     this.cancelBackup(slot)
-    this.entries.set(slot, draft)
+    this.setEntry(slot, draft)
     const timer = setTimeout(() => {
       this.backups.delete(slot)
       void this.write(slot, draft, this.nextWrite(slot), undefined, done)
@@ -686,7 +714,7 @@ export class EditorDrafts {
     this.cancel(slot)
     this.cancelBackup(slot)
     this.staleSlots.delete(slot)
-    this.entries.delete(slot)
+    this.setEntry(slot)
     this.writes.delete(slot)
     const key = this.prefix + slot
     // Don't remove a newer draft written by a second tab.
@@ -695,6 +723,7 @@ export class EditorDrafts {
   }
 
   close(): void {
+    this.undo.clear()
     // A backup paused mid-keystroke is written out before the session goes;
     // the writes are keyed to the old generation so they still land afterwards.
     this.flushBackups()

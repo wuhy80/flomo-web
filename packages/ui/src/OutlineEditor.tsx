@@ -13,6 +13,7 @@ import { referencesTo } from './journal.ts'
 import { appendToDay } from './diary-review.ts'
 import type { Bookmark } from './diary-review.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
+import type { OutlineFrame as Frame, OutlineStep as Snapshot } from './editor-undo.ts'
 import { useEditorSuggestions } from './EditorSuggestions.tsx'
 import { applyTextareaEdit, composing, handleEditorKey, handlePair } from './textarea-edit.ts'
 import { createFormatTools } from './format-tools.ts'
@@ -52,7 +53,7 @@ export const ExtractBranch = createContext<((text: string) => void) | null>(null
 type Action = 'left' | 'right' | 'up' | 'down'
 
 /** Each item keeps browser text selection, IME and completion in its own field. */
-function ItemField({ row, props, edit, select, keyDown, split, paste, hits, active, imageTarget }: {
+function ItemField({ row, props, edit, select, keyDown, split, paste, hits, active, imageTarget, history }: {
   row: OutlineRow
   imageTarget: (el: HTMLTextAreaElement) => (snippet: string) => boolean
   hits?: OutlineMatch[]
@@ -61,6 +62,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
   edit: (text: string, separate: boolean) => void
   select: () => void
   keyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+  history: (forward: boolean) => void
   split: (from: number, to: number) => void
   paste: (value: string, from: number, to: number) => void
 }) {
@@ -94,14 +96,20 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
   useLayoutEffect(() => {
     const el = field.current!
     const beforeInput = (e: InputEvent) => {
-      if (raw || e.isComposing || !e.cancelable || !['insertLineBreak', 'insertParagraph'].includes(e.inputType)) return
+      if (e.isComposing || !e.cancelable) return
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault()
+        history(e.inputType === 'historyRedo')
+        return
+      }
+      if (raw || !['insertLineBreak', 'insertParagraph'].includes(e.inputType)) return
       if (softBreak.current) { softBreak.current = false; return }
       e.preventDefault()
       split(display.toSource(el.selectionStart), display.toSource(el.selectionEnd))
     }
     el.addEventListener('beforeinput', beforeInput)
     return () => el.removeEventListener('beforeinput', beforeInput)
-  }, [split, raw, display])
+  }, [split, raw, display, history])
   useLayoutEffect(() => {
     if (preview) return
     const el = field.current!
@@ -192,8 +200,6 @@ function initial(value: string, tag?: string): OutlineDocument {
   return doc
 }
 
-interface Frame { doc: OutlineDocument; selected: number; value: string }
-interface Snapshot extends Frame { zoom: number | null; hide: boolean; folds: Set<number> }
 interface Cursor extends NodeAddress { caret: number; zoom?: NodeAddress; scroll?: number }
 
 export function OutlineEditor(props: Props) {
@@ -203,16 +209,18 @@ export function OutlineEditor(props: Props) {
   const diary = slot.startsWith('diary:')
   const rememberCursor = diary || slot.startsWith('memo:')
   const tag = diary ? '#' + diaryTagOf(slot.slice(6)) : undefined
-  const [frame, setFrame] = useState<Frame>(() => ({ value, selected: 1, doc: initial(value, tag) }))
+  const cached = rememberCursor ? drafts?.undo.resume(slot, value) : undefined
+  const previous = cached?.mode === 'outline' ? cached : undefined
+  const [frame, setFrame] = useState<Frame>(() => previous?.frame ?? { value, selected: 1, doc: initial(value, tag) })
   const { doc, selected } = frame
   const { rows } = doc
   const index = useMemo(() => outlineIndex(rows), [rows])
-  const seq = useRef(rows.length)
+  const seq = useRef(previous?.seq ?? rows.length)
   const container = useRef<HTMLDivElement>(null)
   const pendingFocus = useRef<{ id: number; caret?: number; end?: number } | null>(null)
   const pendingScroll = useRef<number>()
-  const undo = useRef<Snapshot[]>([])
-  const redo = useRef<Snapshot[]>([])
+  const undo = useRef<Snapshot[]>(previous?.undo ?? [])
+  const redo = useRef<Snapshot[]>(previous?.redo ?? [])
   const lastEdit = useRef({ id: -1, time: 0 })
   const [zoom, setZoom] = useState<number | null>(null)
   const [hide, setHide] = useState(false)
@@ -346,6 +354,14 @@ export function OutlineEditor(props: Props) {
     setAi(undefined)
     setNotice('')
   }, [value, frame.value, tag])
+
+  // Keep the parsed rows and id counter together. Reparsing here would assign
+  // different ids after a move or deletion and break focus on the next undo.
+  useLayoutEffect(() => {
+    if (!rememberCursor || frame.value !== value) return
+    drafts?.undo.remember(slot, { mode: 'outline', frame, seq: seq.current,
+      undo: undo.current.slice(), redo: redo.current.slice() })
+  }, [drafts, slot, rememberCursor, frame, value])
 
   const savedFolds = useRef('')
   useEffect(() => {
@@ -984,7 +1000,7 @@ export function OutlineEditor(props: Props) {
                 <OutlineMarker row={row} count={count} folded={folded} toggle={() => toggle(i)} zoom={() => go(i)}
                   check={() => replace(i, toggleOutlineTask(row, true))} />
                 <div className="fl-outline-content">
-                  <ItemField row={row} props={props} hits={highlights.get(i)} active={matched} imageTarget={imageTarget} select={() => {
+                  <ItemField row={row} props={props} hits={highlights.get(i)} active={matched} imageTarget={imageTarget} history={history} select={() => {
                     setFrame((f) => ({ ...f, selected: row.id }))
                     setMenu(null)
                     setDeleting(false)

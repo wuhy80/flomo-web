@@ -64,6 +64,8 @@ export interface SessionSnapshot {
   preview?: boolean
   syncing?: boolean
   pendingSync?: boolean
+  pendingMemoIds?: readonly string[]
+  pendingImages?: number
   localSaving?: boolean
   localIssue?: string
   conflictCopies?: number
@@ -177,6 +179,7 @@ export interface FlomoSession {
    * the offline cache, drafts and queued edits. Does not change the repository.
    */
   resetLocal?(): void
+  hasLocalEdits?(): Promise<boolean>
   /**
    * Move every image still in the repository into object storage.
    *
@@ -264,7 +267,7 @@ export interface FlomoSession {
   pin(id: string, pinned?: boolean): void
 
   /**
-   * Encrypt and upload one image, filing it under its day's media directory.
+   * Encrypt one image, uploading it now or queuing it durably under its final ref.
    * @param bytes - the image bytes, already downscaled by the caller.
    * @param mime - the image's MIME type.
    * @returns the media ref to hand to {@link FlomoSession.add}.

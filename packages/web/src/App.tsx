@@ -178,7 +178,7 @@ export function App(): React.ReactElement {
   }, [])
 
   const handleDisconnect = useCallback(async () => {
-    if (await session?.hasLocalEdits() && !window.confirm('本机还有未同步的改动。断开会永久清除这些改动和本机草稿。仍要断开吗？')) return
+    if (await session?.hasLocalEdits() && !window.confirm('本机有草稿、图片或其他待同步的内容。断开后将永久清除这些内容和本机历史。仍要断开吗？')) return
     // The remembered vault key, encrypted drafts and offline copies all belong to this device.
     session?.resetLocal()
     clearConfig()
@@ -302,7 +302,7 @@ export function App(): React.ReactElement {
               </button>
             </div>
             <p className="fl-recovery-hint">
-              断开会清除本机凭据、当前库的缓存和本机草稿。请先保存草稿，仓库里的笔记不受影响。
+              断开会清除本机凭据、当前库的缓存、草稿、历史版本和待同步的改动。请先保存并同步，仓库里的笔记不受影响。
             </p>
           </div>
         )
