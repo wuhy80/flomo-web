@@ -1,5 +1,7 @@
 # 每日认知
 
+[项目首页](../README.md) · [帮助目录](README.md) · [日记与回顾](JOURNAL.md)
+
 每天在 Codex 里收到晨读。手机或电脑打开 [每日认知](https://wuhy80.github.io/flomo-web/#view=learning)，解锁后自动归档。首次配置无需选择本地目录。
 
 ## 首次启用加密投递

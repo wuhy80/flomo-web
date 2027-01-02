@@ -1,5 +1,7 @@
 # flomo OAuth relay
 
+[项目首页](../README.md) · [帮助目录](../docs/README.md) · [部署网站](../docs/DEPLOY.md)
+
 一个只有 100 多行的 Cloudflare Worker，唯一的作用是**替浏览器完成 GitHub 的
 授权码换令牌**。
 

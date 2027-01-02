@@ -2,7 +2,7 @@
  * Minify the stylesheet and its imported style modules at build time.
  *
  * The stylesheet ships as a template literal inside a TypeScript module — a
- * deliberate choice, see README, "一个刻意的设计" — and that means the CSS
+ * deliberate choice documented in docs/ARCHITECTURE.md — and that means the CSS
  * minifier never sees it: whatever sits in the literal is what every visitor
  * downloads, comments, indentation and all. About 40 KB of the 164 KB was
  * neither.

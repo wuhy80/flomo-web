@@ -48,7 +48,7 @@ function offlineShell(): Plugin {
   }
 }
 
-/** The stylesheet is a string inside a TypeScript module — see README, "一个刻意的设计" —
+/** The stylesheet is a string inside a TypeScript module — see docs/ARCHITECTURE.md —
  * so no CSS pipeline ever sees it and it ships with its comments and indentation.
  * In the production build, minify it in place; the source file stays as it is. */
 function minifiedStyles(): Plugin {

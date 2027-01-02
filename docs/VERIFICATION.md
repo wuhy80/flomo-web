@@ -1,5 +1,7 @@
 # 验证现状
 
+[项目首页](../README.md) · [帮助目录](README.md) · [测试命令](TESTING.md)
+
 这份文档记录**哪些事情被真正验证过、用什么验证的**，以及**哪些没有**。
 数字是某个时刻的快照；命令是长期有效的。
 
@@ -15,8 +17,8 @@ pnpm --filter @flomo/web interact        # 需要先起 dev server，见下
 | 检查 | 规模 | 结果 |
 |---|---|---|
 | `pnpm typecheck` | `src/` + `test/` + `vite.config.ts` | 干净 |
-| `pnpm test` | **1004 个测试 / 195 个套件** | 全通过 |
-| `pnpm build` | 464 个模块 → `packages/web/dist` | 成功 |
+| `pnpm test` | **1016 个测试 / 198 个套件** | 全通过 |
+| `pnpm build` | 466 个模块 → `packages/web/dist` | 成功 |
 | `pnpm build:plugin` | `lib/index.js` + `lib/client.js` | 成功 |
 | `pnpm smoke` | **44 项部署检查** | 全通过 |
 
@@ -40,7 +42,7 @@ manifest 是否声明了图标（其中一个是 maskable）且每个图标 URL 
 ```bash
 pnpm --filter @flomo/web dev            # 另开一个终端，保持运行
 pnpm --filter @flomo/web interact       # 两种视口各跑一遍
-pnpm --filter @flomo/web shots          # 重新生成截图
+pnpm --filter @flomo/web shots http://127.0.0.1:5273/ shot.png
 ```
 
 **桌面和手机两种视口（1280×1000 与 420×900）共通过 407 项交互检查。**
@@ -122,12 +124,12 @@ Contents API，解锁走**真正的表单**，操作走**真正的输入框和�
 
 ### 3. 真实 GitHub
 
-所有测试都用内存里的假仓库。真实的 Contents API、真实的令牌 scope、
-真实的冲突与限流，**都没有实测过**。
+自动化测试使用内存仓库或本地模拟的 Contents API。真实仓库的令牌权限、冲突、限流和 GitHub Enterprise 自定义 API 地址仍需单独验证。
 
 ### 4. 图片、导入的更新语义、十万级语料的性能
 
-README 的"已知限制"里列着，都是设计取舍而非缺陷。
+腾讯云 COS 读写和图片迁移使用模拟桶验证，真实桶的权限、跨域和防盗链需要在目标环境中核对。图片缓存和迁移见 [图片与分享](IMAGES.md) 与 [同步与离线](SYNC.md)。JSON 只增不改的行为见 [备份与恢复](BACKUP.md)。
+长文基准使用合成笔记，无法据此推断十万篇笔记的性能。搜索和反向链接索引的范围见 [项目架构](ARCHITECTURE.md)。
 
 ---
 

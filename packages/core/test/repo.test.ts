@@ -13,8 +13,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
@@ -56,7 +56,7 @@ function constant(source: string, name: string): string {
 
 describe('repository claims', () => {
   it('keeps the core free of runtime dependencies', async () => {
-    // The README calls it "零依赖", and it is what lets the same module run in a
+    // The architecture guide promises no runtime dependencies, so core can run in a
     // browser, in the DSH host process and in a bare test without a build step.
     const pkg = await readJson('packages/core/package.json')
     assert.equal(pkg['dependencies'], undefined, 'core must not depend on anything')
@@ -93,6 +93,35 @@ describe('repository claims', () => {
   })
 })
 
+describe('help navigation', () => {
+  it('links the repository home, directory and each topic in both directions', async () => {
+    const home = await readText('README.md')
+    const index = await readText('docs/README.md')
+    assert.ok(home.includes('](docs/README.md)'))
+    assert.ok(index.includes('](../README.md)'))
+    for (const name of await readdir(join(repoRoot, 'docs'))) {
+      if (!name.endsWith('.md') || name === 'README.md') continue
+      assert.ok(index.includes(`](${name})`), `Missing docs/${name} in the help directory`)
+      assert.ok((await readText('docs/' + name)).includes('](README.md)'), `No return link in ${name}`)
+    }
+  })
+
+  it('resolves relative links and images from the page that contains them', async () => {
+    const topics = (await readdir(join(repoRoot, 'docs'))).filter(name => name.endsWith('.md'))
+    for (const page of ['README.md', ...topics.map(name => 'docs/' + name), 'packages/mcp/README.md', 'relay/README.md']) {
+      // Ignore Markdown examples in fenced blocks and inline code spans.
+      const body = (await readText(page)).replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, '').replace(/(`+)[^\n]*?\1/g, '')
+      for (const [, href] of body.matchAll(/\]\(([^)\s]+)\)/g)) {
+        if (!href || /^(?:https?:|mailto:|#)/.test(href)) continue
+        const [path] = href.split('#')
+        const file = posix.join(posix.dirname(page), path!)
+        assert.ok(!file.startsWith('../') && (await stat(join(repoRoot, file)).catch(() => null))?.isFile(),
+          `Broken link in ${page}: ${href}`)
+      }
+    }
+  })
+})
+
 describe('documented identifiers', () => {
   // Everything here is a string a user has to type by hand. Getting one wrong
   // does not produce an error — it produces a setting that silently does nothing,
@@ -100,31 +129,31 @@ describe('documented identifiers', () => {
 
   it('names the credential refs the code actually resolves', async () => {
     const source = await readText('packages/dsh-plugin/src/host-service.ts')
-    const readme = await readText('README.md')
+    const guide = await readText('docs/DSH.md')
 
     for (const name of ['TOKEN_REF', 'PASSWORD_REF']) {
       const ref = constant(source, name)
       assert.ok(
-        readme.includes(ref),
-        `the README must name ${ref} (the value of ${name}), or a user will set a credential nothing reads`,
+        guide.includes(ref),
+        `the DSH guide must name ${ref} (the value of ${name}), or a user will set a credential nothing reads`,
       )
     }
   })
 
   it('documents the settings file the host actually reads', async () => {
     const source = await readText('packages/dsh-plugin/src/host-service.ts')
-    const readme = await readText('README.md')
+    const guide = await readText('docs/DSH.md')
 
     assert.match(source, /homedir\(\),\s*'\.dsh',\s*'flomo\.json'/, 'the default config path moved')
     assert.ok(
-      readme.includes('~/.dsh/flomo.json'),
-      'the README must document where the settings file lives',
+      guide.includes('~/.dsh/flomo.json'),
+      'the DSH guide must document where the settings file lives',
     )
   })
 
   it('lists every agent tool the plugin registers', async () => {
     const source = await readText('packages/dsh-plugin/src/host/tools.ts')
-    const readme = await readText('README.md')
+    const guide = await readText('docs/DSH.md')
 
     const block = /FLOMO_TOOL_NAMES = \[([^\]]*)\]/.exec(source)?.[1]
     assert.ok(block, 'could not find FLOMO_TOOL_NAMES')
@@ -132,7 +161,7 @@ describe('documented identifiers', () => {
     const names = [...block.matchAll(/'([a-z_]+)'/g)].map((match) => match[1] ?? '')
     assert.ok(names.length > 0, 'the tool list is empty')
     for (const name of names) {
-      assert.ok(readme.includes(name), `the README must document the ${name} tool`)
+      assert.ok(guide.includes(name), `the DSH guide must document the ${name} tool`)
     }
   })
 
@@ -143,7 +172,7 @@ describe('documented identifiers', () => {
 
     // The install instruction and the profile row both use this, so a rename that
     // misses the docs leaves the reader with a plugin that will not resolve.
-    for (const path of ['README.md', 'docs/DEVELOPING.md']) {
+    for (const path of ['docs/DSH.md', 'docs/DEVELOPING.md']) {
       assert.ok((await readText(path)).includes(String(name)), `${path} must name ${String(name)}`)
     }
   })

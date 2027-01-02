@@ -1,5 +1,7 @@
 # @flomo/mcp — flomo 的 MCP 服务器
 
+[项目首页](../../README.md) · [帮助目录](../../docs/README.md) · [DSH 插件](../../docs/DSH.md)
+
 把 flomo 保险库封装成 [Model Context Protocol](https://modelcontextprotocol.io) 工具，
 让任何 MCP 客户端(Claude Desktop、ZCode 等)里的大模型能**添加、查看你的笔记**。
 数据路径和网页端完全一致:在本进程内解密,经 GitHub Contents API 读写你自己的私有仓库,
