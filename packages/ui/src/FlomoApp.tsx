@@ -71,7 +71,7 @@ import { ConflictNotice } from './ConflictNotice.tsx'
 import { SyncStatus, syncLabel, useCloudSync } from './SyncStatus.tsx'
 import { useWorkspace } from './useWorkspace.ts'
 import { useNoteTabs } from './useNoteTabs.ts'
-import { QuickSwitcher, ReferencePanel, TabShelf } from './NoteTabs.tsx'
+import { QuickSwitcher, ReferencePanel, SplitHandle, TabShelf } from './NoteTabs.tsx'
 import { UnlockGate } from './UnlockGate.tsx'
 import { DeviceTrustSettings } from './DeviceTrustSettings.tsx'
 import { injectFlomoStyles } from './styles.ts'
@@ -823,7 +823,11 @@ export function FlomoApp({
         onDismissRecovery={() => session.dismissRecovery()}
         {...(reinitialize === undefined
           ? {}
-          : { onReinitialize: (password: string, options: UnlockOptions) => void reinitialize(password, options) })}
+          : { onReinitialize: async (password: string, options: UnlockOptions) => {
+            if (await session.hasLocalEdits?.() &&
+                !window.confirm('本机有草稿或待同步的内容。重新初始化会永久清除它们，仍要继续吗？')) return
+            await reinitialize(password, options)
+          } })}
         {...(onResetConnection === undefined ? {} : { onResetConnection })}
       />
     )
@@ -949,7 +953,8 @@ export function FlomoApp({
             ) : null}
           </div>
 
-          {workspaceDrafts && notes.tabs.length > 0 && <TabShelf notes={notes} active={focusId} />}
+          {workspaceDrafts && notes.tabs.length > 0 && <TabShelf notes={notes} active={focusId}
+            drafts={workspaceDrafts} pending={snapshot.pendingMemoIds} />}
           {workspaceDrafts && notes.picker && <QuickSwitcher notes={notes} active={focusId} />}
           {lockError && <div role="alert" className="fl-notice fl-notice-error">
             <span>{lockError}</span>
@@ -1208,7 +1213,8 @@ export function FlomoApp({
                 <button type="button" className="fl-button" onClick={() => setView({ kind: 'all' })}>返回全部笔记</button>
               </div>
             ) : (
-              <div className="fl-note-layout" data-split={!!notes.side}>
+              <div className="fl-note-layout" data-split={!!notes.side}
+                style={{ '--main-share': notes.width + '%' } as React.CSSProperties}>
               <ReadingView
                 content={focused.content}
                 after={
@@ -1249,6 +1255,7 @@ export function FlomoApp({
                     ) : (
                       <Feed
                         memos={focusedBacklinks.map((link) => link.source)}
+                        inSplit={notes.side?.id}
                         paging={paging}
                         {...memoHandlers}
                       />
@@ -1261,6 +1268,7 @@ export function FlomoApp({
                     reopenTab={notes.editing} onTabEdit={notes.changeEditor} />
                 </div>
               </ReadingView>
+              {notes.side && <SplitHandle notes={notes} />}
               {notes.side && <ReferencePanel key={notes.side.id} notes={notes} memo={notes.side} {...memoHandlers} />}
               </div>
             )

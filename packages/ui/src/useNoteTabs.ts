@@ -2,7 +2,9 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { resolveLinkTarget, type Memo } from '@flomo/core'
 import type { EditorDrafts } from './editor-drafts.ts'
 import { readMemoDeepLink } from './deep-link.ts'
-import { closeTab, readTabs, visitTab, type NoteTabs } from './note-tabs.ts'
+import {
+  closeTab, moveTab, readTabs, reopenTab, splitWidth, togglePin, visitTab, type CloseMode, type NoteTabs,
+} from './note-tabs.ts'
 
 const key = 'note-tabs'
 const empty: NoteTabs = { tabs: [], recent: [], editing: [] }
@@ -25,7 +27,7 @@ export function useNoteTabs(drafts: EditorDrafts | undefined, memos: readonly Me
   const accessible = useMemo(() => (ids: readonly string[]) =>
     ids.map(id => byId.get(id)).filter((memo): memo is Memo => !!memo), [byId])
 
-  // Mount only the selected editor. Switching a tab stores no second copy of the text.
+  // A new snapshot (e.g. autosave) shouldn't reorder recent visits while editing a split.
   useLayoutEffect(() => {
     if (loaded.current !== drafts) {
       setPicker(undefined)
@@ -39,10 +41,15 @@ export function useNoteTabs(drafts: EditorDrafts | undefined, memos: readonly Me
         setState({ ...restored, side: undefined, editing: restored.editing.filter(id => id !== active) })
       } else setState(restored)
     }
-    if (!drafts || !active || !byId.has(active)) return
+    if (!drafts) return
     const prior = previous.current
-    previous.current = active
-    setState(current => visitTab(current, active, prior))
+    previous.current = active && byId.has(active) ? active : undefined
+    setState(current => {
+      const missing = (id: string) => !byId.has(id)
+      const clean = current.tabs.some(missing) || current.recent.some(missing) || current.closed?.some(tab => missing(tab.id))
+        ? readTabs(current, new Set(byId.keys())) : current
+      return active && active !== prior && byId.has(active) ? visitTab(clean, active, prior) : clean
+    })
   }, [drafts, active, byId])
 
   useLayoutEffect(() => {
@@ -60,13 +67,22 @@ export function useNoteTabs(drafts: EditorDrafts | undefined, memos: readonly Me
   }, [])
   const tabs = useMemo(() => accessible(state.tabs), [state.tabs, accessible])
   const recent = useMemo(() => accessible(state.recent), [state.recent, accessible])
-  const close = (id: string) => {
-    setState(current => closeTab(current, id))
-    if (id !== active) return
-    const next = state.recent.find(entry => entry !== id && state.tabs.includes(entry) && byId.has(entry))
-      ?? tabs.find(memo => memo.id !== id)?.id
+  const close = (id: string, mode: CloseMode = 'one') => {
+    const remaining = closeTab(state, id, mode)
+    if (remaining === state) return
+    setState(remaining)
+    if (!active || remaining.tabs.includes(active)) return
+    const next = mode !== 'one' ? id : remaining.recent.find(entry => remaining.tabs.includes(entry) && byId.has(entry))
+      ?? remaining.tabs[0]
     if (next) open(next)
     else home()
+  }
+  const lastClosed = state.closed?.[0] && byId.get(state.closed[0].id)
+  const reopen = () => {
+    if (!lastClosed) return
+    setPicker(undefined)
+    setState(reopenTab)
+    open(lastClosed.id)
   }
   const pick = (id: string, split: boolean) => {
     setPicker(undefined)
@@ -89,7 +105,11 @@ export function useNoteTabs(drafts: EditorDrafts | undefined, memos: readonly Me
     else setPicker({ split, matches: matches.map(memo => memo.id) })
   }
   return {
-    tabs, recent, picker, quick, pick, close, changeEditor, wiki,
+    tabs, memos, recent, picker, quick, pick, close, changeEditor, wiki, lastClosed, reopen,
+    pinned: state.pinned ?? [], width: splitWidth(state.width),
+    resize: (width: number) => setState(current => ({ ...current, width: splitWidth(width) })),
+    move: (id: string, index: number) => setState(current => moveTab(current, id, index)),
+    pin: (id: string) => setState(current => togglePin(current, id)),
     matches: picker?.matches ? accessible(picker.matches) : memos,
     startSplit: () => setPicker({ split: true }),
     dismiss: () => setPicker(undefined),

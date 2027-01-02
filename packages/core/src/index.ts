@@ -105,7 +105,7 @@ export {
 } from './links.ts'
 export type { Backlink, OutgoingLink } from './links.ts'
 
-export { indexBody, needsIndex, acceptIndex } from './memo-index.ts'
+export { indexBody, needsIndex, acceptIndex, searchBody } from './memo-index.ts'
 export type { IndexedBody } from './memo-index.ts'
 export { compileMemoSearch, dailyReview, DEFAULT_REVIEW_SCOPE, pickRandom, randomWalk, searchMemos } from './search.ts'
 export type { ReviewScope } from './search.ts'

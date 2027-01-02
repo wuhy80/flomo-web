@@ -53,6 +53,8 @@ export interface MemoItemProps {
   recyclable?: boolean
   resumeMemoId?: string
   reopenTab?: boolean
+  /** The secondary pane previews any unsent text before the editor opens. */
+  reference?: boolean
   onTabEdit?: (id: string, editing: boolean) => void
   onEditing?: (id: string, open: boolean) => void
   drafts?: EditorDrafts
@@ -113,6 +115,7 @@ export const MemoItem = memo(function MemoItem({
   recyclable,
   resumeMemoId,
   reopenTab,
+  reference,
   onTabEdit,
   onEditing,
   drafts,
@@ -257,7 +260,7 @@ export const MemoItem = memo(function MemoItem({
     drafts, memoId: memo.id, createWiki: notes ? topic => notes.create('# ' + topic) : undefined, table: tableTool.openTable, image: images.available && !busyImage ? () => images.pick() : undefined,
   })
 
-  const pendingEdit = useRef<{ caret: number; cell?: [number, number] }>()
+  const pendingEdit = useRef<{ content: string; caret: number; cell?: [number, number] }>()
   const markActive = () => {
     if (drafts && drafts.preference<string | null>(activeMemo, null) !== memo.id) {
       void drafts.savePreference(activeMemo, memo.id)
@@ -288,7 +291,7 @@ export const MemoItem = memo(function MemoItem({
   useLayoutEffect(() => {
     const el = editArea.current
     if (!editing || !el) return
-    const target = el.value === memo.content ? pendingEdit.current : undefined
+    const target = el.value === pendingEdit.current?.content ? pendingEdit.current : undefined
     pendingEdit.current = undefined
     const last = target ? undefined : lastPosition(drafts, slot, el.value)
     const caret = target?.caret ?? last?.caret ?? 0
@@ -453,6 +456,12 @@ export const MemoItem = memo(function MemoItem({
     return (
       <article className="fl-memo" ref={editingCard} data-memo-id={memo.id} data-writing={writing}
         onFocusCapture={markActive}
+        onBlurCapture={event => {
+          // A second pane can become active before the delayed caret update runs.
+          if (reading && editArea.current && !event.currentTarget.contains(event.relatedTarget)) {
+            rememberPosition(editArea.current, drafts, slot)
+          }
+        }}
         onKeyDownCapture={e => {
           if (e.nativeEvent.isComposing || e.keyCode === 229 || (e.target as Element).closest('dialog')) return
           if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
@@ -574,6 +583,10 @@ export const MemoItem = memo(function MemoItem({
     )
   }
 
+  const pending = reference ? drafts?.get(slot) : undefined
+  const preview = pending && !pending.submitted && pending.value !== memo.content ? pending.value : undefined
+  const content = preview ?? memo.content
+  const task = readOnly || preview !== undefined ? undefined : toggleTask
   return (
     <article className="fl-memo" data-memo-id={memo.id} ref={menuWrap}>
       {!readOnly && <button
@@ -789,20 +802,20 @@ export const MemoItem = memo(function MemoItem({
           window.getSelection()?.isCollapsed === false) return
         const block = target.closest<HTMLElement>('[data-source-line]')
         if (!block) return
-        const rows = liveRows(memo.content)
+        const rows = liveRows(content)
         const cell = target.closest<HTMLTableCellElement>('th, td')
         const caret = cell ? rows.find(row => row.line === Number(block.dataset.sourceLine))?.start :
           cardCaret(block, rows, event.clientX, event.clientY)
         if (caret === undefined) return
-        pendingEdit.current = { caret, cell: cell ? [(cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex] : undefined }
+        pendingEdit.current = { content, caret, cell: cell ? [(cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex] : undefined }
         beginEdit()
       }}>
         {outline
-          ? <OutlineReader compactCode content={memo.content} folded={folded} changeFolds={changeFolds}
-              onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />
+          ? <OutlineReader compactCode content={content} folded={folded} changeFolds={changeFolds}
+              onTagClick={onTagClick} onLinkClick={onLinkClick} onMemoOpen={onOpen} onTaskToggle={task} readImage={readImage} />
           : <WikiContext.Provider value={{ memos: recentMemos, memoId: memo.id, open: onLinkClick }}>
-              <MarkdownBody compactCode sourcePositions content={memo.content} onTagClick={onTagClick} onLinkClick={onLinkClick}
-                onMemoOpen={onOpen} onTaskToggle={readOnly ? undefined : toggleTask} readImage={readImage} />
+              <MarkdownBody compactCode sourcePositions content={content} onTagClick={onTagClick} onLinkClick={onLinkClick}
+                onMemoOpen={onOpen} onTaskToggle={task} readImage={readImage} />
             </WikiContext.Provider>}
       </div>
 

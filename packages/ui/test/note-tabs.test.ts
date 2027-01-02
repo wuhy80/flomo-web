@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Memo } from '@flomo/core'
-import { readTabs, closeTab, visitTab, noteTitle, quickMatches, recentLimit } from '../src/note-tabs.ts'
+import { readTabs, closeTab, visitTab, noteTitle, quickMatches, recentLimit,
+  moveTab, togglePin, reopenTab, splitWidth, defaultWidth } from '../src/note-tabs.ts'
 
 const stamp = '2026-12-29T12:00:00Z'
 const memo = (id: string, content: string): Memo => ({ id, content, createdAt: stamp, updatedAt: stamp, tags: [] })
@@ -9,7 +10,8 @@ const memo = (id: string, content: string): Memo => ({ id, content, createdAt: s
 describe('note tabs', () => {
   it('restores accessible IDs, preserving order and dropping stale editor states', () => {
     assert.deepEqual(readTabs({ tabs: ['a', 'a', 'gone', 'b'], editing: ['a', 'c'], recent: ['gone', 'c', 'a'], side: 'gone' },
-      new Set(['a', 'b', 'c'])), { tabs: ['a', 'b'], editing: ['a'], recent: ['c', 'a'], side: undefined })
+      new Set(['a', 'b', 'c'])), { tabs: ['a', 'b'], editing: ['a'], recent: ['c', 'a'], side: undefined,
+      pinned: [], closed: [], width: defaultWidth })
     assert.deepEqual(readTabs(null, new Set()).tabs, [])
   })
 
@@ -18,8 +20,43 @@ describe('note tabs', () => {
     const current = visitTab(old, 'b', 'a')
     assert.equal(current.side, 'a')
     assert.equal(visitTab(current, 'b'), current)
-    assert.deepEqual(closeTab(current, 'a'), { side: undefined, tabs: ['b'], recent: ['b', 'a'], editing: [] })
+    assert.deepEqual(closeTab(current, 'a'), { side: undefined, tabs: ['b'], recent: ['b', 'a'], editing: [],
+      closed: [{ id: 'a', index: 0, editing: true }] })
     assert.deepEqual(old.editing, ['a'])
+  })
+
+  it('restores only known pins and closed tabs and bounds split preferences', () => {
+    const { tabs, pinned, closed, width } = readTabs({
+      tabs: ['a', 'b'], pinned: ['b', 'c', 'gone'], width: 99,
+      closed: ['b', 'c', 'c', 'gone'].map(id => ({ id, index: -1, editing: false })),
+    }, new Set(['a', 'b', 'c']))
+    assert.deepEqual(tabs, ['b', 'a'])
+    assert.deepEqual(pinned, ['b'])
+    assert.deepEqual(closed, [{ id: 'c', index: 2, editing: false }])
+    assert.equal(width, 68)
+    assert.equal(splitWidth(-2), 32)
+    assert.equal(splitWidth(NaN), defaultWidth)
+  })
+
+  it('moves within pin groups, protects pinned tabs and restores batch closures in order', () => {
+    const old = { tabs: ['a', 'b', 'c', 'd'], editing: ['b'], recent: ['c'], side: 'd' }
+    const pinned = togglePin(old, 'c')
+    assert.deepEqual(pinned.tabs, ['c', 'a', 'b', 'd'])
+    assert.equal(closeTab(pinned, 'c'), pinned)
+    assert.equal(moveTab(pinned, 'a', 0), pinned)
+    const moved = moveTab(pinned, 'd', 1)
+    assert.deepEqual(moved.tabs, ['c', 'd', 'a', 'b'])
+    const closed = closeTab(moved, 'a', 'others')
+    assert.deepEqual(closed.tabs, ['c', 'a'])
+    assert.equal(closed.side, undefined)
+    assert.deepEqual(closed.editing, [])
+    const opened = reopenTab(reopenTab(closed))
+    assert.deepEqual(opened.tabs, moved.tabs)
+    assert.deepEqual(opened.editing, old.editing)
+    assert.deepEqual(visitTab(closed, 'b').closed?.map(tab => tab.id), ['d'])
+    assert.deepEqual(closeTab(moved, 'd', 'right').tabs, ['c', 'd'])
+    assert.deepEqual(togglePin(pinned, 'c').pinned, [])
+    assert.deepEqual(old.tabs, ['a', 'b', 'c', 'd'])
   })
 
   it('caps recent visits and keeps a stable tab order', () => {
@@ -41,5 +78,18 @@ describe('quick switching', () => {
   })
   it('shows recent visits first and skips the main tab when choosing a reference', () => {
     assert.deepEqual(quickMatches(notes, ['c', 'd'], '', 'c').map(item => item.memo.id), ['d', 'a', 'b'])
+  })
+  it('matches ordered title abbreviations below body matches, never scattered body characters', () => {
+    const data = [memo('a', '写作 Project 计划'), memo('b', '工作\n写 P 计'), memo('c', '周记\n写P计')]
+    assert.deepEqual(quickMatches(data, ['a'], '写p计').map(item => item.memo.id), ['c', 'a'])
+    assert.deepEqual(quickMatches(data, [], '计P写'), [])
+  })
+  it('keeps late high-priority hits, even after a full page of matches', () => {
+    const data = Array.from({ length: 300 }, (_, i) => memo(String(i), '周记\nBook'))
+    data.push(memo('exact', 'Book'))
+    const matches = quickMatches(data, ['299', '298'], 'book')
+    assert.deepEqual(matches.slice(0, 4).map(item => item.memo.id), ['exact', '299', '298', '0'])
+    assert.equal(matches.length, 40)
+    assert.equal(quickMatches(data, [], '').length, recentLimit)
   })
 })

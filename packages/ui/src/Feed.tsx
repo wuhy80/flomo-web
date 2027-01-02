@@ -14,6 +14,7 @@ import type { Memo, MemoSearch } from '@flomo/core'
 import { SearchMatches } from './FeedSearch.tsx'
 
 import { MemoItem } from './MemoItem.tsx'
+import { noteTitle } from './note-tabs.ts'
 import type { MemoItemProps } from './MemoItem.tsx'
 import { MIN_PAGE_SIZE, orderFeed, PAGE_SIZES, pageBounds, pageDates } from './feed-pages.ts'
 
@@ -26,6 +27,7 @@ interface Paging {
 
 export interface FeedProps {
   heading?: string
+  inSplit?: string
   readOnly?: boolean
   search?: MemoSearch
   searchInput?: React.RefObject<HTMLInputElement>
@@ -117,6 +119,7 @@ export function Feed({
   knownTags,
   memos,
   heading,
+  inSplit,
   search,
   searchInput,
   emptyText = '还没有记录，写下第一条吧。',
@@ -201,7 +204,11 @@ export function Feed({
     <div ref={top} className="fl-feed" tabIndex={-1}>
       {controls && <PageBar paging={controls} total={ordered.length} dates={dates} />}
       {search && <SearchMatches terms={search.terms} input={searchInput} total={memos.length} paged={!!controls} />}
-      {ordered.slice(start, end).map((memo) => (
+      {ordered.slice(start, end).map((memo) => memo.id === inSplit ? (
+        <button key={memo.id} type="button" className="fl-link-row" onClick={() => onOpen(memo.id)}>
+          <span className="fl-tag-name">{noteTitle(memo)}</span><span className="fl-nav-count">已在分栏打开</span>
+        </button>
+      ) : (
         <MemoItem
           key={memo.id}
           readOnly={readOnly}

@@ -1,24 +1,40 @@
-import { headingLabel, type Memo } from '@flomo/core'
+import { headingLabel, searchBody, type Memo } from '@flomo/core'
 
-/** Only ids and modes are kept in the encrypted preference. Resolve titles from live notes. */
+/** Only ids, positions and modes are kept in the encrypted preference. */
+interface ClosedTab { id: string; index: number; editing: boolean }
 export interface NoteTabs {
   tabs: string[]
   editing: string[]
   recent: string[]
   side?: string
+  pinned?: string[]
+  closed?: ClosedTab[]
+  width?: number
 }
 
 export const recentLimit = 24
+export const defaultWidth = 58
+export const splitWidth = (width = defaultWidth) =>
+  Number.isFinite(width) ? Math.max(32, Math.min(68, Math.round(width))) : defaultWidth
 const strings = (items: unknown, ids: ReadonlySet<string>) => [...new Set(
   Array.isArray(items) ? items.filter((id): id is string => typeof id === 'string' && ids.has(id)) : [],
 )]
 
 export function readTabs(value: Partial<NoteTabs> | null, ids: ReadonlySet<string>): NoteTabs {
-  const tabs = strings(value?.tabs, ids)
+  const open = new Set(strings(value?.tabs, ids))
+  const pinned = strings(value?.pinned, open)
+  const closed: ClosedTab[] = []
+  if (Array.isArray(value?.closed)) for (const entry of value.closed) {
+    if (!ids.has(entry?.id) || open.has(entry.id) || closed.some(item => item.id === entry.id)) continue
+    closed.push({ id: entry.id, index: Number.isSafeInteger(entry.index) && entry.index >= 0 ? entry.index : open.size,
+      editing: entry.editing === true })
+    if (closed.length === recentLimit) break
+  }
   return {
-    tabs, editing: strings(value?.editing, new Set(tabs)),
+    tabs: [...pinned, ...[...open].filter(id => !pinned.includes(id))], pinned, closed,
+    editing: strings(value?.editing, open), width: splitWidth(value?.width),
     recent: strings(value?.recent, ids).slice(0, recentLimit),
-    side: typeof value?.side === 'string' && tabs.includes(value.side) ? value.side : undefined,
+    side: typeof value?.side === 'string' && open.has(value.side) ? value.side : undefined,
   }
 }
 
@@ -28,50 +44,111 @@ export function visitTab(state: NoteTabs, id: string, previous?: string): NoteTa
   return {
     ...state, side,
     tabs: state.tabs.includes(id) ? state.tabs : [...state.tabs, id],
+    closed: state.closed?.filter(tab => tab.id !== id),
     recent: [id, ...state.recent.filter(entry => entry !== id)].slice(0, recentLimit),
   }
 }
 
-export function closeTab(state: NoteTabs, id: string): NoteTabs {
+/** A pin is local to the tab strip. It never changes the note's pinned flag. */
+export function togglePin(state: NoteTabs, id: string): NoteTabs {
+  if (!state.tabs.includes(id)) return state
+  const pins = state.pinned ?? []
+  const unpin = pins.includes(id)
+  const pinned = unpin ? pins.filter(item => item !== id) : [...pins, id]
+  return { ...state, pinned, tabs: [...pinned, ...(unpin ? [id] : []),
+    ...state.tabs.filter(item => item !== id && !pins.includes(item))] }
+}
+
+export function moveTab(state: NoteTabs, id: string, index: number): NoteTabs {
+  const from = state.tabs.indexOf(id)
+  const count = state.pinned?.length ?? 0
+  if (from < 0 || index < 0 || index >= state.tabs.length || index === from || (index < count) !== (from < count)) return state
+  const tabs = [...state.tabs]
+  tabs.splice(from, 1)
+  tabs.splice(index, 0, id)
+  return { ...state, tabs, pinned: tabs.slice(0, count) }
+}
+
+export type CloseMode = 'one' | 'others' | 'right'
+export function closeTab(state: NoteTabs, id: string, mode: CloseMode = 'one'): NoteTabs {
+  const at = state.tabs.indexOf(id)
+  if (at < 0) return state
+  const closed: ClosedTab[] = []
+  const tabs = state.tabs.filter((item, index) => {
+    const remove = mode === 'one' ? at === index : mode === 'others' ? at !== index : index > at
+    if (!remove || state.pinned?.includes(item)) return true
+    closed.push({ id: item, index, editing: state.editing.includes(item) })
+    return false
+  })
+  if (!closed.length) return state
+  const keep = new Set(tabs)
   return {
-    ...state, tabs: state.tabs.filter(item => item !== id), editing: state.editing.filter(item => item !== id),
-    side: state.side === id ? undefined : state.side,
+    ...state, tabs, editing: state.editing.filter(item => keep.has(item)),
+    side: state.side && keep.has(state.side) ? state.side : undefined,
+    closed: [...closed, ...state.closed ?? []].slice(0, recentLimit),
   }
 }
 
-const titles = new WeakMap<Memo, string>()
-
-export function noteTitle(memo: Memo) {
-  const saved = titles.get(memo)
-  if (saved) return saved
-  const first = memo.content.slice(0, 192).trimStart().split('\n', 1)[0] ?? ''
-  const title = headingLabel(first.replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+(?:\[[xX ]\]\s+)?/, '')) || '无标题笔记'
-  titles.set(memo, title)
-  return title
+export function reopenTab(state: NoteTabs): NoteTabs {
+  const entry = state.closed?.[0]
+  if (!entry) return state
+  const tabs = [...state.tabs]
+  tabs.splice(Math.max(state.pinned?.length ?? 0, entry.index), 0, entry.id)
+  return { ...state, tabs, closed: state.closed?.slice(1), editing: entry.editing ? [...state.editing, entry.id] : state.editing }
 }
 
-type Candidate = { memo: Memo; title: string; score: number; recent: number }
+const titles = new WeakMap<Memo, { title: string; label: string; content: string }>()
+function titleOf(memo: Memo) {
+  const saved = titles.get(memo)
+  if (saved?.content === memo.content) return saved
+  const first = memo.content.slice(0, 192).trimStart().split('\n', 1)[0] ?? ''
+  const title = headingLabel(first.replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+(?:\[[xX ]\]\s+)?/, '')) || '无标题笔记'
+  const item = { title, label: title.toLocaleLowerCase(), content: memo.content }
+  titles.set(memo, item)
+  return item
+}
+export const noteTitle = (memo: Memo) => titleOf(memo).title
 
-/** Search only while the picker is visible. The list at rest never scans every body. */
+type Candidate = { memo: Memo; title: string; recent: number }
+
+function inOrder(label: string, letters: string) {
+  let next = 0
+  for (const char of letters) {
+    const index = label.indexOf(char, next)
+    if (index < 0) return false
+    next = index + char.length
+  }
+  return true
+}
+
+/** Keep at most one page + recent hits per tier, even when every body matches. */
 export function quickMatches(memos: readonly Memo[], recent: readonly string[], query: string, excluded?: string) {
-  const find = query.trim().toLowerCase()
-  const terms = find.split(/\s+/).filter(Boolean)
-  const foldCase = find.toUpperCase() !== find
-  const ranks = new Map(recent.map((id, index) => [id, index]))
-  const results: Candidate[] = []
+  const find = query.trim().toLocaleLowerCase()
+  const terms = find.split(/\s+/)
+  const letters = terms.join('')
+  const limit = find ? 40 : recentLimit
+  const ranks = new Map(recent.slice(0, recentLimit).map((id, index) => [id, index]))
+  const groups: Candidate[][] = [[], [], [], [], []]
   for (const memo of memos) {
     if (memo.id === excluded) continue
     const rank = ranks.get(memo.id)
-    if (!find && rank === undefined && results.length >= recentLimit) continue
-    const title = noteTitle(memo)
-    const label = title.toLowerCase()
-    const titleHit = terms.every(term => label.includes(term))
-    if (!titleHit) {
-      const body = foldCase ? memo.content.toLowerCase() : memo.content
-      if (!terms.every(term => body.includes(term))) continue
+    if (!find && rank === undefined && groups[0]!.length >= limit) continue
+    const { title, label } = titleOf(memo)
+    let score = 0
+    if (find && label !== find) {
+      if (label.startsWith(find)) score = 1
+      else if (terms.every(term => label.includes(term))) score = 2
+      else {
+        // Later non-recent body/fuzzy hits can't displace a full page of body hits.
+        if (rank === undefined && groups[3]!.length >= limit) continue
+        const body = searchBody(memo)
+        if (terms.every(term => body.includes(term))) score = 3
+        else if (letters.length > 1 && inOrder(label, letters)) score = 4
+        else continue
+      }
     }
-    const score = !find || label === find ? 0 : label.startsWith(find) ? 1 : titleHit ? 2 : 3
-    results.push({ memo, title, score, recent: rank ?? recentLimit })
+    const group = groups[score]!
+    if (group.length < limit || rank !== undefined) group.push({ memo, title, recent: rank ?? recentLimit })
   }
-  return results.sort((a, b) => a.score - b.score || a.recent - b.recent).slice(0, find ? 40 : recentLimit)
+  return groups.flatMap(group => group.sort((a, b) => a.recent - b.recent)).slice(0, limit)
 }
