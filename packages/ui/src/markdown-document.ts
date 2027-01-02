@@ -83,10 +83,15 @@ export function updateDocument(value: string, previous?: LiveDocument, caret = v
     const delta = value.length - previous.value.length
     const index = rowAt(previous.rows, caret - delta)
     const old = previous.rows[index]
-    if (old && old.end + delta >= old.start && !old.prefix && !old.indent) {
+    if (old && old.end + delta >= old.start) {
       const source = value.slice(old.start, old.end + delta)
       const ordinary = (s: string) => /^[\p{L}]/u.test(s) && !/[\n|]/.test(s) && !s.endsWith('  ')
-      if (ordinary(source) && ordinary(old.source) && value.slice(0, old.start) === previous.value.slice(0, old.start)
+      // A list item's marker, checkbox, nesting and continuation must remain
+      // unchanged. Never use this path for a heading or a table separator.
+      const list = old.prefix > old.indent && /^[-*+\d]/.test(old.source[old.indent]!)
+      const prefix = list ? old.prefix : 0
+      if ((!old.prefix || list) && ordinary(source.slice(prefix)) && ordinary(old.source.slice(prefix)) &&
+        value.slice(0, old.start + prefix) === previous.value.slice(0, old.start + prefix)
         && value.slice(old.end + delta) === previous.value.slice(old.end)) {
         const rows = previous.rows.slice()
         rows[index] = { line: old.line, start: old.start, end: old.end + delta,
@@ -97,7 +102,7 @@ export function updateDocument(value: string, previous?: LiveDocument, caret = v
         // Plain typing cannot change section boundaries. Reuse the parsed
         // labels and classification, updating only offsets after this edit.
         let prose = previous.prose
-        const simple = plain(source)
+        const simple = !list && plain(source)
         if (prose[index] !== simple) {
           prose = prose.slice()
           prose[index] = simple

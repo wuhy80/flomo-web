@@ -75,7 +75,7 @@ export interface Footnote {
 
 /** Only paragraphs can define a footnote. Keep definitions on their original
  * lines so task and image controls continue to address the source in order. */
-export function footnotes(blocks: Block[], sourceLines?: Map<Block, number>) {
+export function footnotes(blocks: Block[], sourceLines?: Map<Block, number>, originals?: Map<Footnote, string>) {
   const parts: (Block | Footnote)[] = []
   const definitions = new Map<string, Footnote>()
   const references = new Set<string>()
@@ -137,6 +137,7 @@ export function footnotes(blocks: Block[], sourceLines?: Map<Block, number>) {
           continue
         }
         const note: Footnote = { type: 'footnote', label: match.label, text: match.text, number: 0 }
+        originals?.set(note, lines.slice(i, match.end + 1).join('\n'))
         i = match.end
         definitions.set(note.label, note)
         parts.push(note)
@@ -154,11 +155,16 @@ export function footnotes(blocks: Block[], sourceLines?: Map<Block, number>) {
       } else if ('text' in block) scan(block.text)
     }
   }
+  numberFootnotes(definitions, references)
+  return { parts, definitions, references }
+}
+
+/** Number in first-citation order, then append uncited definitions. */
+export function numberFootnotes(definitions: Map<string, Footnote>, references: Set<string>) {
   let number = 0
   for (const label of references) {
     const note = definitions.get(label)
     if (note) note.number = ++number
   }
   for (const note of definitions.values()) if (!note.number) note.number = ++number
-  return { parts, definitions, references }
 }

@@ -19,7 +19,8 @@ import { useVaultImage } from './useVaultImage.ts'
 import { ImageZoom, useImageZoom } from './ImageLightbox.tsx'
 import { ExportImage } from './export-context.ts'
 import { ImageSize, ImageSizeContext } from './ImageSize.tsx'
-import { definition, footnotes } from './footnotes.ts'
+import { definition, footnotes, type Footnote } from './footnotes.ts'
+import type { ParsedPreview } from './preview-pages.ts'
 import { InlineMath } from './BlockPreview.tsx'
 import { headingTargets } from './markdown-anchors.ts'
 import { CodeBlock } from './CodeBlock.tsx'
@@ -99,39 +100,27 @@ export function MarkdownBody({
   onMemoOpen = editing ? undefined : () => {},
   onTaskToggle,
   readImage,
-}: MarkdownBodyProps): React.ReactElement {
+  parsed, headingPrefix, listItems,
+}: MarkdownBodyProps & { parsed?: ParsedPreview; headingPrefix?: string; listItems?: boolean }): React.ReactElement {
   const scope = useId()
   const library = useContext(WikiContext)
   const exporting = useContext(ExportImage)
   const origins = useMemo(() => new Map<string, HTMLButtonElement>(), [content])
   const { parts, definitions, references, lines } = useMemo(() => {
+    if (parsed) return { parts: parsed.parts, definitions: undefined, references: undefined, lines: undefined }
     const lines = sourcePositions ? new Map<import('@flomo/core').Block, number>() : undefined
     const blocks = parseBlocks(content, lines)
     return !editing && content.includes('[^') && content.includes(']:')
       ? { ...footnotes(blocks, lines), lines } : { parts: blocks, definitions: undefined, references: undefined, lines }
-  }, [content, editing, sourcePositions])
-  const targets = !editing && content.includes('](#') ? headingTargets<() => void>() : null
+  }, [content, editing, sourcePositions, parsed])
+  const targets = !parsed && !editing && content.includes('](#') ? headingTargets<() => void>() : null
   const nodes = parts.map((block, index) => {
     const inline = (text: string): React.ReactNode[] =>
       renderTokens(tokenizeInline(text), onTagClick, onLinkClick, onMemoOpen, readImage)
     const key = `${index}-${block.type}`
     switch (block.type) {
-      case 'footnote': {
-        const id = scope + '-' + block.number
-        return <div key={key} className="fl-footnote" id={id} tabIndex={-1} role="note" aria-label={'脚注 ' + block.number}>
-          <span className="fl-fn-number">{block.number}.</span>
-          <span>{inline(block.text)}{references?.has(block.label) &&
-            <button className="fl-fn-link" type="button" aria-label={'返回脚注 ' + block.number + ' 的引用'}
-              onClick={event => {
-                event.stopPropagation()
-                const origin = origins.get(block.label)
-                const target = origin?.isConnected ? origin :
-                  event.currentTarget.ownerDocument.querySelector<HTMLElement>('[data-fn="' + id + '"]')
-                target?.focus({ preventScroll: true })
-                target?.scrollIntoView({ block: 'center' })
-              }}>↩</button>}</span>
-        </div>
-      }
+      case 'footnote':
+        return <FootnoteBlock key={key} block={block} original={parsed?.originals?.get(block)} inline={inline} />
       case 'code':
         return <CodeBlock key={key} line={lines?.get(block)} compact={compactCode} language={block.language} code={block.code} />
       case 'quote': {
@@ -162,7 +151,7 @@ export function MarkdownBody({
         })
         const Tag = `h${block.level}` as 'h1'
         return (
-          <Tag key={key} ref={targets ? el => { heading = el } : undefined} className="fl-md-h" data-source-line={lines?.get(block)} data-heading={title} data-level={block.level}>
+          <Tag key={key} id={headingPrefix && headingPrefix + index} ref={targets ? el => { heading = el } : undefined} className="fl-md-h" data-source-line={lines?.get(block)} data-heading={title} data-level={block.level}>
             {inline(block.text)}
           </Tag>
         )
@@ -170,6 +159,7 @@ export function MarkdownBody({
       case 'hr':
         return <hr key={key} className="fl-md-hr" />
       case 'list':
+        if (listItems) return renderItems(block.items, inline, onTaskToggle)
         return renderList(
           { ordered: block.ordered, items: block.items },
           inline,
@@ -217,7 +207,7 @@ export function MarkdownBody({
       default: {
         // Active or duplicate definitions keep their source label. Only the
         // label itself is literal, other citations in the body still work.
-        const marker = (editing || definitions) && block.text.includes(']:')
+        const marker = (editing || definitions || parsed?.notes) && block.text.includes(']:')
           ? definition.exec(block.text.split('\n', 1)[0]!) : null
         if (!marker && (block.text.includes(' ^') || block.text.includes('\t^') ||
           (library && !exporting && block.text.includes('![[')))) {
@@ -249,7 +239,7 @@ export function MarkdownBody({
   // In-place table cells own their click, including image cells.
   return (
     <ImageZoom disabled={editing && parts.some(part => part.type === 'table')}>
-      {definitions?.size ? <FootnoteContext.Provider value={{ scope, definitions, origins }}>
+      {definitions?.size ? <FootnoteContext.Provider value={{ scope, definitions, origins, references }}>
         {body}
       </FootnoteContext.Provider> : body}
     </ImageZoom>
@@ -265,11 +255,40 @@ function HeadingLink({ fragment, children }: { fragment: string; children: React
     onClick={event => { event.stopPropagation(); target() }}>{children}</button>
 }
 
-const FootnoteContext = createContext<{
+export const FootnoteContext = createContext<{
   scope: string
-  definitions: ReturnType<typeof footnotes>['definitions']
+  definitions: Map<string, Footnote>
+  owners?: Map<string, Footnote>
+  references?: Set<string>
   origins: Map<string, HTMLButtonElement>
 } | null>(null)
+
+function FootnoteBlock({ block, original, inline }: {
+  block: Footnote; original?: string; inline: (text: string) => React.ReactNode
+}) {
+  const context = useContext(FootnoteContext)!
+  const { scope, definitions, owners, references, origins } = context
+  // A duplicate definition in another cached page is still visible prose.
+  if (original && owners && owners.get(block.label) !== block) {
+    const marker = original.indexOf(']:') + 2
+    return <p className="fl-para">{original.slice(0, marker)}{inline(original.slice(marker))}</p>
+  }
+  const { number } = definitions.get(block.label)!
+  const id = scope + '-' + number
+  return <div className="fl-footnote" id={id} tabIndex={-1} role="note" aria-label={'脚注 ' + number}>
+    <span className="fl-fn-number">{number}.</span>
+    <span>{inline(block.text)}{references?.has(block.label) &&
+      <button className="fl-fn-link" type="button" aria-label={'返回脚注 ' + number + ' 的引用'}
+        onClick={event => {
+          event.stopPropagation()
+          const origin = origins.get(block.label)
+          const target = origin?.isConnected && origin.dataset.fn === id ? origin :
+            event.currentTarget.ownerDocument.querySelector<HTMLElement>('[data-fn="' + id + '"]')
+          target?.focus({ preventScroll: true })
+          target?.scrollIntoView({ block: 'center' })
+        }}>↩</button>}</span>
+  </div>
+}
 
 export const LiveNotes = createContext<{
   notes: Map<string, { start: number; text: string }>
@@ -646,13 +665,18 @@ function renderList(
   const Tag = group.ordered ? 'ol' : 'ul'
   return (
     <Tag key={key} className="fl-md-list">
-      {group.items.map((item, index) => (
-        <li key={index} data-source-line={sourcePositions ? item.line : undefined}>
-          {renderListItem(item, inline, onTaskToggle, sourcePositions)}
-        </li>
-      ))}
+      {renderItems(group.items, inline, onTaskToggle, sourcePositions)}
     </Tag>
   )
+}
+
+function renderItems(items: readonly ListItem[], inline: (text: string) => React.ReactNode,
+  onTaskToggle?: (line: number) => void, sourcePositions?: boolean) {
+  return items.map((item, index) => (
+    <li key={index} data-source-line={sourcePositions ? item.line : undefined}>
+      {renderListItem(item, inline, onTaskToggle, sourcePositions)}
+    </li>
+  ))
 }
 
 /**

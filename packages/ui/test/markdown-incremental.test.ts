@@ -18,6 +18,20 @@ function edit(initial: string, part: string, text: string, local = true) {
 }
 
 describe('incremental live Markdown', () => {
+  it('updates one ordinary task without rebuilding a continuous list or confusing item syntax', () => {
+    const before = updateDocument('1. [ ] 普通行\n  - 子项\n'.repeat(200))
+    const at = before.rows[121]!.end
+    const text = before.value.slice(0, at) + '编辑' + before.value.slice(at)
+    const next = updateDocument(text, before, at + 2)
+    assert.deepEqual(next, updateDocument(text))
+    assert.equal(next.rows[100], before.rows[100])
+    assert.equal(next.prose, before.prose)
+    edit('1. [ ] 待办', '[ ]', '[x]')
+    edit('- [ ] 待办\n  下一行', '待办', '待办  ')
+    edit('- 普通', '普通', '- -')
+    edit('- 普通', '- ', '## ')
+    edit('- 普通', '普通', '[ ] 任务')
+  })
   it('rebuilds changed headings and offsets for later sections', () => {
     edit('## 旧标题\n正文', '旧标题', '新标题 💡\n\n### 子标题')
     edit('1. 项目\n2. 继续', '2. 继续', '## 新增')

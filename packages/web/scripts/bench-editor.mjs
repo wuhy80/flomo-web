@@ -10,7 +10,9 @@ import { fixture, openApp } from './harness.mjs'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   split: { type: 'boolean' }, mobile: { type: 'boolean' }, cpu: { type: 'string', default: '1' },
+  scenario: { type: 'string', default: 'prose' },
 } })
+assert(['prose', 'references', 'list'].includes(values.scenario), '--scenario expects prose, references or list')
 assert(positionals.length <= 1, 'Expected at most one dist folder')
 const cpu = Number(values.cpu)
 assert(Number.isFinite(cpu) && cpu >= 1, '--cpu must be a slowdown factor of at least 1')
@@ -27,11 +29,19 @@ function note(size) {
   const paragraph = '清晨沿着河边散步，树影落在水面上。回到书桌前，把路上想到的问题逐一记下来。'.repeat(2)
   let content = ''
   for (let i = 1; content.length < size; i++) {
+    if (values.scenario === 'list') {
+      if (i === 1) content += '## 长文测试' + size + '\n'
+      content += i + '. [ ] 书桌前整理**重要内容**\n'
+      if (i % 8 === 0) content += '  - [ ] 核对分项\n'
+      continue
+    }
     content += '## 长文测试' + size + ' 第' + i + '节\n\n'
+    if (values.scenario === 'references') content += '[结尾](#结尾) 和脚注[^a]\n\n'
     content += (paragraph + '\n\n').repeat(8)
     content += '- [ ] 检查下一节的**重要内容**\n- 补充说明\n\n> 留下待讨论的问题。\n\n'
   }
-  return { id: 'bench-' + size, content: content.slice(0, size), tags: [], editorMode: 'markdown', createdAt: date, updatedAt: date }
+  const end = values.scenario === 'references' ? '\n\n## 结尾\n\n[^a]: 说明' : ''
+  return { id: 'bench-' + size, content: content.slice(0, size - end.length) + end, tags: [], editorMode: 'markdown', createdAt: date, updatedAt: date }
 }
 
 const round = n => Math.round(n * 10) / 10
@@ -143,12 +153,36 @@ async function checkSplit(app) {
   await evaluate(boxes + '[2].click()')
   const expected = next.replace('[ ] 子任务', '[x] 子任务')
   await waitFor('document.querySelector(".fl-memo-edit textarea").value === ' + JSON.stringify(expected), 'task after a shifted page')
-  await app.replaceText(field, '[跳转](#结尾) 和脚注[^a]\n\n' + prose + '## 结尾\n\n[^a]: 说明')
+  const refs = '[跳转](#结尾) 和脚注[^b]、[^a]\n\n' + prose + '## 结尾\n\n[^a]: 说明\n\n    第二段\n\n' +
+    prose + '## 结尾\n\n[^a]: 重复定义\n\n再次[^b]\n\n[^b]: 其他脚注'
+  await app.replaceText(field, refs)
   const link = 'document.querySelector(".fl-md-preview button.fl-md-a")'
   await waitFor('!!document.querySelector(".fl-md-preview .fl-footnote") && !!' + link, 'cross-page references')
   await evaluate(link + '.click()')
-  await waitFor('document.activeElement.dataset.heading === "结尾"', 'cross-page heading')
-  console.log('Split task offsets, footnotes and heading navigation passed')
+  await waitFor('document.activeElement === document.querySelector(".fl-md-preview h2")', 'first cross-page heading')
+  const citations = 'document.querySelectorAll(".fl-md-preview [data-fn]")'
+  const notes = 'document.querySelectorAll(".fl-md-preview .fl-footnote")'
+  assert.equal(await evaluate(notes + '.length'), 2)
+  assert.equal(await evaluate(citations + '[1].title'), '说明\n\n第二段')
+  assert.equal(await evaluate(citations + '[1].textContent'), '2')
+  await evaluate(citations + '[2].click()')
+  await waitFor('document.activeElement === ' + notes + '[1]', 'footnote on a different page')
+  await evaluate(notes + '[1].querySelector("button").click()')
+  await waitFor('document.activeElement === ' + citations + '[2]', 'return to the last citation')
+  await app.replaceText(field, refs.replace('脚注[^b]', '脚注[^a]').replace('说明', '更新'))
+  await waitFor(citations + '[1].textContent === "1" && ' + citations + '[0].title.startsWith("更新")', 'renumbered references')
+  const list = Array.from({ length: 225 }, (_, i) => (i + 1) + '. [ ] 任务' + i + '\n  - [ ] 分项' + i).join('\n')
+  await app.replaceText(field, list)
+  const roots = 'document.querySelectorAll(".fl-md-preview > ol > li")'
+  await waitFor(roots + '.length === 225', 'ordered list')
+  assert.equal(await evaluate('document.querySelectorAll(".fl-md-preview > ol").length'), 1, 'continuous numbering')
+  const shifted = '标题\n' + list
+  await app.replaceText(field, shifted)
+  await waitFor('document.querySelector(".fl-md-preview").textContent.startsWith("标题")', 'shifted list')
+  await evaluate(roots + '[204].querySelector("ul .fl-task-box").click()')
+  await waitFor('document.querySelector(".fl-memo-edit textarea").value === ' +
+    JSON.stringify(shifted.replace('[ ] 分项204', '[x] 分项204')), 'nested task after a shifted list')
+  console.log('Split task offsets, list continuity, footnote navigation, renumbering and heading navigation passed')
 }
 
 const notes = sizes.map(note)
@@ -160,7 +194,7 @@ try {
     await app.unlock()
     const browser = await app.cdp.send('Browser.getVersion')
     assert.equal(await app.evaluate('document.querySelector("script[type=module]").src.split("/").pop()'), entry)
-    console.log(browser.product, entry, values.split ? 'split' : 'live', viewport, cpu + 'x CPU slowdown,', samples, 'inputs per note')
+    console.log(browser.product, entry, values.split ? 'split' : 'live', values.scenario, viewport, cpu + 'x CPU slowdown,', samples, 'inputs per note')
     for (const memo of notes) console.log(JSON.stringify(await measure(app, memo)))
     if (values.split) await checkSplit(app)
   } finally {
