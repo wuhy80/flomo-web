@@ -538,10 +538,8 @@ export class GitHubContentsStore {
   /**
    * Delete a file.
    *
-   * Only {@link FlomoVault.reinitialize} needs this: it moves the previous
-   * vault's shards aside by copying them to a backup directory and deleting the
-   * originals. The `sha` is required by the Contents API and is also what makes
-   * the delete refuse to remove a file another device changed meanwhile.
+   * Used to archive originals during reinitialization or retire superseded
+   * multipart data. The required `sha` prevents deleting a file that changed.
    * @param path - repository path.
    * @param options - the blob sha being deleted, and the commit message.
    * @throws {GitHubConflictError} when the file changed under us.

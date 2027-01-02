@@ -72,8 +72,9 @@ export function MarkdownKeySettings({ drafts }: { drafts: EditorDrafts }) {
         setAutomatic(enabled)
         void drafts.savePreference(autoSaveMemo, enabled).then(ok => setMessage(ok ? '已保存到本机' : '仅本次生效'))
       }} />
-      编辑已有笔记时，停笔 2 秒自动保存
+      编辑已有笔记时，停笔 2 秒自动保存到本机
     </label>
+    <p className="fl-review-note">自动保存后，停笔约 15 秒合并上传。按 Ctrl / ⌘ + S 可立即同步。</p>
     <label className="fl-direct-setting">
       <input type="checkbox" checked={clean} onChange={event => {
         const enabled = event.target.checked

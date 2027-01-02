@@ -15,6 +15,7 @@ import { useEffect } from 'react'
 export type ShortcutAction =
   /** Focus the search box. */
   | { kind: 'search' }
+  | { kind: 'switch' }
   /** Focus the capture box. */
   | { kind: 'compose' }
   /** Lock a web vault. */
@@ -65,6 +66,7 @@ export function resolveShortcut(event: ShortcutEvent): ShortcutAction | null {
   // modified keystroke to the browser.
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
     if (event.key === 'k' || event.key === 'K') return { kind: 'search' }
+    if (!event.shiftKey && (event.key === 'o' || event.key === 'O')) return { kind: 'switch' }
     if (event.shiftKey && (event.key === 'l' || event.key === 'L')) return { kind: 'lock' }
     return null
   }
@@ -118,10 +120,13 @@ export interface ShortcutTarget {
 export function createKeydownHandler(
   handler: (action: ShortcutAction) => void,
   allowLock = false,
+  allowSwitch = false,
 ): (event: KeyboardEvent) => void {
   return (event) => {
     const action = resolveShortcut(event)
     if (action === null) return
+    if (action.kind === 'switch' &&
+      (!allowSwitch || event.defaultPrevented || event.isComposing || event.repeat)) return
     if (action.kind === 'lock' &&
       (!allowLock || event.defaultPrevented || event.isComposing || event.repeat)) return
     // Only once the key is known to be ours, so an unrecognised keystroke is
@@ -141,8 +146,9 @@ export function bindShortcuts(
   handler: (action: ShortcutAction) => void,
   target: ShortcutTarget,
   allowLock = false,
+  allowSwitch = false,
 ): () => void {
-  const onKeyDown = createKeydownHandler(handler, allowLock)
+  const onKeyDown = createKeydownHandler(handler, allowLock, allowSwitch)
   target.addEventListener('keydown', onKeyDown)
   // The same function reference, which is the whole reason it is held here: a
   // listener removed by a freshly built equivalent is not removed at all.
@@ -160,9 +166,10 @@ export function useShortcuts(
   handler: (action: ShortcutAction) => void,
   enabled = true,
   allowLock = false,
+  allowSwitch = false,
 ): void {
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return undefined
-    return bindShortcuts(handler, window, allowLock)
-  }, [handler, enabled, allowLock])
+    return bindShortcuts(handler, window, allowLock, allowSwitch)
+  }, [handler, enabled, allowLock, allowSwitch])
 }

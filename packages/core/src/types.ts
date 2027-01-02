@@ -12,6 +12,8 @@ export interface Memo {
   deletedAt?: number
   /** Stable unique id, minted client-side. */
   id: string
+  /** Original note of an unresolved concurrent edit. Stored inside the encrypted month. */
+  conflictOf?: string
   /** Raw markdown-ish body, tags included inline exactly as typed. */
   content: string
   /** Chosen once. Legacy memos may only have a device-local preference. */
@@ -47,8 +49,8 @@ export interface VaultHeader {
 /**
  * One month of memos, sealed as a single blob.
  *
- * Sharding by month keeps each write small, keeps git diffs readable, and
- * sidesteps the GitHub Contents API's practical size ceiling on large files.
+ * Larger envelopes are split across multiple transport files. This shape is
+ * always the complete ciphertext that the vault authenticates.
  */
 export interface Shard {
   /** Format version. */

@@ -11,7 +11,10 @@ import type { Memo } from '@flomo/core'
 export function diaryFor(memos: readonly Memo[], tag: string): Memo | undefined {
   let first: Memo | undefined
   for (const memo of memos) {
-    if ((!first || memo.createdAt < first.createdAt) && hasTag(memo, tag)) first = memo
+    if (!hasTag(memo, tag)) continue
+    // A conflict copy carries the same creation date and tags as the original.
+    if (!first || first.conflictOf === memo.id ||
+        (memo.conflictOf !== first.id && memo.createdAt < first.createdAt)) first = memo
   }
   return first
 }

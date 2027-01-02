@@ -8,7 +8,8 @@
  * vault.json          KDF params + a sealed known plaintext — safe to publish
  * todo.json           the TODO checklist, sealed under the vault key
  * data/2025-06.json   one month of memos, sealed under the vault key
- * data/2025-07.json
+ * data/2025-07.json   first chunk and index when the sealed month exceeds 1 MB
+ * data/parts/2025-07/<revision>/1.part   remaining ciphertext
  * ```
  *
  * `vault.json` holds no secrets. The salt and iteration count are public by
@@ -40,6 +41,7 @@ import {
   CHECK_PLAINTEXT,
 } from './crypto.ts'
 import { GitHubConflictError, GitHubError, type GitHubDirEntry, type GitHubFile } from './github.ts'
+import { DATA_DIR, VaultHeaderError, archiveParts, monthRevision, readMonth, retireParts, writeMonth, type MonthRevision } from './shard-storage.ts'
 import { EXTERNAL_MEDIA_PREFIX, isExternalMediaRef } from './r2.ts'
 import type { ExternalMediaStore } from './r2.ts'
 import { findTodo, indentTodoAt, insertTodoAt, moveTodoAt, outdentTodoAt, parseTodoDocument, parseTodoPlain, removeTodoAt, reorderTodoAt, reparentTodoAt, setTodoDone, collectCompleted, flattenTodos, insertAfterTodoAt, reopenAncestors, TODO_FILE, updateTodoAt } from './todos.ts'
@@ -60,8 +62,7 @@ function equal(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b)
 }
 
-/** Default directory holding the monthly shards. */
-export const DATA_DIR = 'data'
+export { DATA_DIR, VaultHeaderError }
 
 /** Directory holding encrypted media, sharded one day per subdirectory. */
 export const MEDIA_DIR = 'media'
@@ -82,16 +83,19 @@ export interface TextStore {
   writeText(
     path: string,
     text: string,
-    options: { sha?: string; message: string },
+    options: {
+      sha?: string
+      message: string
+      /** Complete ciphertext for the local month cache after a multipart PUT. */
+      cacheText?: string
+    },
   ): Promise<string>
   listDir(dir: string): Promise<GitHubDirEntry[]>
   /**
    * Delete a file.
    *
-   * Optional because it is only needed by {@link FlomoVault.reinitialize}: the
-   * normal lifecycle never removes anything from the repository. A store that
-   * cannot delete simply cannot re-initialize, which the vault reports rather
-   * than half-doing.
+   * Required by {@link FlomoVault.reinitialize}. Also used for best-effort
+   * cleanup of superseded month parts after a successful replacement.
    */
   deleteText?(path: string, options: { sha: string; message: string }): Promise<void>
   /** Media support. Omitted by simple stores; the vault reads media only when asked. */
@@ -127,24 +131,32 @@ async function mapMonths<T>(months: string[], task: (month: string) => Promise<T
   return results
 }
 
-/** Always re-list: a deleted month must disappear even when all other SHAs match. */
-export async function readVaultFiles(
-  store: TextStore, cached?: VaultFiles, progress?: LoadProgress,
-): Promise<VaultFiles> {
+/** Always re-list: a deleted month must disappear even when all other SHAs match.
+ * A foreground check can stop here without even reading local ciphertext. */
+export async function readVaultListing(store: TextStore) {
   const [entries, todo, tags] = await Promise.all([
     store.listDir(DATA_DIR), store.readText(TODO_FILE), store.readText(TAGS_FILE),
   ])
-  const files = new Map(entries.filter(e => /^\d{4}-\d{2}\.json$/.test(e.name))
+  const months = Object.fromEntries(entries.filter(e => /^\d{4}-\d{2}\.json$/.test(e.name))
     .map(e => [e.name.slice(0, 7), e]))
-  const months = [...files.keys()].sort().reverse()
+  return { months, todo, tags }
+}
+
+type Listing = Awaited<ReturnType<typeof readVaultListing>>
+
+export async function readVaultFiles(
+  store: TextStore, cached?: VaultFiles, progress?: LoadProgress, listing?: Listing,
+): Promise<VaultFiles> {
+  const { months: files, todo, tags } = listing ?? await readVaultListing(store)
+  const months = Object.keys(files).sort().reverse()
   let done = 0
   let hits = 0
   progress?.(0, months.length, 0)
   const pairs = await mapMonths(months, async month => {
-    const entry = files.get(month)!
+    const entry = files[month]!
     const previous = cached?.months[month]
     const hit = !!entry.sha && previous?.sha === entry.sha
-    const file = hit ? previous : await store.readText(entry.path)
+    const file = hit ? previous : await readMonth(store, month)
     if (!file) throw new VaultHeaderError(`分片 ${entry.name} 已变更，请重新同步。`)
     if (hit) hits++
     progress?.(++done, months.length, hits)
@@ -199,11 +211,6 @@ export class VaultExistsError extends Error {
   override readonly name: string = 'VaultExistsError'
 }
 
-/** Raised when `vault.json` is missing or malformed. */
-export class VaultHeaderError extends Error {
-  override readonly name: string = 'VaultHeaderError'
-}
-
 /** Raised by {@link FlomoVault.open} when the password does not authenticate. */
 export class WrongPasswordError extends Error {
   override readonly name: string = 'WrongPasswordError'
@@ -244,8 +251,8 @@ function parseHeader(text: string): VaultHeader {
  * @param month - the month the filename implies.
  * @returns the validated shard.
  */
-function parseShard(text: string, month: string): Shard {
-  const parsed = JSON.parse(text) as Partial<Shard>
+function parseShard(text: string, month: string): Shard & { partShas?: unknown } {
+  const parsed = JSON.parse(text) as Partial<Shard> & { partShas?: unknown }
   if (parsed.v !== 1 || typeof parsed.iv !== 'string' || typeof parsed.ct !== 'string') {
     throw new VaultHeaderError(`分片 ${month}.json 结构无法识别。`)
   }
@@ -254,6 +261,7 @@ function parseShard(text: string, month: string): Shard {
     month,
     iv: parsed.iv,
     ct: parsed.ct,
+    partShas: parsed.partShas,
     updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
   }
 }
@@ -308,13 +316,20 @@ export class FlomoVault {
   private readonly key: CryptoKey
   private readonly rawKey: Uint8Array
   private memos = new Map<string, Memo>()
-  private readonly shardShas = new Map<string, string>()
+  // References to the immutable, acknowledged records. An unchanged month
+  // reuses its existing objects, including their in-memory search index.
+  private readonly shardRevisions = new Map<string, MonthRevision & { memos: Memo[] }>()
   // A later edit to the same month must survive an earlier, slower upload.
   private readonly dirty = new Map<string, number>()
   private readonly originals = new Map<string, Memo | null>()
   private baseTags: string[] = []
   private baseTodos: Todo[] = []
-  conflictCopies = 0
+  private todoConflicts = 0
+  get conflictCopies() {
+    let count = this.todoConflicts
+    for (const memo of this.memos.values()) if (memo.conflictOf && memo.deletedAt === undefined) count++
+    return count
+  }
   /** Incremented when a rejected PUT causes a remote merge during flush. */
   remoteRevision = 0
 
@@ -543,6 +558,8 @@ export class FlomoVault {
     for (const item of archivedFiles) {
       const original = await store.readText(item.path)
       if (!original) continue
+      const parts = item.path.startsWith(DATA_DIR + '/')
+        ? await archiveParts(store, original, item.name.slice(0, 7), archiveDir) : []
       // Copy first, delete second: at no instant does the ciphertext exist in
       // neither place, so a failed run leaves something to recover from.
       await store.writeText(`${archiveDir}/${item.name}`, original.text, {
@@ -552,6 +569,7 @@ export class FlomoVault {
         sha: original.sha,
         message: `flomo: archive ${item.name} (reinitialize)`,
       })
+      await retireParts(store, parts)
       archived += 1
     }
 
@@ -627,6 +645,7 @@ export class FlomoVault {
         }
         const merged = { ...body, pinned: after.pinned === before.pinned ? current.pinned : after.pinned,
           deletedAt: after.deletedAt === before.deletedAt ? current.deletedAt : after.deletedAt }
+        if (before.conflictOf && (!after.conflictOf || !current.conflictOf)) delete merged.conflictOf
         if (!merged.pinned) delete merged.pinned
         if (!merged.deletedAt) delete merged.deletedAt
         if (!equal(current, merged)) this.changeMemo(id, merged)
@@ -635,9 +654,8 @@ export class FlomoVault {
       // A lost PUT response can replay an already accepted copy. Do not duplicate it.
       if ([...this.memos.values()].some(m => m.createdAt === after.createdAt &&
           m.updatedAt === after.updatedAt && m.content === after.content && equal(m.images, after.images))) continue
-      const copy = { ...after, id: this.newId() }
+      const copy = { ...after, id: this.newId(), conflictOf: after.conflictOf ?? id }
       this.changeMemo(copy.id, copy)
-      this.conflictCopies++
     }
     if (changes.tags) {
       const { before, after } = changes.tags
@@ -678,11 +696,19 @@ export class FlomoVault {
       else {
         if (other) result.push(other)
         result.push(copy(local))
-        this.conflictCopies++
+        this.todoConflicts++
       }
     }
     for (const [id, task] of cloud) if (!equal(base.get(id), task)) result.push(task)
     return result
+  }
+
+  /** Compare against this instance's confirmed versions, not another tab's cache. */
+  matchesSnapshot(files: VaultFiles | Listing): boolean {
+    return this.shardRevisions.size === Object.keys(files.months).length &&
+      Object.entries(files.months).every(([month, file]) => !!file.sha && this.shardRevisions.get(month)?.sha === file.sha) &&
+      (files.todo ? !!files.todo.sha && files.todo.sha === this.todoSha : this.todoSha === null) &&
+      (files.tags ? !!files.tags.sha && files.tags.sha === this.tagsSha : this.tagsSha === null)
   }
 
   /** Authenticate a complete snapshot before replacing any part of the active view. */
@@ -691,15 +717,21 @@ export class FlomoVault {
     let done = 0
     const shards = await mapMonths(months, async month => {
       const file = files.months[month]!
+      const confirmed = preserveChanges && file.sha && this.shardRevisions.get(month)
+      if (confirmed && confirmed.sha === file.sha) {
+        progress?.(++done, months.length, 0)
+        return { month, revision: confirmed }
+      }
       const shard = parseShard(file.text, month)
       const plain = await openSealed(this.key, shard)
       const memos = JSON.parse(plain) as Memo[]
       if (!Array.isArray(memos)) throw new VaultHeaderError('分片内容无法识别。')
       progress?.(++done, months.length, 0)
-      return { month, memos, sha: file.sha }
+      return { month, revision: { ...monthRevision(file.sha, shard), memos } }
     })
 
-    const tasks = files.todo
+    const keepTasks = preserveChanges && (files.todo ? !!files.todo.sha && files.todo.sha === this.todoSha : this.todoSha === null)
+    const tasks = keepTasks ? undefined : files.todo
       ? parseTodoPlain(await openSealed(this.key, parseTodoDocument(files.todo.text)))
       : []
     let tags: string[] = []
@@ -712,24 +744,26 @@ export class FlomoVault {
 
     const memos = new Map<string, Memo>()
     for (const shard of shards) {
-      for (const memo of shard.memos) memos.set(memo.id, memo)
+      for (const memo of shard.revision.memos) memos.set(memo.id, memo)
     }
     const pending = preserveChanges ? this.pendingChanges() : null
     this.originals.clear()
     this.memos = memos
-    this.shardShas.clear()
-    for (const shard of shards) this.shardShas.set(shard.month, shard.sha)
-    this.todoItems = reopenAncestors(tasks.filter(todo => !todo.removed))
-    this.removedTodos = tasks.filter(todo => todo.removed)
-    this.todoHistory = []
-    this.todoSha = files.todo?.sha ?? null
-    this.todosDirty = false
+    this.shardRevisions.clear()
+    for (const shard of shards) this.shardRevisions.set(shard.month, shard.revision)
+    if (tasks) {
+      this.todoItems = reopenAncestors(tasks.filter(todo => !todo.removed))
+      this.removedTodos = tasks.filter(todo => todo.removed)
+      this.todoHistory = []
+      this.todoSha = files.todo?.sha ?? null
+      this.todosDirty = false
+      this.baseTodos = [...this.todoItems, ...this.removedTodos]
+    } else if (pending) delete pending.todos
     this.manualTags = tags
     this.tagsSha = files.tags?.sha ?? null
     this.tagsDirty = false
     this.dirty.clear()
     this.baseTags = [...tags]
-    this.baseTodos = [...this.todoItems, ...this.removedTodos]
     if (pending) this.applyChanges(pending)
     let count = 0
     for (const memo of memos.values()) if (memo.deletedAt === undefined) count++
@@ -1157,6 +1191,26 @@ export class FlomoVault {
     this.changeMemo(id, updated)
     this.syncFromDiary(updated, existing)
     return updated
+  }
+
+  /** Resolve precisely the versions reviewed. Undefined content keeps both.
+   * Leave merged copies in the recycle bin so this operation is recoverable. */
+  resolveConflict(copy: Memo, original?: Memo, content?: string): void {
+    if (!copy.conflictOf || copy.deletedAt !== undefined || !equal(copy, this.memos.get(copy.id))) {
+      throw Error('副本已发生变化，请重新打开对比。')
+    }
+    const { conflictOf, ...independent } = copy
+    if (content === undefined) {
+      this.changeMemo(copy.id, independent)
+      return
+    }
+    if (!original || original.id !== conflictOf || original.id === copy.id || original.deletedAt !== undefined ||
+        !equal(original, this.memos.get(original.id))) throw Error('原笔记已发生变化，请重新打开对比。')
+    if (!content.trim()) throw Error('请填写合并后的正文。')
+    const images = [...new Set([...(original.images ?? []), ...(copy.images ?? [])])]
+    const updated = this.edit(original.id, content)
+    if (images.length) this.changeMemo(original.id, { ...updated, images })
+    this.changeMemo(copy.id, { ...independent, deletedAt: Date.now() })
   }
 
   /**
@@ -1686,7 +1740,7 @@ export class FlomoVault {
   private async writeShard(month: string): Promise<void> {
     let revision: number | undefined
     let uploaded: Memo[]
-    const sealShard = async (): Promise<string> => {
+    const write = async (): Promise<MonthRevision> => {
       const inMonth = [...this.memos.values()].filter(
         (memo) => monthOf(memo.createdAt) === month,
       )
@@ -1701,13 +1755,12 @@ export class FlomoVault {
         ct: body.ct,
         updatedAt: new Date().toISOString(),
       }
-      return `${JSON.stringify(shard)}\n`
+      return writeMonth(this.store, shard, this.shardRevisions.get(month))
     }
     const path = `${DATA_DIR}/${month}.json`
-    const options = () => ({ sha: this.shardShas.get(month), message: `flomo: update ${month}` })
-    let sha: string
+    let savedRevision: MonthRevision
     try {
-      sha = await this.store.writeText(path, await sealShard(), options())
+      savedRevision = await write()
     } catch (error) {
       if (!(error instanceof GitHubConflictError)) throw error
       // Only a copy that opens is replaced. One that does not may be a damaged
@@ -1721,9 +1774,9 @@ export class FlomoVault {
           { cause },
         )
       })
-      sha = await this.store.writeText(path, await sealShard(), options())
+      savedRevision = await write()
     }
-    this.shardShas.set(month, sha)
+    this.shardRevisions.set(month, { ...savedRevision, memos: uploaded! })
     const saved = new Map(uploaded!.map(memo => [memo.id, memo]))
     for (const [id, before] of this.originals) {
       const current = this.memos.get(id)
@@ -1743,13 +1796,14 @@ export class FlomoVault {
    * @param month - the shard month.
    */
   private async mergeRemoteShard(month: string): Promise<void> {
-    const file = await this.store.readText(`${DATA_DIR}/${month}.json`)
+    const file = await readMonth(this.store, month)
     if (!file) {
       // Gone from the repository altogether: the retry recreates it.
-      this.shardShas.delete(month)
+      this.shardRevisions.delete(month)
       return
     }
-    const plain = await openSealed(this.key, parseShard(file.text, month))
+    const shard = parseShard(file.text, month)
+    const plain = await openSealed(this.key, shard)
     const remote = JSON.parse(plain) as Memo[]
     if (!Array.isArray(remote)) throw new VaultHeaderError('分片内容无法识别。')
     const pending = this.pendingChanges().memos.filter(({ before, after }) =>
@@ -1762,7 +1816,7 @@ export class FlomoVault {
       if (monthOf(memo.createdAt) === month) this.memos.set(memo.id, memo)
     }
     this.applyChanges({ memos: pending })
-    this.shardShas.set(month, file.sha)
+    this.shardRevisions.set(month, { ...monthRevision(file.sha, shard), memos: remote })
   }
 
   /**

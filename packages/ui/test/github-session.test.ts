@@ -681,6 +681,107 @@ describe('incremental loading', () => {
     return session
   }
 
+  it('updates from a shared warm cache even if another tab already fetched the new SHA', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const memo = session.add('初稿 #读书')
+    await session.save()
+    const writer = reader(cache)
+    await writer.unlock('pw')
+    writer.edit(memo.id, '第二稿 #旅行')
+    await writer.save()
+    assert.equal(session.getSnapshot().memos[0]?.content, '初稿 #读书')
+    api.reads.length = 0
+    await session.checkSync(true)
+    assert.equal(session.getSnapshot().memos[0]?.content, '第二稿 #旅行')
+    assert.deepEqual(session.getSnapshot().tags, [{ tag: '旅行', count: 1 }])
+    assert.deepEqual(api.reads, ['vault.json', 'data', 'todo.json', 'tags.json'])
+    const before = session.getSnapshot().memos
+    await session.checkSync()
+    assert.equal(api.reads.length, 4, 'focus immediately after sync is free')
+    await session.checkSync(true)
+    assert.equal(before, session.getSnapshot().memos, 'no rerender of the feed for unchanged content')
+  })
+
+  it('opens a large split month from the local cache offline and updates it online', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession(60_000, cache)
+    const text = '测试'.repeat(135_000)
+    const memo = session.add(text)
+    await session.save()
+    assert.equal(session.getSnapshot().pendingSync, false)
+    assert.ok(api.writes.some(path => path.startsWith('data/parts/')))
+    const other = reader(cache)
+    api.offline = true
+    await other.refresh()
+    await other.unlock('pw')
+    assert.equal(other.getSnapshot().memos[0]?.content.length, text.length)
+    other.edit(memo.id, '缩短内容')
+    api.offline = false
+    await other.retrySync()
+    assert.equal(other.getSnapshot().pendingSync, false)
+    assert.ok(api.writes.some(path => path.startsWith('DELETE data/parts/')))
+    await session.checkSync(true)
+    assert.equal(session.getSnapshot().memos[0]?.content, '缩短内容')
+  })
+
+  it('batches editor writes until idle, caps continuous input and lets explicit save bypass the delay', async t => {
+    const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
+    const memo = session.add('初稿')
+    await session.save()
+    const before = api.writes.length
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+    const input = (text: string) => {
+      const slot = 'memo:' + memo.id
+      session.drafts.backup(slot, { value: text, base: '初稿' })
+      session.drafts.schedule(slot, () => {
+        session.edit(memo.id, text)
+        session.drafts.submitted(slot, memo.id, text)
+        session.queueEditorSave()
+      })
+    }
+    const saved = () => new Promise<void>(done => {
+      const off = session.subscribe(() => {
+        if (!session.getSnapshot().saving && !session.getSnapshot().pendingSync) { off(); done() }
+      })
+    })
+    for (let i = 0; i < 3; i++) {
+      input('段落' + i)
+      t.mock.timers.tick(2450)
+      assert.equal(session.getSnapshot().memos[0]?.content, '段落' + i)
+    }
+    t.mock.timers.tick(12549)
+    assert.equal(api.writes.length, before)
+    const idle = saved()
+    t.mock.timers.tick(1)
+    await idle
+    assert.equal(api.writes.length, before + 1)
+    for (let i = 0; i < 60; i++) {
+      input('连续' + i)
+      t.mock.timers.tick(1000)
+    }
+    assert.equal(session.getSnapshot().memos[0]?.content, '连续59')
+    const capped = saved()
+    t.mock.timers.tick(1)
+    await capped
+    assert.equal(api.writes.length, before + 2)
+    input('手动保存')
+    session.drafts.flushEditors()
+    await session.save()
+    assert.equal(api.writes.length, before + 3)
+    input('中间版')
+    t.mock.timers.tick(3000)
+    const latest = saved()
+    for (let i = 0; i < 57; i++) {
+      input('后续' + i)
+      t.mock.timers.tick(1000)
+    }
+    await latest
+    assert.equal(api.writes.length, before + 4)
+    assert.equal(session.getSnapshot().memos[0]?.content, '后续56', 'deadline captures input after the brief pause')
+    assert.equal(session.getSnapshot().pendingSync, false)
+  })
+
   it('reads the header once, reuses authenticated months and updates only after a full sync', async () => {
     const cache = new MemoryCacheArea()
     const { session, api } = await unlockedSession()
@@ -885,6 +986,19 @@ describe('incremental loading', () => {
     assert.deepEqual(snapshot.todos.map(t => t.content).sort(), ['本机待办', '其他任务'].sort())
     assert.deepEqual(snapshot.tags.map(t => t.tag).sort(), ['本机标签', '云端标签'].sort())
     assert.equal(snapshot.trashed?.[0]?.id, removed.id)
+    assert.equal(snapshot.conflictCopies, 1, 'survives a fresh download')
+    const copy = snapshot.memos.find(row => row.conflictOf === memo.id)!
+    const originalNote = snapshot.memos.find(row => row.id === memo.id)!
+    assert.equal(copy.content, '本机最终稿')
+    synced.edit(memo.id, '已再次变化')
+    await assert.rejects(synced.resolveConflict(copy, originalNote, '尝试合并'), /发生变化/)
+    assert.equal(synced.getSnapshot().conflictCopies, 1)
+    await synced.resolveConflict(copy, synced.getSnapshot().memos.find(row => row.id === memo.id), '合并版本 #校对')
+    assert.equal(synced.getSnapshot().conflictCopies, 0)
+    await reopened.checkSync(true)
+    assert.deepEqual(reopened.getSnapshot().memos.map(row => row.content), ['合并版本 #校对'])
+    assert.equal(reopened.getSnapshot().conflictCopies, 0)
+    assert.ok(reopened.getSnapshot().trashed?.some(row => row.id === copy.id && !row.conflictOf))
   })
 
   it('keeps a second revision pending if an earlier upload completes while editing', async () => {

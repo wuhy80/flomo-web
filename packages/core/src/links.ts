@@ -15,50 +15,19 @@
  * the markup first means a link points at notes that *discuss* the topic, not at
  * notes that link to it.
  *
- * Resolution is computed on demand for one memo rather than as a whole-corpus
- * index. Backlinks are only ever asked for the note in focus, and a lazy scan is
- * O(n) against an index that would cost O(n·t·n) to build for a corpus most of
- * which nobody will ever open.
+ * Cache each immutable memo's extracted links and prose, then resolve only
+ * the requested target. No full graph or persistent plaintext is needed.
  *
  * @module @flomo/core/links
  */
 
-import { insideInlineSpan, parseBlocks, proseText, type Block } from './blocks.ts'
-import { flattenTokens, markupOf, tokenizeInline, type InlineToken } from './inline.ts'
+import { insideInlineSpan, parseBlocks, type Block } from './blocks.ts'
+import { tokenizeInline, type InlineToken } from './inline.ts'
+import { linkProse, memoLinks } from './memo-index.ts'
+export { parseLinks } from './memo-index.ts'
 import { outlineText } from './outline.ts'
 import { hasTag } from './tags.ts'
 import type { Memo } from './types.ts'
-
-/**
- * The distinct link targets in a memo body, in first-appearance order.
- *
- * Runs over the body's prose only: `[[x]]` inside a fenced block is bracket
- * syntax in someone's snippet, not a link to a note. The walk is depth-first
- * over container marks, so a `[[link]]` inside bold resolves like a flat one.
- * @param content - the raw body.
- * @returns the targets, trimmed and without brackets.
- */
-export function parseLinks(content: string): string[] {
-  const seen = new Set<string>()
-  for (const token of flattenTokens(tokenizeInline(proseText(content)))) {
-    if (token.type === 'link') seen.add(token.value)
-  }
-  return [...seen]
-}
-
-/**
- * Rebuild a body's prose with every link blanked.
- *
- * Two jobs at once: it keeps link text out of the "does this memo discuss X"
- * test, and it drops fenced blocks so a snippet cannot match either.
- * @param content - the raw body.
- * @returns the prose with link targets replaced by a space.
- */
-function withoutLinks(content: string): string {
-  const prose = (tokens: InlineToken[]): string => tokens.map(t =>
-    t.type === 'link' ? ' ' : t.children ? prose(t.children) : markupOf(t) ?? t.value).join('')
-  return prose(tokenizeInline(proseText(content)))
-}
 
 /** A leading # or a trailing # can be part of an existing topic (e.g. C#). */
 export function wikiDestination(target: string) {
@@ -144,7 +113,7 @@ export function matchesLinkTarget(memo: Memo, target: string): boolean {
   if (!topic) return false
   if (topic.startsWith('memo:')) {
     if (topic.slice(5) !== memo.id) return false
-  } else if (!hasTag(memo, topic) && !withoutLinks(memo.content).toLocaleLowerCase().includes(topic.toLocaleLowerCase())) return false
+  } else if (!hasTag(memo, topic) && !linkProse(memo).includes(topic.toLocaleLowerCase())) return false
   if (!heading) return true
   if (heading.startsWith('^')) return blockMatch(memo.content, heading).length > 0
   return wikiHeadings(memo.content).some(h => equal(h, heading))
@@ -184,7 +153,7 @@ export interface OutgoingLink {
  * @returns the links, in the order they first appear.
  */
 export function outgoingLinks(memo: Memo, memos: readonly Memo[]): OutgoingLink[] {
-  return parseLinks(memo.content).map((target) => ({
+  return memoLinks(memo).map((target) => ({
     target,
     matches: resolveLinkTarget(target, memos, memo.id),
   }))
@@ -209,7 +178,7 @@ export function backlinks(memo: Memo, memos: readonly Memo[]): Backlink[] {
 
   for (const other of memos) {
     if (other.id === memo.id) continue
-    for (const target of parseLinks(other.content)) {
+    for (const target of memoLinks(other)) {
       if (matchesLinkTarget(memo, target)) {
         found.push({ source: other, target })
         break

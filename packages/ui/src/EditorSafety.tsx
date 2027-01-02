@@ -5,7 +5,7 @@ import type { EditorDrafts, EditorModeName } from './editor-drafts.ts'
 export interface NoteActions {
   create: (content: string, mode?: EditorModeName) => void
   append?: (id: string, content: string) => boolean
-  save: () => void
+  save: (automatic?: boolean) => void
 }
 export const NoteActionsContext = createContext<NoteActions | undefined>(undefined)
 export const SyncContext = createContext('')
@@ -25,8 +25,17 @@ export function EditorDialog({ title, close, children }: { title: string; close:
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
+    const source = document.activeElement
     dialog.showModal()
-    return () => dialog.close()
+    return () => {
+      // The browser may reset the live editor selection when returning focus.
+      // Preserve it before the editor's own unmount handler records its position.
+      if (source instanceof HTMLTextAreaElement && source.isConnected) {
+        const { selectionStart, selectionEnd, selectionDirection } = source
+        dialog.close()
+        source.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
+      } else dialog.close()
+    }
   }, [])
   return <dialog ref={ref} className="fl-edit-dialog" aria-label={title}
     onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); close() }}>
@@ -50,25 +59,31 @@ export function ExitDraft({ keep, discard, close, automatic }: {
   </EditorDialog>
 }
 
-export function CompareDraft({ initial, value, overwrite, reset, close, mode }: {
-  initial: string; value: string; overwrite: () => void; reset: () => void; close: () => void; mode: EditorModeName
+export function VersionDiff({ initial, value, left, right }: {
+  initial: string; value: string; left: string; right: string
 }) {
-  const notes = useContext(NoteActionsContext)
   const [diff, setDiff] = useState<{ initial: string; value: string; body: ReactNode }>()
   useEffect(() => {
     let active = true
     void import('./History.tsx').then(({ comparison }) => {
-      if (active) setDiff({ initial, value, body: comparison(initial, value, ['已保存版本', '当前草稿']) })
+      if (active) setDiff({ initial, value, body: comparison(initial, value, [left, right]) })
     }).catch(() => { /* Offline, keep the plain side-by-side comparison. */ })
     return () => { active = false }
-  }, [initial, value])
+  }, [initial, value, left, right])
+  return diff && diff.value === value && diff.initial === initial ? diff.body : <>
+    <section><strong>{left}</strong><pre>{initial}</pre></section>
+    <section><strong>{right}</strong><pre>{value}</pre></section>
+  </>
+}
+
+export function CompareDraft({ initial, value, overwrite, reset, close, mode }: {
+  initial: string; value: string; overwrite: () => void; reset: () => void; close: () => void; mode: EditorModeName
+}) {
+  const notes = useContext(NoteActionsContext)
   return <EditorDialog title="笔记已有更新" close={close}>
     <p>请核对两个版本。覆盖后，将以当前草稿为准。</p>
     <div className="fl-edit-versions fl-version-diff">
-      {diff && diff.value === value && diff.initial === initial ? diff.body : <>
-        <section><strong>已保存版本</strong><pre>{initial}</pre></section>
-        <section><strong>当前草稿</strong><pre>{value}</pre></section>
-      </>}
+      <VersionDiff initial={initial} value={value} left="已保存版本" right="当前草稿" />
     </div>
     <footer>
       <button className="fl-button fl-button-ghost" type="button" onClick={close}>继续编辑</button>

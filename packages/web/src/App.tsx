@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createR2MediaStore, GitHubContentsStore } from '@flomo/core'
 import { FlomoApp, GitHubVaultSession, browserCacheArea, tokenDaysLeft, type FlomoAppProps } from '@flomo/ui'
 
+import { backgroundIndex } from './background-index.ts'
 import { clearConfig, configFromLogin, loadConfig, saveConfig } from './config.ts'
 import type { StorageConfig, WebConfig } from './config.ts'
 import { TOKEN_CREATE_URL } from './connection-rules.ts'
@@ -165,7 +166,8 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     if (!session) return
-    return () => session.dispose()
+    const stop = backgroundIndex(session)
+    return () => { stop(); session.dispose() }
   }, [session])
 
   const handleSubmit = useCallback((next: WebConfig) => {
@@ -175,8 +177,8 @@ export function App(): React.ReactElement {
     setNotice(null)
   }, [])
 
-  const handleDisconnect = useCallback(() => {
-    if (session?.hasLocalEdits && !window.confirm('本机还有未同步的改动。断开会永久清除这些改动和本机草稿。仍要断开吗？')) return
+  const handleDisconnect = useCallback(async () => {
+    if (await session?.hasLocalEdits() && !window.confirm('本机还有未同步的改动。断开会永久清除这些改动和本机草稿。仍要断开吗？')) return
     // The remembered vault key, encrypted drafts and offline copies all belong to this device.
     session?.resetLocal()
     clearConfig()

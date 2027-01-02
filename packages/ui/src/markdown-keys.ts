@@ -20,7 +20,7 @@ export const preferenceKey = 'markdown-keys'
 
 // Keep clipboard, selection, undo, find/replace and app search available.
 const reserved = new Set(['S', 'A', 'C', 'V', 'X', 'Y', 'Z', 'F', 'H', 'K', 'Shift+K', 'Shift+Z', 'Shift+V',
-  'N', 'T', 'W', 'R', 'L', 'Shift+N', 'Shift+T', 'Shift+W', 'Shift+R'])
+  'N', 'O', 'T', 'W', 'R', 'L', 'Shift+N', 'Shift+T', 'Shift+W', 'Shift+R'])
 
 export function formatKey(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'>) {
   if ((!event.ctrlKey && !event.metaKey) || event.altKey || !/^[a-z]$/i.test(event.key)) return ''
@@ -34,8 +34,8 @@ export function markdownKeys(drafts?: Pick<EditorDrafts, 'preference'>): KeyMap 
   const keys = { ...defaultKeys }
   const used = new Set<string>()
   for (const [id] of formatActions) {
-    // A previously assigned Ctrl+S now belongs to Save. Preserve all other shortcuts.
-    const key = saved[id] === 'S' ? '' : saved[id] ?? defaultKeys[id]
+    // Save and Quick Switcher own these keys now. Preserve other shortcuts.
+    const key = saved[id] === 'S' || saved[id] === 'O' ? '' : saved[id] ?? defaultKeys[id]
     if (typeof key !== 'string' || (key && (!/^(Shift\+)?[A-Z]$/.test(key) || used.has(key) || reserved.has(key)))) {
       return defaultKeys
     }

@@ -125,6 +125,25 @@ function keyboardEvent(
 }
 
 describe('keydown listener', () => {
+  it('opens the quick switcher during editing only when available, outside composition', () => {
+    const seen: unknown[] = []
+    const handle = createKeydownHandler(action => seen.push(action), false, true)
+    const combo = { ctrlKey: true, target: element('TEXTAREA') }
+    const unavailable = keyboardEvent('o', combo)
+    createKeydownHandler(action => seen.push(action))(unavailable.event)
+    assert.equal(unavailable.defaulted(), false)
+    for (const flag of ['shiftKey', 'repeat', 'isComposing', 'defaultPrevented', 'altKey']) {
+      const ignored = keyboardEvent('o', { ...combo, [flag]: true })
+      handle(ignored.event)
+      assert.equal(ignored.defaulted(), false)
+    }
+    const open = keyboardEvent('o', combo)
+    handle(open.event)
+    assert.equal(open.defaulted(), true)
+    handle(keyboardEvent('O', { metaKey: true }).event)
+    assert.deepEqual(seen, [{ kind: 'switch' }, { kind: 'switch' }])
+  })
+
   it('only locks when enabled, once per Ctrl/Cmd+Shift+L, including during editing', () => {
     const seen: unknown[] = []
     const handle = createKeydownHandler(action => seen.push(action), true)

@@ -31,6 +31,16 @@ const init = `(() => {
   }
   const serve = window.fetch
   window.mediaReads = 0
+  window.indexedRows = 0
+  const NativeWorker = window.Worker
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      super(url, options)
+      if (String(url).includes('memo-index.worker')) this.addEventListener('message', ({ data }) => {
+        window.indexedRows += data.length
+      })
+    }
+  }
   window.fetch = async (...args) => {
     if (sessionStorage.offline) throw new TypeError('Failed to fetch')
     if (String(args[0]).includes('/media/')) {
@@ -39,6 +49,18 @@ const init = `(() => {
     }
     return serve(...args)
   }
+  window.localValues = (name = 'pending') => new Promise((resolve, reject) => {
+    const open = indexedDB.open('flomo-sim-local')
+    open.onsuccess = () => {
+      const db = open.result
+      if (!db.objectStoreNames.contains(name)) { db.close(); reject(Error('Missing store ' + name)); return }
+      const request = db.transaction(name).objectStore(name).getAll()
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+      db.close()
+    }
+    open.onerror = () => reject(open.error)
+  })
   window.cachedData = () => new Promise(resolve => {
     const open = indexedDB.open('flomo-sim-ciphertext')
     open.onsuccess = async () => {
@@ -70,6 +92,7 @@ try {
   assert.ok(!JSON.stringify([manifests, months]).includes('测试插图'))
   assert.equal(images.length, 1)
   assert.deepEqual(Object.values(images[0]), [...Buffer.from(image, 'base64')])
+  await waitFor('window.indexedRows >= 1070', 'background search index ready')
   console.log('migrated', months.length, 'encrypted months, 1 encrypted image, 4 GitHub text requests')
 
   await app.typeInto('.fl-composer textarea', '未提交的本机草稿')
@@ -87,12 +110,14 @@ try {
   await app.clickInMemo('第1070篇', '编辑')
   const edit = 'document.querySelector(".fl-memo-edit textarea")'
   await app.replaceText('.fl-memo-edit textarea', '第1070篇 离线编辑的笔记')
-  await waitFor('Object.keys(localStorage).some(k => k.includes(":pending:"))', 'encrypted offline edit')
+  await waitFor('localValues().then(rows => rows.length === 1)', 'encrypted offline edit')
+  assert.equal(await evaluate('Object.keys(localStorage).some(k => k.includes(":pending:"))'), false)
+  assert.equal(await evaluate('localValues().then(rows => JSON.stringify(rows).includes("离线编辑的笔记"))'), false)
   assert.equal(await evaluate('JSON.stringify(localStorage).includes("离线编辑的笔记")'), false)
   assert.equal(await evaluate('window.__flomoWrites.length'), 0)
   await evaluate('sessionStorage.removeItem("offline")')
   await app.clickLabel('重新同步')
-  await waitFor('window.__flomoWrites.length === 1 && !Object.keys(localStorage).some(k => k.includes(":pending:"))', 'sync after reconnect')
+  await waitFor('window.__flomoWrites.length === 1 && localValues().then(rows => !rows.length)', 'sync after reconnect')
   assert.equal(await evaluate(edit + '.value'), '第1070篇 离线编辑的笔记')
   assert.equal(await evaluate(editor + '.value'), '未提交的本机草稿')
   assert.equal(await evaluate('document.querySelector(".fl-search input").value'), '第1070篇')
@@ -105,6 +130,9 @@ try {
   await app.clickInMemo('测试插图', '编辑')
   await evaluate('sessionStorage.offline = "1"')
   await app.replaceText('[data-memo-id="image"] textarea', '正在离线写作，等待重新联网')
+  await waitFor('localValues().then(rows => rows.length === 1)', 'stored locally before upload')
+  assert.equal(await evaluate('window.__flomoWrites.length'), 1)
+  await evaluate('document.querySelector(".fl-cloud-sync").click()')
   await waitFor('document.body.innerText.includes("离线中")', 'failed upload left a local copy')
   await evaluate('document.querySelector(\'[data-memo-id="image"] textarea\').setSelectionRange(3, 3)')
   await new Promise(resolve => setTimeout(resolve, 500))
@@ -122,7 +150,7 @@ try {
     await evaluate('window.__flomoWrites.push(' + JSON.stringify(write) + ')')
   }
   await evaluate('sessionStorage.removeItem("offline"); window.dispatchEvent(new Event("online"))')
-  await waitFor('window.__flomoWrites.length === 2 && !Object.keys(localStorage).some(k => k.includes(":pending:"))', 'automatic sync after online event')
+  await waitFor('window.__flomoWrites.length === 2 && localValues().then(rows => !rows.length)', 'automatic sync after online event')
   console.log('offline reload, caret restoration and automatic sync passed')
 
   await evaluate('sessionStorage.offline = "1"; window.__previous = true')
@@ -131,6 +159,16 @@ try {
   await replaceRemote('另一台设备更新的正文')
   await evaluate('sessionStorage.removeItem("offline"); window.dispatchEvent(new Event("online"))')
   await waitFor(edit + '?.value === "另一台设备更新的正文"', 'untouched editor follows background sync')
+  await waitFor('!document.querySelector(".fl-cloud-sync").disabled', 'first sync complete')
+  await replaceRemote('切回窗口后读到另一台设备更新的内容')
+  await evaluate(`(() => {
+    const now = Date.now
+    Date.now = () => now() + 31000
+    window.dispatchEvent(new Event('focus'))
+    Date.now = now
+  })()`)
+  await waitFor(edit + '?.value === "切回窗口后读到另一台设备更新的内容"', 'focus retrieves a changed month')
+  await waitFor('!document.querySelector(".fl-cloud-sync").disabled', 'foreground sync complete')
   await evaluate('sessionStorage.offline = "1"; window.__previous = true')
   await cdp.send('Page.reload')
   await waitFor('!window.__previous && !!' + edit + ' && document.body.innerText.includes("离线中")', 'editing the synced revision')
@@ -156,7 +194,9 @@ try {
   await app.clickLabel('断开并清除本机凭据')
   await waitFor('!localStorage.getItem("flomo-sim:trust:v1")', 'forget trusted key')
   assert.deepEqual(await evaluate('cachedData()'), [[], [], []])
-  console.log('disconnect cleared cached ciphertext and device trust')
+  assert.deepEqual(await evaluate('localValues("history")'), [])
+  assert.deepEqual(await evaluate('localValues("pending")'), [])
+  console.log('disconnect cleared cached ciphertext, encrypted history, pending data and device trust')
 } finally {
   app.close()
 }

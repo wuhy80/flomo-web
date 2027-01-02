@@ -1,5 +1,7 @@
 import { isInsideFence, parseTags, tagKey } from '@flomo/core'
 import type { CacheArea, FlomoVault, Memo } from '@flomo/core'
+import { localDatabase, clearLocal } from './local-ciphertext.ts'
+import { HistoryArchive, archiveBudget, versionLimit, type HistoryChange } from './history-archive.ts'
 import { diaryDayOf, diaryFor, diaryTagOf } from './views.ts'
 
 export type EditorModeName = NonNullable<Memo['editorMode']>
@@ -81,6 +83,8 @@ export class EditorDrafts {
   private vault?: Pick<FlomoVault, 'sealDraft' | 'openDraft'>
   private capture = 'capture'
   private savedList: readonly SavedDraft[] = []
+  private archive?: HistoryArchive
+  private selectedHistory?: string
   private historyQueue: Promise<boolean> = Promise.resolve(true)
   private channel?: BroadcastChannel
   private listeners = new Set<() => void>()
@@ -88,6 +92,12 @@ export class EditorDrafts {
   private staleSlots = new Set<string>()
   historyWarning = ''
   tabNotice = ''
+  onRemoteSave?: () => void
+  onEditorInput?: () => void
+  lastEditAt = 0
+  private readonly editStarts = new Map<string, number>()
+  /** The current commit only. A cancelled edit must not shorten another note's delay. */
+  firstEditAt = 0
 
   savedDrafts = () => this.savedList
 
@@ -149,16 +159,18 @@ export class EditorDrafts {
       if (typeof window.BroadcastChannel === 'function') {
         this.channel = new BroadcastChannel(this.prefix)
         this.channel.onmessage = ({ data }) => {
+          if (data === 'history' && this.selectedHistory) return void this.refreshHistory()
           if (data !== 'saved' || this.staleSlots.size) return
+          if (this.onRemoteSave) return this.onRemoteSave()
           this.tabNotice = '其他标签页已同步新内容。请先保存当前改动，再刷新查看。'
           this.emit()
         }
       }
     }
-    if (!this.area) return
-    for (const key of this.area.keys()) {
+    const generation = this.generation
+    for (const key of this.area?.keys() ?? []) {
       if (!key.startsWith(this.prefix)) continue
-      const data = this.area.getItem(key)
+      const data = this.area?.getItem(key)
       if (!data) continue
       const slot = key.slice(this.prefix.length)
       try {
@@ -194,6 +206,13 @@ export class EditorDrafts {
     }
     this.capture = this.nextCapture() ?? 'capture'
     this.updateSavedList()
+    const db = await localDatabase()
+    if (!db || generation !== this.generation) return
+    this.archive = new HistoryArchive(db, this.prefix, vault)
+    const entries = this.revisions()
+    if (entries.length) {
+      if (await this.archiveAction({ kind: 'migrate', entries }) && generation === this.generation) this.discard(historySlot)
+    } else await this.refreshHistory()
   }
 
   /** Never evict the recovery copy of a note still waiting for its first sync. */
@@ -298,11 +317,11 @@ export class EditorDrafts {
   }
 
   history(id: string) {
-    return this.revisions().filter(r => r.id === id)
+    return this.archive?.history(id) ?? this.revisions().filter(r => r.id === id)
   }
 
   historyUsage() {
-    return { used: this.revisions().reduce((sum, r) => sum + bytes(r.text), 0), limit: historyBudget }
+    return this.archive?.usage() ?? { used: this.revisions().reduce((sum, r) => sum + bytes(r.text), 0), limit: historyBudget }
   }
 
   /** Hold one lock across the entire read/decrypt/merge/encrypt/write cycle.
@@ -358,12 +377,54 @@ export class EditorDrafts {
     return this.historyQueue
   }
 
-  refreshHistory() { return this.updateHistory() }
+  get historyLimit() { return this.archive ? versionLimit : 15 }
+
+  private archiveAction(change: HistoryChange) {
+    const archive = this.archive!
+    const active = () => this.archive === archive
+    this.historyQueue = this.historyQueue.then(async () => {
+      if (!active() || !await archive.run(change, active) || !active()) return false
+      if (change.kind !== 'read') {
+        this.channel?.postMessage('history')
+        if (this.selectedHistory) await archive.run({ kind: 'read', id: this.selectedHistory }, active)
+      }
+      if (active()) {
+        if (!this.selectedHistory) archive.release()
+        this.historyWarning = ''
+        this.emit()
+      }
+      return true
+    }).catch(() => {
+      if (active()) {
+        this.historyWarning = '本机历史读写失败，请检查浏览器存储空间。'
+        this.emit()
+      }
+      return false
+    })
+    return this.historyQueue
+  }
+
+  refreshHistory(id = this.selectedHistory) {
+    this.selectedHistory = id
+    return this.archive ? this.archiveAction({ kind: 'read', id }) : this.updateHistory()
+  }
+
+  releaseHistory(id: string) {
+    if (this.selectedHistory !== id) return
+    this.selectedHistory = undefined
+    this.archive?.release()
+  }
 
   /** Only the previously saved body goes into history. Group frequent diary
    * autosaves, keeping the start of each interval. Never store in plaintext. */
   rememberVersion(id: string, text: string, automatic = false, time = Date.now()) {
     if (!text.trim()) return
+    if (this.archive) {
+      if (bytes(text) <= archiveBudget) return this.archiveAction({ kind: 'add', entry: { id, time, text }, automatic })
+      this.historyWarning = '上一版内容超过 20 MB，未加入本机历史。'
+      this.emit()
+      return Promise.resolve(false)
+    }
     if (!this.area || bytes(text) > historyBudget) {
       this.historyWarning = !this.area ? '浏览器存储不可用，无法保存本机历史。' : '上一版内容超过 600 KB，未加入本机历史。'
       this.emit()
@@ -386,6 +447,7 @@ export class EditorDrafts {
   }
 
   forgetHistory(id: string) {
+    if (this.archive) return this.archiveAction({ kind: 'clear', id })
     return this.updateHistory(entries => entries.some(r => r.id === id) ? entries.filter(r => r.id !== id) : undefined)
   }
 
@@ -450,6 +512,11 @@ export class EditorDrafts {
    * @param done - told whether this revision reached storage, when it was still the newest.
    */
   backup(slot: string, draft: EditorDraft, done?: (ok: boolean) => void): void {
+    if (slot.startsWith('memo:') || slot.startsWith('diary:')) {
+      this.lastEditAt = Date.now()
+      if (!this.editStarts.has(slot)) this.editStarts.set(slot, this.lastEditAt)
+      this.onEditorInput?.()
+    }
     this.cancel(slot)
     this.cancelBackup(slot)
     this.entries.set(slot, draft)
@@ -542,7 +609,8 @@ export class EditorDrafts {
 
   schedule(slot: string, save: () => void): void {
     this.cancel(slot)
-    const timer = setTimeout(() => this.commit(slot), DIARY_SAVE_MS)
+    const remaining = (this.editStarts.get(slot) ?? Date.now()) + 60_000 - Date.now()
+    const timer = setTimeout(() => this.commit(slot), Math.max(0, Math.min(DIARY_SAVE_MS, remaining)))
     this.timers.set(slot, { timer, save })
   }
 
@@ -550,7 +618,13 @@ export class EditorDrafts {
     const scheduled = this.timers.get(slot)
     if (!scheduled) return
     this.cancel(slot)
-    if (!this.changedElsewhere(slot)) scheduled.save()
+    this.firstEditAt = this.editStarts.get(slot) ?? 0
+    try {
+      if (!this.changedElsewhere(slot)) scheduled.save()
+    } finally {
+      this.firstEditAt = 0
+      this.editStarts.delete(slot)
+    }
   }
 
   /** Only valid, scheduled edits are submitted. Quick capture stays a draft. */
@@ -566,6 +640,7 @@ export class EditorDrafts {
 
   /** Keep the encrypted backup until the server has acknowledged this revision. */
   submitted(slot: string, id: string, content: string): void {
+    this.editStarts.delete(slot)
     const draft = this.get(slot)
     if (!draft) return
     const revision = { ...draft, submitted: { id, content } }
@@ -580,6 +655,21 @@ export class EditorDrafts {
     else this.discard(slot)
   }
 
+  /** The queue now owns these submitted versions. Keep the UI receipt until
+   * cloud acknowledgement, but free the larger, duplicate localStorage body.
+   * An edit that began meanwhile must keep its own independently sealed draft. */
+  queued(): void {
+    if (!this.area) return
+    for (const [slot, draft] of this.pending) {
+      if (draft !== this.entries.get(slot)) continue
+      const key = this.prefix + slot
+      this.writes.delete(slot)
+      this.unbacked.delete(slot)
+      if (this.area.getItem(key) === this.stored.get(slot)) this.area.removeItem(key)
+      this.stored.delete(slot)
+    }
+  }
+
   saved(): void {
     this.pending.clear()
     const pending = this.savedList.some(item => item.submitted)
@@ -590,6 +680,7 @@ export class EditorDrafts {
   }
 
   discard(slot: string): void {
+    this.editStarts.delete(slot)
     this.unbacked.delete(slot)
     this.pending.delete(slot)
     this.cancel(slot)
@@ -615,12 +706,16 @@ export class EditorDrafts {
     }
     this.channel?.close()
     this.channel = undefined
+    this.archive = undefined
+    this.selectedHistory = undefined
     this.tabNotice = this.historyWarning = ''
     for (const slot of this.timers.keys()) this.cancel(slot)
     this.entries.clear()
     this.pending.clear()
     this.savedList = []
     this.staleSlots.clear()
+    this.editStarts.clear()
+    this.lastEditAt = 0
     this.unbacked.clear()
     this.stored.clear()
     this.capture = 'capture'
@@ -630,6 +725,7 @@ export class EditorDrafts {
   clear(): void {
     this.close()
     this.writes.clear()
+    void clearLocal('history', this.prefix).catch(() => {})
     if (!this.area) return
     for (const key of this.area.keys()) if (key.startsWith(this.prefix)) this.area.removeItem(key)
   }

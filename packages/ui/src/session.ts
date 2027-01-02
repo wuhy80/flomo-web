@@ -64,6 +64,7 @@ export interface SessionSnapshot {
   preview?: boolean
   syncing?: boolean
   pendingSync?: boolean
+  localSaving?: boolean
   localIssue?: string
   conflictCopies?: number
   syncIssue?: string
@@ -240,6 +241,10 @@ export interface FlomoSession {
   /** Re-probe the remote, e.g. after fixing credentials. */
   refresh(): Promise<void>
   retrySync?(): Promise<void>
+  /** Reconcile changes from another device without replacing the editor. */
+  checkSync?(force?: boolean): Promise<void>
+  /** A timer-triggered editor commit can be batched with subsequent edits. */
+  queueEditorSave?(): void
 
   /**
    * Record a memo.
@@ -250,6 +255,7 @@ export interface FlomoSession {
   add(content: string, images?: string[], editorMode?: Memo['editorMode']): Memo | void
   /** Replace a memo's body. */
   edit(id: string, content: string, legacyMode?: Memo['editorMode']): void
+  resolveConflict?(copy: Memo, original?: Memo, content?: string): Promise<void>
   /** Delete a memo. */
   remove(id: string): void
   restoreMemo?(id: string): boolean

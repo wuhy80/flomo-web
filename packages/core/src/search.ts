@@ -11,7 +11,7 @@
 
 import { parseBlocks, proseImageSpans, type ListItem } from './blocks.ts'
 import { tagKey } from './tags.ts'
-import { outlineText } from './outline.ts'
+import { searchBody } from './memo-index.ts'
 import { dayOf } from './time.ts'
 import type { Memo } from './types.ts'
 
@@ -157,13 +157,13 @@ export function compileMemoSearch(input: string): MemoSearch | undefined {
   const expression = group(0, true)
   if (!expression || i !== query.length) {
     const key = query.toLocaleLowerCase()
-    return { terms: [key], matches: memo => outlineText(memo.content).toLocaleLowerCase().includes(key) }
+    return { terms: [key], matches: memo => searchBody(memo).includes(key) }
   }
   return {
     terms: [...terms].sort((a, b) => b.length - a.length),
     matches(memo) {
       let normalized: string | undefined
-      return expression(memo, () => normalized ??= outlineText(memo.content).toLocaleLowerCase())
+      return expression(memo, () => normalized ??= searchBody(memo))
     },
   }
 }
@@ -186,7 +186,7 @@ export function searchMemos(
   const results = memos.filter((memo) => {
     if (matchesTag && !matchesTag(memo)) return false
     if (query.day && dayOf(memo.createdAt) !== query.day) return false
-    if (needle && !outlineText(memo.content).toLocaleLowerCase().includes(needle)) return false
+    if (needle && !searchBody(memo).includes(needle)) return false
     if (query.expression && !query.expression.matches(memo)) return false
     return true
   })

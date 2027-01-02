@@ -29,7 +29,7 @@ function offlineShell(): Plugin {
   return {
     name: 'flomo-offline-shell',
     apply: 'build',
-    async writeBundle({ dir }) {
+    async writeBundle({ dir }, bundle) {
       if (!dir) throw new Error('Missing web build directory')
       const worker = join(dir, 'sw.js')
       const [html, template] = await Promise.all([
@@ -37,6 +37,9 @@ function offlineShell(): Plugin {
         readFile(fileURLToPath(new URL('./public/sw.js', import.meta.url)), 'utf8'),
       ])
       const assets = [...html.matchAll(/(?:src|href)="(\.\/assets\/[^"]+\.(?:js|css))"/g)].map(m => m[1]!)
+      for (const file of Object.keys(bundle)) {
+        if (/\/memo-index\.worker-[^/]+\.js$/.test(file)) assets.push('./' + file)
+      }
       if (!assets.length || !template.includes('const BUILD = null')) throw new Error('Invalid app shell')
       const version = createHash('sha256').update(html).digest('hex').slice(0, 16)
       const build = JSON.stringify({ version, assets, html })

@@ -20,6 +20,7 @@ import { EDITOR_CSS } from './editor-style.ts'
 import { TOOLBAR_CSS } from './toolbar-style.ts'
 import { MEDIA_CSS } from './media-style.ts'
 import { WRITING_TOOLS_CSS } from './writing-tools-style.ts'
+import { NOTE_TABS_CSS } from './note-tabs-style.ts'
 
 /** `id` of the injected `<style>` element, so injection stays idempotent. */
 export const STYLE_ELEMENT_ID = 'flomo-sim-styles'
@@ -524,7 +525,16 @@ export const FLOMO_CSS = `
 
 .fl-column-title { font-size: 19px; font-weight: 600; margin: 0; }
 
-.fl-title-wrap { position: relative; }
+.fl-title-wrap { position: relative; display: flex; align-items: center; min-width: 0; }
+.fl-cloud-sync {
+  display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px;
+  border: none; border-radius: 50%; color: var(--flomo-text-faint); background: transparent;
+  cursor: pointer; vertical-align: middle;
+}
+.fl-cloud-sync:hover, .fl-cloud-sync:focus-visible { background: var(--flomo-hover); color: var(--flomo-text); }
+.fl-cloud-sync[data-state=pending], .fl-cloud-sync[aria-busy=true] { color: var(--flomo-green); }
+.fl-cloud-sync[data-state=warn] { color: var(--flomo-danger, #c06332); }
+.fl-cloud-sync:disabled { cursor: progress; }
 
 /* The title doubles as the view switcher: a caret marks it as a dropdown, in
    the way flomo's feed header opens one. */
@@ -1181,6 +1191,18 @@ button.fl-md-a { border: 0; padding: 0; background: none; font: inherit; text-al
 }
 .fl-root :is(.fl-image-dialog,.fl-history,.fl-md-find) button:disabled { opacity: .46; cursor: default; }
 .fl-image-dialog footer button:last-child { color: var(--flomo-danger); }
+.fl-conflict-notice { flex-wrap: wrap; }
+.fl-conflict-notice select {
+  color: inherit; background: var(--flomo-bg-sunken); border: 1px solid var(--flomo-border-strong);
+  border-radius: 6px; padding: 5px; max-width: 100%; min-width: 0; font: inherit;
+}
+.fl-conflict textarea {
+  width: 100%; box-sizing: border-box; min-height: 9rem; resize: vertical; padding: 10px;
+  font: 14px/1.7 var(--flomo-font); border-radius: 6px; color: inherit;
+  background: var(--flomo-bg-sunken); border: 1px solid var(--flomo-border-strong);
+}
+.fl-conflict .fl-version-diff pre { max-height: 23vh; }
+.fl-conflict footer { flex-wrap: wrap; }
 .fl-version-diff { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) minmax(0,1fr); margin-block: 12px; }
 .fl-version-diff pre {
   max-height: 41vh; overflow: auto; font: 14px/1.7 var(--flomo-font); background: var(--flomo-bg-sunken);
@@ -5289,7 +5311,7 @@ button.fl-ry-cell:hover { box-shadow: 0 0 0 1.5px var(--flomo-green); }
 
   .fl-memo { display: flex; flex-direction: column; }
 }
-` + EDITOR_CSS + TOOLBAR_CSS + MEDIA_CSS + WRITING_TOOLS_CSS
+` + EDITOR_CSS + TOOLBAR_CSS + MEDIA_CSS + WRITING_TOOLS_CSS + NOTE_TABS_CSS
 
 /**
  * Inject the stylesheet once per document.

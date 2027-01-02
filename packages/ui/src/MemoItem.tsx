@@ -52,6 +52,8 @@ export interface MemoItemProps {
   readOnly?: boolean
   recyclable?: boolean
   resumeMemoId?: string
+  reopenTab?: boolean
+  onTabEdit?: (id: string, editing: boolean) => void
   onEditing?: (id: string, open: boolean) => void
   drafts?: EditorDrafts
   knownTags?: readonly TagStat[]
@@ -110,6 +112,8 @@ export const MemoItem = memo(function MemoItem({
   readOnly,
   recyclable,
   resumeMemoId,
+  reopenTab,
+  onTabEdit,
   onEditing,
   drafts,
   knownTags = [],
@@ -260,6 +264,7 @@ export const MemoItem = memo(function MemoItem({
     }
   }
   const beginEdit = (resume = false) => {
+    onTabEdit?.(memo.id, true)
     resuming.current = resume
     // Merely revisiting a draft explicitly kept on exit must not publish it.
     changed.current = resume && drafts?.preference<boolean>('kept:' + slot, false) !== true
@@ -270,9 +275,9 @@ export const MemoItem = memo(function MemoItem({
     setEditing(true)
   }
   useLayoutEffect(() => {
-    if (!readOnly && !editing && resumeMemoId === memo.id &&
-        drafts?.preference<string | null>(activeMemo, null) === memo.id) beginEdit(true)
-  }, [readOnly, resumeMemoId, memo.id, drafts])
+    if (!readOnly && !editing && (reopenTab || (resumeMemoId === memo.id &&
+        drafts?.preference<string | null>(activeMemo, null) === memo.id))) beginEdit(true)
+  }, [readOnly, resumeMemoId, reopenTab, memo.id, drafts])
 
   useLayoutEffect(() => {
     if (!editing || !onEditing) return
@@ -295,7 +300,13 @@ export const MemoItem = memo(function MemoItem({
       if (reading && !resuming.current) editingCard.current?.scrollIntoView({ block: 'center', behavior: 'instant' })
     })
     const stop = target || last ? revealCaret(el, last?.offset ?? markdownScroller(el).clientHeight / 3, last?.scroll) : undefined
-    return () => { cancelAnimationFrame(frame); stop?.() }
+    return () => {
+      cancelAnimationFrame(frame)
+      stop?.()
+      if (reading && el.isConnected && drafts?.preference<string | null>(activeMemo, null) === memo.id) {
+        rememberPosition(el, drafts, slot)
+      }
+    }
   }, [editing])
 
   useEffect(() => {
@@ -340,7 +351,7 @@ export const MemoItem = memo(function MemoItem({
         editor.acknowledge(next)
         setSaved({ text: draft, content: next, automatic: true })
       }
-      notes?.save()
+      notes?.save(true)
     })
   }, [editing, drafts, slot, memo.id, mode, draft, memo.content, composingText, busyImage,
     exit, compare, tableTool.dialog, editor.conflict, readOnly, onEdit, notes, editor.acknowledge])
@@ -354,6 +365,7 @@ export const MemoItem = memo(function MemoItem({
   }
 
   const finish = (discard = false) => {
+    onTabEdit?.(memo.id, false)
     drafts?.cancel(slot)
     closeActiveMemo(drafts, memo.id)
     const field = editArea.current
@@ -393,8 +405,8 @@ export const MemoItem = memo(function MemoItem({
     if (next !== memo.content) {
       if (onEdit(memo.id, next, mode) === false) return
       drafts?.submitted(slot, memo.id, next)
-      notes?.save()
     } else if (!drafts?.get(slot)?.submitted) drafts?.abandon(slot)
+    notes?.save()
     if (stay) {
       editor.acknowledge(next)
       setSaved({ text: draft, content: next, automatic: false })

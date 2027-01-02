@@ -34,6 +34,8 @@ export interface FeedProps {
   paging?: Paging
   drafts?: MemoItemProps['drafts']
   resumeMemoId?: MemoItemProps['resumeMemoId']
+  reopenTab?: MemoItemProps['reopenTab']
+  onTabEdit?: MemoItemProps['onTabEdit']
   recentMemos?: MemoItemProps['recentMemos']
   knownTags?: MemoItemProps['knownTags']
   /** Memos to render, in the order the session returned them. */
@@ -109,6 +111,8 @@ export function Feed({
   paging,
   drafts,
   resumeMemoId,
+  reopenTab,
+  onTabEdit,
   recentMemos,
   knownTags,
   memos,
@@ -204,6 +208,8 @@ export function Feed({
           recyclable={recyclable}
           drafts={drafts}
           resumeMemoId={resumeMemoId}
+          reopenTab={reopenTab}
+          onTabEdit={onTabEdit}
           onEditing={onEditing}
           recentMemos={recentMemos}
           knownTags={knownTags}

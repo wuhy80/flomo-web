@@ -73,3 +73,31 @@ it('never treats an empty SHA as a hit or publishes a partial or unauthenticated
   assert.equal(vault.todos()[0]?.content, '待办')
   assert.deepEqual(vault.addedTags(), ['标签'])
 })
+
+it('keeps previously verified months, newer local edits and task undo during a partial refresh', async () => {
+  const { vault, store } = await setup()
+  const writer = await FlomoVault.open(store, 'demo')
+  await writer.loadAll()
+  const untouched = vault.all().find(m => m.id === '3')
+  writer.edit('1', '远端改动')
+  await writer.flush()
+  const files = await readVaultFiles(store)
+  let editing = false
+  await vault.loadFiles(files, () => {
+    if (editing) return
+    editing = true
+    vault.edit('2', '本地改动')
+    vault.changeTodos(() => vault.addTodo('本机任务'))
+  }, true)
+  const notes = vault.all()
+  assert.equal(notes.find(m => m.id === '3'), untouched)
+  assert.equal(notes.find(m => m.id === '2')?.content, '本地改动')
+  assert.equal(notes.find(m => m.id === '1')?.content, '远端改动')
+  assert.ok(vault.canUndoTodos)
+  assert.equal(vault.todos()[0]?.content, '本机任务')
+  assert.equal(vault.conflictCopies, 0)
+  await vault.flush()
+  await writer.loadAll()
+  assert.equal(writer.all().find(m => m.id === '2')?.content, '本地改动')
+  assert.equal(writer.todos()[0]?.content, '本机任务')
+})

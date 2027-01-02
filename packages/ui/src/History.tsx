@@ -38,6 +38,7 @@ export function History({ drafts, id, value, day, restore, busy }: HistoryProps)
   const [items, setItems] = useState<Revision[]>([])
   const [index, setIndex] = useState(0)
   const [confirm, setConfirm] = useState<'restore' | 'clear'>()
+  const [loading, setLoading] = useState(false)
   const [usage, setUsage] = useState('')
   useEffect(() => drafts.subscribe(() => {
     if (!dialog.current?.open) return
@@ -51,6 +52,18 @@ export function History({ drafts, id, value, day, restore, busy }: HistoryProps)
     const { used, limit } = drafts.historyUsage()
     setUsage(`已用 ${Math.ceil(used / 1000)} / ${limit / 1000} KB`)
   }), [drafts, id, items, index])
+  useEffect(() => () => drafts.releaseHistory(id), [drafts, id])
+  const groups = useMemo(() => {
+    const map = new Map<string, { index: number; label: string }[]>()
+    items.forEach((item, index) => {
+      const stamp = new Date(item.time)
+      const date = stamp.toLocaleDateString()
+      const rows = map.get(date) ?? []
+      rows.push({ index, label: stamp.toLocaleTimeString() + ' · ' + outlineText(item.text).length + ' 字' })
+      map.set(date, rows)
+    })
+    return [...map]
+  }, [items])
   const old = items[index]
   const current = old && day ? diaryContent(value, diaryTagOf(day)) : value
   const diff = useMemo(() => old && comparison(outlineText(old.text, true), outlineText(current, true)), [old?.text, current])
@@ -60,17 +73,20 @@ export function History({ drafts, id, value, day, restore, busy }: HistoryProps)
       setConfirm(undefined)
       setIndex(0)
       dialog.current?.showModal()
-      void drafts.refreshHistory()
+      setLoading(true)
+      void drafts.refreshHistory(id).finally(() => setLoading(false))
     }}>历史</button>
-    <dialog ref={dialog} className="fl-history" aria-label="版本历史" onClose={() => setItems([])}>
+    <dialog ref={dialog} className="fl-history" aria-label="版本历史" onClose={() => { drafts.releaseHistory(id); setItems([]) }}>
       <header><strong>版本历史</strong>
         <button type="button" aria-label="关闭历史" onClick={() => dialog.current?.close()}>×</button>
       </header>
-      <p>本机加密保存，每篇最多 15 版。自动保存按分钟合并。{usage && '所有笔记共用，' + usage + '。'}</p>
+      <p>本机加密保存，每篇最多 {drafts.historyLimit} 版。自动保存按分钟合并。{usage && '所有笔记共用，' + usage + '。'}</p>
       {drafts.historyWarning && <div role="alert">{drafts.historyWarning}</div>}
-      {old ? <>
+      {loading ? <p role="status">正在读取本机历史…</p> : old ? <>
         <select aria-label="选择版本" value={index} onChange={e => { setIndex(Number(e.target.value)); setConfirm(undefined) }}>
-          {items.map((item, i) => <option key={i} value={i}>{new Date(item.time).toLocaleString()} · {outlineText(item.text).length} 字</option>)}
+          {groups.map(([date, rows]) => <optgroup key={date} label={date}>
+            {rows.map(row => <option key={row.index} value={row.index}>{date} {row.label}</option>)}
+          </optgroup>)}
         </select>
         <div className="fl-version-diff">{diff}</div>
         <footer>

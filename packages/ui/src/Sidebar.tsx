@@ -33,6 +33,7 @@ export interface SidebarProps {
   memos: readonly Memo[]
   tags: readonly TagStat[]
   onSelect: (view: FlomoView) => void
+  onRecent?: () => void
   /**
    * The 日记 button's action: jump to today's diary, creating it when the day
    * has none yet. Absent (a host without the affordance) renders no row.
@@ -86,6 +87,7 @@ export function Sidebar({
   memos,
   tags,
   onSelect,
+  onRecent,
   onDiary,
   onTrash,
   diaryTag,
@@ -312,6 +314,11 @@ export function Sidebar({
         <NavLabel icon="▦" text="全部" />
         <span className="fl-nav-count">{memos.length}</span>
       </button>
+
+      {onRecent && <button type="button" className="fl-nav-item" onClick={onRecent} title="快速切换笔记 (Ctrl/⌘ + O)">
+        <NavLabel icon="◴" text="最近访问" />
+        <span className="fl-nav-count fl-recent-keys">Ctrl/⌘ O</span>
+      </button>}
 
       {draftCount !== undefined && <button {...rowProps({ kind: 'drafts' })}>
         <NavLabel icon="✎" text="草稿" />

@@ -67,7 +67,11 @@ import { needsOutline, outlineOf } from './outline.ts'
 import { AppearanceSettings } from './AppearanceSettings.tsx'
 import { applyAppearance } from './appearance.ts'
 import { useAppearance } from './useAppearance.ts'
+import { ConflictNotice } from './ConflictNotice.tsx'
+import { SyncStatus, syncLabel, useCloudSync } from './SyncStatus.tsx'
 import { useWorkspace } from './useWorkspace.ts'
+import { useNoteTabs } from './useNoteTabs.ts'
+import { QuickSwitcher, ReferencePanel, TabShelf } from './NoteTabs.tsx'
 import { UnlockGate } from './UnlockGate.tsx'
 import { DeviceTrustSettings } from './DeviceTrustSettings.tsx'
 import { injectFlomoStyles } from './styles.ts'
@@ -203,19 +207,6 @@ export function FlomoApp({
   )
   const preview = !!snapshot.preview
   useTodoReminders(snapshot.todos, snapshot.status === 'unlocked' && !preview)
-  useEffect(() => {
-    if (!session.retrySync || snapshot.status !== 'unlocked' || snapshot.syncing || snapshot.authFailed ||
-        (!snapshot.offline && !snapshot.syncIssue && !preview)) return
-    const retry = () => void session.retrySync?.()
-    window.addEventListener('online', retry)
-    const timer = snapshot.offline ? window.setInterval(() => {
-      if (navigator.onLine && !document.hidden) retry()
-    }, 30000) : undefined
-    return () => {
-      window.removeEventListener('online', retry)
-      window.clearInterval(timer)
-    }
-  }, [preview, snapshot.status, snapshot.syncing, snapshot.authFailed, snapshot.syncIssue, snapshot.offline, session])
   const [view, setViewState] = useState<FlomoView>(() => {
     const memoId = typeof location === 'undefined' ? null : readMemoDeepLink(location.hash)
     if (memoId) return { kind: 'focus', id: memoId }
@@ -243,11 +234,13 @@ export function FlomoApp({
   const [page, setPage] = useState(() => routing === 'hash' && typeof location !== 'undefined'
     ? readPage(new URLSearchParams(location.hash.slice(1)).get('page')) : 1)
 
+  const workspaceDrafts = routing === 'hash' && snapshot.status === 'unlocked' && !preview ? session.drafts : undefined
   const { root, resumeMemoId } = useWorkspace(
-    routing === 'hash' && snapshot.status === 'unlocked' && !preview ? session.drafts : undefined,
+    workspaceDrafts,
     view, page, !!query.trim(), setViewState, setPage,
   )
 
+  useCloudSync(session, snapshot, encodeViewParam(view) + '/' + page)
   // Search terms and search-result pages stay local. Ordinary list pages can
   // be bookmarked, refreshed and revisited with the browser's Back button.
   // Stable, because the feed is handed it inside a memoised object.
@@ -538,7 +531,8 @@ export function FlomoApp({
           void session.drafts.put(slot, { value: next, base: '', editorMode: mode, submitted: { id: memo.id, content: next } })
         } else session.drafts.submitted(slot, memo.id, next)
       }
-      if (session.drafts) void session.save()
+      if (base !== undefined && session.queueEditorSave) session.queueEditorSave()
+      else if (session.drafts) void session.save()
     },
     [session, view],
   )
@@ -547,6 +541,7 @@ export function FlomoApp({
     (content: string, mode: EditorModeName) => {
       const memo = session.add(content, undefined, mode)
       if (memo && session.drafts) session.drafts.submitted(session.drafts.captureSlot, memo.id, content)
+      if (session.queueEditorSave) void session.save()
       // Writing is the common case, so pull the user back to the live feed if
       // they were browsing a tag or a review panel.
       setQuery('')
@@ -603,6 +598,11 @@ export function FlomoApp({
     setView({ kind: 'focus', id })
     setQuery('')
   }, [openDiary])
+
+  const notes = useNoteTabs(workspaceDrafts, snapshot.memos, focusId, handleOpen, () => {
+    setView({ kind: 'all' })
+    setQuery('')
+  })
 
   // 批注: pull the user back to the capture box with the referenced memo's
   // link already in it — flomo's flow, exactly.
@@ -689,6 +689,9 @@ export function FlomoApp({
   const handleShortcut = useCallback(
     (action: ShortcutAction) => {
       switch (action.kind) {
+        case 'switch':
+          notes.quick()
+          return
         case 'lock':
           void lock()
           return
@@ -709,18 +712,17 @@ export function FlomoApp({
           return
       }
     },
-    [view, lock],
+    [view, lock, notes.quick],
   )
 
-  useShortcuts(handleShortcut, snapshot.status === 'unlocked', !!session.lock)
+  useShortcuts(handleShortcut, snapshot.status === 'unlocked', !!session.lock, !!workspaceDrafts)
 
   // The panels below return early while the vault is locked, and hooks have to
   // run in the same order on every pass — so everything hooked is called up
   // here, even where only the unlocked tree reads it. (Three useMemos placed
   // after those returns blanked the whole app the moment the vault unlocked.)
   const lastSync = snapshot.lastSyncAt ? new Date(snapshot.lastSyncAt).toLocaleString('zh-CN', { hour12: false }) : ''
-  const syncStatus = snapshot.localIssue ? '本机保存异常' : snapshot.saving || snapshot.syncing ? '同步中…'
-    : snapshot.pendingSync ? '待同步' : snapshot.offline ? '离线' : snapshot.syncIssue || snapshot.error ? '同步失败' : ''
+  const syncStatus = syncLabel(snapshot)
   const listStatus = syncStatus || (!snapshot.lastSavedAt && lastSync ? '已同步' : savedLabel(snapshot.lastSavedAt))
   // Memoised, not built inline: a fresh object here re-rendered the feed on
   // every pass of the shell, which is every keystroke in the search box.
@@ -763,7 +765,10 @@ export function FlomoApp({
       void session.save()
       return true
     } : undefined,
-    save() { void session.save() },
+    save(automatic) {
+      if (automatic && session.queueEditorSave) session.queueEditorSave()
+      else void session.save()
+    },
   }), [preview, session])
 
   if (snapshot.status === 'probing') {
@@ -830,7 +835,7 @@ export function FlomoApp({
   // which brings its own measure. Everything else is the reading column.
   const wideView = view.kind === 'todo' || view.kind === 'journal' || view.kind === 'learning' ||
     view.kind === 'insight' || view.kind === 'heatmap' || view.kind === 'settings' || view.kind === 'updates' ||
-    (view.kind === 'focus' && focusedChapters)
+    (view.kind === 'focus' && !!(focusedChapters || notes.side))
   const previewMemos = preview && view.kind === 'learning' ? snapshot.memos.filter(lessonDay)
     : isDiaryView ? visible : null
   const diarySlot = view.kind === 'tag' ? `diary:${diaryDayOf(view.tag)}` : ''
@@ -851,6 +856,7 @@ export function FlomoApp({
         tags={snapshot.tags}
         todoCount={activeTodoCount(snapshot.todos)}
         draftCount={savedDrafts?.length}
+        onRecent={workspaceDrafts ? notes.quick : undefined}
         releaseVersion={releases?.[0] && releaseVersion(releases[0].day)}
         onSelect={(next) => {
           setView(next)
@@ -870,7 +876,7 @@ export function FlomoApp({
       <ExtractBranch.Provider value={extractBranch}>
       <NoteActionsContext.Provider value={noteActions}>
       <SyncContext.Provider value={syncStatus}>
-      <main className="fl-main" data-wide={wideView || undefined}>
+      <main className="fl-main" data-wide={wideView || undefined} onClickCapture={notes.wiki}>
         <div className="fl-column">
           <div className="fl-column-head">
             <div className="fl-title-wrap" ref={titleMenu}>
@@ -888,6 +894,7 @@ export function FlomoApp({
                   </span>
                 </button>
               </h1>
+              {session.checkSync && <SyncStatus session={session} state={snapshot} />}
               {menuOpen ? (
                 <div className="fl-title-menu" role="menu" aria-label="切换视图">
                   {VIEW_MENU.filter(item =>
@@ -942,6 +949,8 @@ export function FlomoApp({
             ) : null}
           </div>
 
+          {workspaceDrafts && notes.tabs.length > 0 && <TabShelf notes={notes} active={focusId} />}
+          {workspaceDrafts && notes.picker && <QuickSwitcher notes={notes} active={focusId} />}
           {lockError && <div role="alert" className="fl-notice fl-notice-error">
             <span>{lockError}</span>
             <button className="fl-button" type="button" onClick={() => setLockError(null)}>知道了</button>
@@ -972,9 +981,7 @@ export function FlomoApp({
           </> : <>
           {session.drafts && <TabNotice drafts={session.drafts} />}
           {snapshot.localIssue && <div className="fl-notice fl-notice-error" role="alert">{snapshot.localIssue}</div>}
-          {!!snapshot.conflictCopies && <div className="fl-notice" role="status">
-            有 {snapshot.conflictCopies} 条内容在其他设备也被修改，已保留两份，请核对。
-          </div>}
+          {(session.resolveConflict || !!snapshot.conflictCopies) && <ConflictNotice session={session} state={snapshot} />}
           {!snapshot.authFailed && !snapshot.error && (snapshot.offline || snapshot.syncIssue) &&
             <div className="fl-notice" role="status" style={{ flexWrap: 'wrap' }}>
               <span>{snapshot.offline ? session.retrySync ? '离线中，联网后自动同步。' : '离线中，改动要等联网后才会写进仓库。' : snapshot.syncIssue}
@@ -1201,6 +1208,7 @@ export function FlomoApp({
                 <button type="button" className="fl-button" onClick={() => setView({ kind: 'all' })}>返回全部笔记</button>
               </div>
             ) : (
+              <div className="fl-note-layout" data-split={!!notes.side}>
               <ReadingView
                 content={focused.content}
                 after={
@@ -1249,9 +1257,12 @@ export function FlomoApp({
                 }
               >
                 <div className="fl-card-lg">
-                  <Feed memos={[focused]} reading {...memoHandlers} />
+                  <Feed key={focused.id} memos={[focused]} reading {...memoHandlers}
+                    reopenTab={notes.editing} onTabEdit={notes.changeEditor} />
                 </div>
               </ReadingView>
+              {notes.side && <ReferencePanel key={notes.side.id} notes={notes} memo={notes.side} {...memoHandlers} />}
+              </div>
             )
           ) : null}
 
