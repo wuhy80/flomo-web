@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { protectMatches, protectedSourceSpans, type SourceRange } from './markdown-document.ts'
 import { matchSource, replaceMatches, searchPattern, type Matches, type SearchRequest } from './document-search.ts'
+import type { LiveMatches } from './live-find.ts'
 import { useFindHighlights } from './useFindHighlights.ts'
 
 function useMatches(request: SearchRequest) {
   const [received, update] = useState<{ request: SearchRequest; result: Matches }>()
-  const protectedSpans = useMemo(() => protectedSourceSpans(request.value), [request.value])
+  const searching = !!request.query
+  const protectedSpans = useMemo(() => searching ? protectedSourceSpans(request.value) : [], [searching, request.value])
   useEffect(() => {
     if (!request.query || !request.regex) return
     let cancel: (() => void) | undefined
@@ -23,23 +25,26 @@ function useMatches(request: SearchRequest) {
   }, [request, received, protectedSpans])
 }
 
-export function MarkdownFind({ field, value, initial, replace, close, jump, commit }: {
-  field: RefObject<HTMLTextAreaElement>; value: string; initial: string; replace: boolean; close: () => void
+export function MarkdownFind({ field, value, open, close, jump, commit, onLive }: {
+  onLive?: (matches: LiveMatches | undefined) => void
+  field: RefObject<HTMLTextAreaElement>; value: string; open: { initial: string; replace: boolean }; close: () => void
   jump: (start: number, end: number) => void; commit: (next: string, caret: number) => void
 }) {
-  const [query, setQuery] = useState(initial)
+  const queryInput = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState(open.initial)
   const [exact, setExact] = useState(false)
   const [regex, setRegex] = useState(false)
   const [inSelection, restrict] = useState(false)
-  const [scope, setScope] = useState(() => {
+  const readScope = () => {
     const el = field.current
     return el && el.selectionStart !== el.selectionEnd
       ? { value, bounds: { at: el.selectionStart, end: el.selectionEnd } as SourceRange } : undefined
-  })
+  }
+  const [scope, setScope] = useState(readScope)
   const bounds = scope?.value === value ? scope.bounds : undefined
   const replaceInput = useRef<HTMLInputElement>(null)
   const [replacement, setReplacement] = useState('')
-  const [replacing, setReplacing] = useState(replace)
+  const [replacing, setReplacing] = useState(open.replace)
   const [index, setIndex] = useState(0)
   const [error, setError] = useState('')
   const [confirmed, setConfirmed] = useState<SearchRequest>()
@@ -58,13 +63,31 @@ export function MarkdownFind({ field, value, initial, replace, close, jump, comm
   const i = Math.min(index, hits.length - 1)
   const hit = hits[i]
   const editable = useMemo(() => hits.filter(h => h.editable), [hits])
-  useFindHighlights(field, hits, i)
+  useFindHighlights(field, hits, i, !onLive)
+  useLayoutEffect(() => {
+    onLive?.(i < 0 ? undefined : { hits, index: i })
+  }, [hits, i, onLive])
+  useLayoutEffect(() => () => onLive?.(undefined), [onLive])
   const reset = () => {
     following.current = undefined
     setIndex(0)
     setConfirmed(undefined)
     setError('')
   }
+  // Ctrl+F can be invoked again from the text even while the bar is open.
+  // Refresh the selection only on that explicit action, never during edits.
+  const previous = useRef(open)
+  useLayoutEffect(() => {
+    if (previous.current === open) return
+    previous.current = open
+    const selection = readScope()
+    setScope(selection)
+    if (!selection) restrict(false)
+    if (open.initial) setQuery(open.initial)
+    if (open.replace) setReplacing(true)
+    reset()
+    queryInput.current?.focus({ preventScroll: true })
+  }, [open])
   const step = (n: number) => { if (hits.length) setIndex((i + hits.length + n) % hits.length) }
   const locate = () => {
     if (!hit) return
@@ -91,7 +114,12 @@ export function MarkdownFind({ field, value, initial, replace, close, jump, comm
   const warning = inSelection && !bounds ? '选区内容已变化，请重新选择或关闭「仅选区」。' : matches.error || error
   return <div className="fl-find fl-md-find" role="search" onKeyDown={e => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
-    if (e.key === 'Escape') close()
+    const key = e.key.toLowerCase()
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (key === 'f' || key === 'h')) {
+      if (key === 'h') setReplacing(true)
+      queryInput.current?.focus({ preventScroll: true })
+      queryInput.current?.select()
+    } else if (e.key === 'Escape') close()
     else if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
       if (e.ctrlKey || e.metaKey) locate()
       else step(e.shiftKey ? -1 : 1)
@@ -100,7 +128,7 @@ export function MarkdownFind({ field, value, initial, replace, close, jump, comm
     e.stopPropagation()
   }}>
     <div className="fl-day-actions">
-      <input type="search" autoFocus aria-label="查找本篇" placeholder="查找本篇…" value={query}
+      <input ref={queryInput} type="search" autoFocus aria-label="查找本篇" placeholder="查找本篇…" value={query}
         onFocus={e => e.target.select()} onChange={e => { setQuery(e.target.value); reset() }} />
       <small role="status">{matches.pending ? '查找中…' : i + 1 + ' / ' + hits.length}</small>
       <button type="button" disabled={!hit} aria-label="上一个匹配" onClick={() => step(-1)}>↑</button>

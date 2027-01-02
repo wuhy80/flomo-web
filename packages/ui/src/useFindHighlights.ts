@@ -42,9 +42,9 @@ function mirror(layer: HTMLDivElement) {
 /** Textareas have no styleable text nodes. Mirror the source by geometry
  * alone; the real field owns selection, keyboard input, undo and clipboard.
  * Keep the focused search input visible by scrolling only its sibling field. */
-export function useFindHighlights(field: RefObject<HTMLTextAreaElement>, hits: DocumentHit[], index: number) {
+export function useFindHighlights(field: RefObject<HTMLTextAreaElement>, hits: DocumentHit[], index: number, enabled: boolean) {
   const layerRef = useRef<{ layer: HTMLDivElement; paint: ReturnType<typeof mirror> }>()
-  const active = hits.length > 0
+  const active = enabled && hits.length > 0
   // Bound DOM size on one-letter queries. Advancing to another hit within
   // this page only changes the active mark, without rebuilding the mirror.
   const from = Math.floor(Math.max(index, 0) / limit) * limit

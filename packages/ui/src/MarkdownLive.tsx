@@ -5,6 +5,8 @@ import { HeadingContext, LiveNotes, MarkdownBody, renderTokens } from './Markdow
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
 import { imageRowKeys, inlineOffset, liveCaret, liveInline, liveRange, quoteCaret, shortItem } from './markdown-live.ts'
 import { changeBlock, sectionEnd, tableCell, shiftSection } from './markdown-document.ts'
+import { liveFindRows, type LiveMatches } from './live-find.ts'
+import { useLiveHighlights } from './useLiveHighlights.ts'
 import { focusBlock } from './focus-block.ts'
 import type { LiveRow } from './markdown-live.ts'
 import { ImageSizeContext } from './ImageSize.tsx'
@@ -14,6 +16,7 @@ import type { Resize } from './ImageSize.tsx'
 import type { EditorDrafts } from './editor-drafts.ts'
 
 interface Props {
+  matches?: LiveMatches
   drafts?: EditorDrafts
   slot?: string
   diaryActions?: (line: number) => ReactNode
@@ -61,7 +64,8 @@ const visibleRuns = new WeakMap<Element, (visible: boolean) => void>()
 /** Keep a single spacer for distant paragraphs. Wrapped prose uses one text
  * node with the same line breaks so font changes and resizes stay accurate.
  * Pass the source slice instead of a closure over the whole document. */
-const ParagraphRun = memo(function ParagraphRun({ first, source, lines, tasks = 0, quotes = 0, check, readImage }: {
+const ParagraphRun = memo(function ParagraphRun({ first, source, lines, tasks = 0, quotes = 0, show, check, readImage }: {
+  show: boolean
   first: number; source: string; lines: number; tasks?: number; quotes?: number
 } & Pick<Props, 'check' | 'readImage'>) {
   const ref = useRef<HTMLDivElement>(null)
@@ -87,8 +91,9 @@ const ParagraphRun = memo(function ParagraphRun({ first, source, lines, tasks = 
   // Quotes have 2px block padding on either side. Task controls are 27px tall.
   const height = tasks || quotes ? 'calc(' + (lines - tasks) + 'lh + ' + tasks + ' * max(1lh, 27px) + ' + quotes * 4 + 'px)'
     : lines + 'lh'
-  return <div ref={ref} data-line={first} className="fl-md-run" style={!visible && lines ? { height } : undefined}>
-    {visible ? source.split('\n').map((text, i) =>
+  const mounted = visible || show
+  return <div ref={ref} data-line={first} className="fl-md-run" style={!mounted && lines ? { height } : undefined}>
+    {mounted ? source.split('\n').map((text, i) =>
       <RenderedRow key={i} source={text} line={first + i} indent={0} collapsed={false} check={check} readImage={readImage}
         number={/^\d{1,9}[.)]\s/.test(text) ? Number.parseInt(text, 10) : undefined} />
     ) : !lines && <div className="fl-md-spacer fl-memo-body" aria-hidden="true">
@@ -233,7 +238,7 @@ export function revealCaret(field: HTMLTextAreaElement, offset: number, savedScr
 /** Keep one textarea mounted in every display style. A clip exposes the current
  * source rows. The two invisible measures have the same wrapping as the field,
  * so the editable slice follows native arrow keys, undo, selections and IME. */
-export function MarkdownLive({ drafts, slot, enabled, field, value, children, readImage, check, editTable, resize, rows, prose, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
+export function MarkdownLive({ matches, drafts, slot, enabled, field, value, children, readImage, check, editTable, resize, rows, prose, commit, center, focus, dropImage, diaryActions, paragraphActions }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(12)
   const long = enabled && rows.length > 240
@@ -333,15 +338,23 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
     observer.observe(el, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [focusLines, markFocus])
-  const folded = useMemo(() => {
+  const search = useMemo(() => liveFindRows(rows, matches), [rows, matches])
+  useLiveHighlights(panel, search, active)
+  // Searching can temporarily reveal a folded chapter without changing the
+  // stored folds. Locating a result uses the usual caret-based expansion.
+  const peek = !active ? search?.first : undefined
+  const { folded, collapsedLines } = useMemo(() => {
     const hidden = new Set<number>()
+    const collapsedLines = new Set<number>()
     if (folds.size) rows.forEach((row, i) => {
       if (!folds.has(row.line + row.source)) return
       const until = sectionEnd(rows, i)
+      if (peek !== undefined && peek > i && peek < until) return
+      collapsedLines.add(row.line)
       for (let j = i + 1; j < until; j++) hidden.add(rows[j]!.line)
     })
-    return hidden
-  }, [rows, folds])
+    return { folded: hidden, collapsedLines }
+  }, [rows, folds, peek])
   useLayoutEffect(() => {
     if (!active || !folded.size || !rows.slice(first, last + 1).some(r => folded.has(r.line))) return
     // Reveal only ancestors intersecting this selection. Unrelated chapters
@@ -546,7 +559,7 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
   const render = (r: LiveRow) => {
     if (folded.has(r.line)) return null
     const prior = cache.current.get(r.line)
-    const collapsed = !!folds.size && folds.has(r.line + r.source)
+    const collapsed = collapsedLines.has(r.line)
     const activeCell = cellInput(r)
     if (!activeCell && prior && prior.image === readImage && prior.collapsed === collapsed &&
       prior.row.source === r.source && prior.row.indent === r.indent && prior.row.number === r.number) return prior.element
@@ -582,7 +595,7 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
         if (i - begin < 2) {
           content.push(render(row))
           i = begin + 1
-        } else content.push(<ParagraphRun key={'run' + row.line} first={row.line} lines={i - begin} tasks={tasks} quotes={quotes}
+        } else content.push(<ParagraphRun key={'run' + row.line} show={peek !== undefined && peek >= begin && peek < i} first={row.line} lines={i - begin} tasks={tasks} quotes={quotes}
           source={value.slice(row.start, rows[i - 1]!.end)} check={checkLine} readImage={readImage} />)
         continue
       }
@@ -591,7 +604,7 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
       while (i < end && i - begin < 32 && ordinary(i)) width = Math.max(width, rows[i++]!.source.length)
       if (i - begin < 3) {
         for (let j = begin; j < i; j++) content.push(render(rows[j]!))
-      } else content.push(<ParagraphRun key={'run' + row.line} first={row.line} lines={width <= columns ? i - begin : 0}
+      } else content.push(<ParagraphRun key={'run' + row.line} show={peek !== undefined && peek >= begin && peek < i} first={row.line} lines={width <= columns ? i - begin : 0}
         source={value.slice(row.start, rows[i - 1]!.end)} check={checkLine} readImage={readImage} />)
     }
   }
@@ -607,7 +620,7 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
     nodes.push(null)
     if (active) append(nodes, last + 1, rows.length)
     return { nodes, clipIndex }
-  }, [enabled, active, long, columns, first, last, folds, cell, checkLine, readImage,
+  }, [enabled, active, long, columns, first, last, folds, peek, cell, checkLine, readImage,
     reuse ? preceding : rows, reuse ? value.slice(end) : null, rows[last + 1]?.line, imageKeys && resize])
   const content = around.nodes.slice()
   content[around.clipIndex] = <div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active} data-inline={compact}>

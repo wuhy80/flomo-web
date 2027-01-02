@@ -30,6 +30,7 @@ import { ShareFragment } from './ShareFragment.tsx'
 import { MediaTools } from './MediaTools.tsx'
 import { GalleryTool } from './GalleryTool.tsx'
 import { hasGalleryGroup } from './gallery-edit.ts'
+import type { LiveMatches } from './live-find.ts'
 import { MarkdownFind } from './MarkdownFind.tsx'
 import { sectionAt } from './outline.ts'
 import { Outline } from './Outline.tsx'
@@ -108,8 +109,8 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
   const [focus, setFocus] = useState(() => drafts?.preference<boolean>('focus', false) === true)
   const [inline, setInline] = useState(() => drafts?.preference<boolean>('markdown-live', true) !== false)
   const [find, setFind] = useState<{ replace: boolean; initial: string }>()
-  // The search overlay shares exact textarea geometry. Restore the chosen view on close.
-  const live = inline && !preview && !find
+  const [matches, setMatches] = useState<LiveMatches>()
+  const live = inline && !preview
   const [selection, setSelection] = useState<{ top: number; x: number; start: number; end: number }>()
   const selectingIme = useRef(false)
   const [notice, setNotice] = useState('')
@@ -677,7 +678,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       </label>
     </EditorMode>
     {value.length >= 400 && <progress ref={progress} className="fl-md-progress" aria-label="阅读进度" max={1} />}
-    {find && <MarkdownFind field={field} value={value} {...find}
+    {find && <MarkdownFind field={field} value={value} open={find} onLive={live ? setMatches : undefined}
       jump={(at, end) => requestAnimationFrame(() => latest.current.jump(at, end))} commit={commit}
       close={() => { setFind(undefined); field.current?.focus({ preventScroll: true }) }} />}
     {notice && <span className="fl-draft-status" role="status">{notice}</span>}
@@ -692,7 +693,7 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
         <HeadingContext.Provider value={targets}>
           <MarkdownLive drafts={drafts} slot={slot} field={field} value={value} enabled={live} check={check} readImage={actions.readImage} editTable={editTable} diaryActions={diaryActions} paragraphActions={paragraphActions}
             resize={resize} rows={rows} prose={prose} commit={commit} dropImage={dropImage} center={!!header.writing && center}
-            focus={live && focus}>
+            focus={live && focus} matches={live && find ? matches : undefined}>
             {children}
           </MarkdownLive>
         </HeadingContext.Provider>

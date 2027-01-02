@@ -1,4 +1,8 @@
 export const WRITING_TOOLS_CSS = `
+.fl-md-live ::highlight(flomo-md-matches) { background-color: color-mix(in srgb, var(--flomo-green) 26%, transparent); }
+.fl-md-live ::highlight(flomo-md-current) { background-color: #edac2780; text-decoration: underline #c88514; }
+.fl-md-live [data-find-row="match"] { background: var(--flomo-green-soft); }
+.fl-md-live [data-find-row="current"] { background: #edac2733; box-shadow: inset 3px 0 #d49429; }
 .fl-md-source [data-find-highlights] {
   position: absolute; z-index: 1; pointer-events: none; user-select: none; overflow: hidden;
   color: transparent; text-align: start;
