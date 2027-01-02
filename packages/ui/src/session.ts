@@ -70,6 +70,8 @@ export interface SessionSnapshot {
   localIssue?: string
   conflictCopies?: number
   syncIssue?: string
+  /** Earliest automatic check after a transient network or server failure. */
+  retryAt?: number
   progress?: string
   lastSyncAt?: number | null
   startup?: { readyMs: number; syncMs: number; months: number; hits: number }

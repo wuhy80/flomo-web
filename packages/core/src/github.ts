@@ -162,6 +162,8 @@ export interface GitHubDirEntry {
 export interface GitHubFile {
   text: string
   sha: string
+  /** Optional validator from a GET. It is not the blob SHA used for PUTs. */
+  etag?: string
 }
 
 /** A binary blob's bytes and blob sha, the media analogue of {@link GitHubFile}. */
@@ -468,10 +470,20 @@ export class GitHubContentsStore {
   /**
    * Read a file's text and blob sha.
    * @param path - repository path, e.g. `vault.json`.
+   * @param previous - previously verified response for this same repository, ref and path.
    * @returns the file, or `null` when it does not exist yet.
    */
-  async readText(path: string): Promise<GitHubFile | null> {
-    const response = await this.read(this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`), path)
+  async readText(path: string, previous?: GitHubFile | null): Promise<GitHubFile | null> {
+    const url = this.url(`/repos/${this.owner}/${this.repo}/contents/${path}`)
+    const headers = this.headers()
+    // Accept a single quoted ETag, including GitHub's weak form. Old local
+    // snapshots without validators still use the ordinary one-request path.
+    const validator = previous?.sha && previous.etag
+    const conditional = typeof validator === 'string' && /^(?:W\/)?"[!#-~]{1,256}"$/.test(validator)
+    if (conditional) headers['If-None-Match'] = validator
+    let response = await this.read(url, path, headers)
+    if (previous && conditional && response.status === 304) return previous
+    if (conditional && response.status === 412) response = await this.read(url, path)
     if (response.status === 404) return null
     if (!response.ok) {
       throw await this.failure(response, path)
@@ -480,7 +492,8 @@ export class GitHubContentsStore {
     if (typeof body.content !== 'string' || typeof body.sha !== 'string') {
       throw new GitHubError('响应缺少 content/sha 字段，可能指向了目录而非文件。', response.status, path)
     }
-    return { text: decodeContent(body.content), sha: body.sha }
+    const etag = response.headers.get('etag')
+    return { text: decodeContent(body.content), sha: body.sha, ...(etag && { etag }) }
   }
 
   /**

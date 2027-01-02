@@ -8,7 +8,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import { FlomoVault, MemoryCacheArea } from '@flomo/core'
 import { MemoryStore } from '@flomo/core/testing'
@@ -17,6 +17,23 @@ import { loadTrust, saveTrust } from '../src/device-trust.ts'
 import { GitHubVaultSession } from '../src/github-session.ts'
 
 const originalFetch = globalThis.fetch
+
+// Use the core's fixture work factor only for this test context. The real vault
+// still creates a new key and exercises encryption, decryption and recovery.
+beforeEach(t => {
+  assert.ok('mock' in t)
+  const { create, reinitialize } = FlomoVault
+  const createFixture: typeof create = (store, password, iterations = 1_000) =>
+    create(store, password, iterations)
+  const resetFixture: typeof reinitialize = (store, password, iterations = 1_000, now) =>
+    reinitialize(store, password, iterations, now)
+  t.mock.method(FlomoVault, 'create', createFixture)
+  t.mock.method(FlomoVault, 'reinitialize', resetFixture)
+})
+
+// Simulate an exhausted read deadline. The core HTTP suite independently tests
+// retries for dropped connections, so no real backoff belongs in these tests.
+const readTimeout = () => new DOMException('network timeout', 'TimeoutError')
 
 /**
  * Every session a test built, so cleanup cannot depend on the test reaching its
@@ -72,7 +89,7 @@ describe('cached session', () => {
     const area = new MemoryCacheArea()
     let online = true
     stubFetch((url) => {
-      if (!online) throw new TypeError('fetch failed')
+      if (!online) throw readTimeout()
       if (url.includes('/contents/vault.json')) return vaultFile()
       return json([])
     })
@@ -97,7 +114,7 @@ describe('cached session', () => {
 
   it('reports an error, not a stale success, when nothing was ever cached', async () => {
     stubFetch(() => {
-      throw new TypeError('fetch failed')
+      throw readTimeout()
     })
 
     const session = new GitHubVaultSession({
@@ -116,7 +133,7 @@ describe('cached session', () => {
     const area = new MemoryCacheArea()
     let online = true
     stubFetch((url) => {
-      if (!online) throw new TypeError('fetch failed')
+      if (!online) throw readTimeout()
       if (url.includes('/contents/vault.json')) return vaultFile()
       return json([])
     })
@@ -142,7 +159,7 @@ describe('cached session', () => {
   it('runs online-only when no cache is supplied', async () => {
     let offline = false
     stubFetch((url) => {
-      if (offline) throw new TypeError('fetch failed')
+      if (offline) throw readTimeout()
       if (url.includes('/contents/vault.json')) return vaultFile()
       return json([])
     })
@@ -176,6 +193,7 @@ class FakeGitHub {
   /** Paths written, in order, so a test can count them. */
   readonly writes: string[] = []
   readonly reads: string[] = []
+  readonly notModified: string[] = []
   offline = false
   pause?: Promise<void>
   /** When true, every write answers 500. */
@@ -188,7 +206,7 @@ class FakeGitHub {
   /** A `fetch` bound to this server. */
   readonly fetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
     if (this.pause) await this.pause
-    if (this.offline) throw new TypeError('fetch failed')
+    if (this.offline) throw (init?.method ?? 'GET') === 'GET' ? readTimeout() : new TypeError('fetch failed')
     if (this.failAuth) {
       return new Response(JSON.stringify({ message: 'Bad credentials' }), {
         status: 401,
@@ -205,7 +223,15 @@ class FakeGitHub {
       this.reads.push(path)
       const content = this.files.get(path)
       if (content !== undefined) {
-        return json({ content, sha: this.shas.get(path) ?? 'sha-0', path })
+        const sha = this.shas.get(path) ?? 'sha-0'
+        const etag = `"revision-${sha}"`
+        if (new Headers(init?.headers).get('if-none-match') === etag) {
+          this.notModified.push(path)
+          return new Response(null, { status: 304 })
+        }
+        const response = json({ content, sha, path })
+        response.headers.set('etag', etag)
+        return response
       }
       // A directory answers with an array of entries, which is how the vault finds
       // its monthly shards. Without this a reopened vault loads zero memos — and
@@ -288,6 +314,39 @@ async function unlockedSession(
 const settle = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('editing through the session', () => {
+  it('retains unrelated snapshot arrays and skips notifications for a no-op', async () => {
+    const { session } = await unlockedSession()
+    const memo = session.add('初稿 #读书')
+    session.addTag('旅行')
+    session.addTodo('提醒')
+    await session.save()
+    const saved = session.getSnapshot()
+    let notifications = 0
+    session.subscribe(() => { notifications++ })
+    session.addTag('读书')
+    session.toggleTodo(saved.todos[0]!.id, false)
+    await session.save()
+    assert.equal(session.getSnapshot(), saved)
+    assert.equal(notifications, 0)
+    session.edit(memo.id, '正文改动 #读书')
+    const edited = session.getSnapshot()
+    assert.notEqual(edited.memos, saved.memos)
+    assert.equal(edited.tags, saved.tags)
+    assert.equal(edited.todos, saved.todos)
+    assert.equal(edited.todoTrash, saved.todoTrash)
+    assert.equal(edited.trashed, saved.trashed)
+    session.toggleTodo(edited.todos[0]!.id)
+    const done = session.getSnapshot()
+    assert.notEqual(done.todos, edited.todos)
+    assert.equal(done.memos, edited.memos)
+    assert.equal(done.tags, edited.tags)
+    assert.equal(done.pendingMemoIds, edited.pendingMemoIds)
+    session.edit(memo.id, '调整分类 #旅行')
+    assert.deepEqual(session.getSnapshot().tags, [{ tag: '旅行', count: 1 }])
+    session.edit(memo.id, '无标签')
+    assert.deepEqual(session.getSnapshot().tags, [{ tag: '旅行', count: 0 }])
+  })
+
   it('restores encrypted local bookmarks once and rejects a different vault', async () => {
     const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
     const star = { day: '2026-12-25', at: 2, token: 'abc', title: '书签正文' }
@@ -681,6 +740,44 @@ describe('incremental loading', () => {
     return session
   }
 
+  it('revalidates unchanged files across warm starts and checks other tabs against the visible vault', async () => {
+    const cache = new MemoryCacheArea()
+    const { session, api } = await unlockedSession()
+    const memo = session.add('正文')
+    session.addTodo('待办')
+    session.addTag('手工标签')
+    await session.save()
+    const first = reader(cache)
+    await first.unlock('pw')
+    first.dispose()
+    const second = reader(cache)
+    await second.refresh()
+    api.reads.length = 0
+    await second.unlock('pw')
+    assert.deepEqual(api.reads, ['vault.json', 'data', 'todo.json', 'tags.json'])
+    assert.deepEqual(api.notModified, ['todo.json', 'tags.json'])
+    const before = second.getSnapshot()
+    await second.drafts.put('memo:' + memo.id, { value: '草稿', base: memo.content })
+    const other = reader(cache)
+    await other.unlock('pw')
+    other.addTodo('其他标签页')
+    await other.save()
+    api.notModified.length = 0
+    await second.checkSync(true)
+    assert.deepEqual(api.notModified, ['tags.json'])
+    const after = second.getSnapshot()
+    assert.equal(after.todos[0]?.content, '其他标签页')
+    assert.equal(after.tags, before.tags)
+    assert.equal(after.memos, before.memos)
+    assert.equal(second.drafts.get('memo:' + memo.id)?.value, '草稿')
+    api.files.delete('tags.json')
+    api.notModified.length = 0
+    await second.checkSync(true)
+    assert.deepEqual(api.notModified, ['todo.json'])
+    assert.deepEqual(second.getSnapshot().tags, [])
+    assert.equal(second.getSnapshot().todos, after.todos)
+  })
+
   it('updates from a shared warm cache even if another tab already fetched the new SHA', async () => {
     const cache = new MemoryCacheArea()
     const { session, api } = await unlockedSession(60_000, cache)
@@ -701,6 +798,49 @@ describe('incremental loading', () => {
     assert.equal(api.reads.length, 4, 'focus immediately after sync is free')
     await session.checkSync(true)
     assert.equal(before, session.getSnapshot().memos, 'no rerender of the feed for unchanged content')
+  })
+
+  it('backs off repeated offline checks, allows immediate recovery and resets after success', async t => {
+    const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    api.offline = true
+    await session.checkSync(true)
+    for (const delay of [30, 60, 120, 240, 300, 300]) {
+      const failed = session.getSnapshot()
+      assert.equal(failed.retryAt, Date.now() + delay * 1_000)
+      t.mock.timers.tick(delay * 1_000 - 1)
+      await session.checkSync()
+      assert.equal(session.getSnapshot(), failed, 'focus does not notify or retry early')
+      t.mock.timers.tick(1)
+      await session.checkSync()
+      assert.notEqual(session.getSnapshot(), failed)
+    }
+    api.offline = false
+    await session.checkSync(true)
+    assert.equal(session.getSnapshot().retryAt, undefined)
+    assert.equal(session.getSnapshot().offline, false)
+    api.offline = true
+    await session.checkSync(true)
+    assert.equal(session.getSnapshot().retryAt, Date.now() + 30_000)
+  })
+
+  it('keeps increasing the delay when reading succeeds but the pending write keeps failing', async t => {
+    const { session, api } = await unlockedSession(60_000, new MemoryCacheArea())
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    session.add('待重试')
+    api.failWrites = true
+    await session.save()
+    for (const delay of [30, 60]) {
+      assert.equal(session.getSnapshot().retryAt, Date.now() + delay * 1_000)
+      t.mock.timers.tick(delay * 1_000)
+      await session.checkSync()
+    }
+    assert.equal(session.getSnapshot().pendingSync, true)
+    assert.equal(session.getSnapshot().retryAt, Date.now() + 120_000)
+    api.failWrites = false
+    await session.checkSync(true)
+    assert.equal(session.getSnapshot().pendingSync, false)
+    assert.equal(session.getSnapshot().retryAt, undefined)
   })
 
   it('restores grouped months offline and only transfers the edited group across devices', async () => {
@@ -1088,15 +1228,29 @@ describe('incremental loading', () => {
     const cache = new MemoryCacheArea()
     const { session, api } = await unlockedSession(60_000, cache)
     session.add('之前的版本')
+    session.addTodo('之前的待办')
+    session.addTag('之前的标签')
     await session.save()
+    // Populate validators using a real GET. A failed local decrypt must
+    // invalidate the entire hint even if GitHub would reply 304.
+    const seed = reader(cache)
+    await seed.refresh()
+    await seed.unlock('pw')
+    seed.dispose()
     const key = cache.keys().find(k => k.startsWith('flomo-sim:cache:v2:'))!
     const snapshot = JSON.parse(cache.getItem(key)!)
+    assert.ok(snapshot.files.todo.etag && snapshot.files.tags.etag)
+    snapshot.files.todo.text = 'broken'
+    snapshot.files.tags.text = 'broken'
     snapshot.files.months[Object.keys(snapshot.files.months)[0]!].text = 'broken'
     cache.setItem(key, JSON.stringify(snapshot))
     const other = reader(cache)
     await other.refresh()
     await other.unlock('pw')
     assert.equal(other.getSnapshot().memos[0]?.content, '之前的版本')
+    assert.equal(other.getSnapshot().todos[0]?.content, '之前的待办')
+    assert.equal(other.getSnapshot().tags[0]?.tag, '之前的标签')
+    assert.deepEqual(api.notModified, [])
     assert.equal(other.getSnapshot().startup?.hits, 0)
     const stale = reader(cache)
     await stale.refresh()

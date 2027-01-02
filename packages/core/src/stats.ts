@@ -31,7 +31,10 @@ export function heatmap(memos: readonly Memo[]): Map<string, number> {
  * @returns the streak length in days.
  */
 export function streak(memos: readonly Memo[], today: Date = new Date()): number {
-  const days = heatmap(memos)
+  return streakFromCounts(heatmap(memos), today)
+}
+
+function streakFromCounts(days: ReadonlyMap<string, number>, today: Date) {
   if (days.size === 0) return 0
 
   const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate())
@@ -70,13 +73,13 @@ export interface CorpusStats {
 
 /**
  * Days from the first memo's day to today, inclusive.
- * @param memos - the corpus.
+ * @param counts - activity by local calendar day.
  * @param today - reference instant.
  * @returns the span in days, or 0 for an empty corpus.
  */
-function span(memos: readonly Memo[], today: Date): number {
-  const days = [...heatmap(memos).keys()].sort()
-  const first = days[0]
+function span(counts: ReadonlyMap<string, number>, today: Date): number {
+  let first: string | undefined
+  for (const day of counts.keys()) if (first === undefined || day < first) first = day
   if (first === undefined) return 0
 
   const [y, m, d] = first.split('-').map(Number)
@@ -93,12 +96,14 @@ function span(memos: readonly Memo[], today: Date): number {
  * @param memos - the corpus.
  * @param distinctTags - tag count, passed in so the caller reuses its own stats.
  * @param today - reference instant.
+ * @param counts - reuse the heatmap if the caller already has it for this corpus.
  * @returns the headline numbers.
  */
 export function corpusStats(
   memos: readonly Memo[],
   distinctTags: number,
   today: Date = new Date(),
+  counts: ReadonlyMap<string, number> = heatmap(memos),
 ): CorpusStats {
   let characters = 0
   for (const memo of memos) characters += memo.content.length
@@ -106,8 +111,8 @@ export function corpusStats(
     memos: memos.length,
     characters,
     tags: distinctTags,
-    streak: streak(memos, today),
-    activeDays: heatmap(memos).size,
-    span: span(memos, today),
+    streak: streakFromCounts(counts, today),
+    activeDays: counts.size,
+    span: span(counts, today),
   }
 }

@@ -17,6 +17,29 @@ async function setup() {
   return { vault, store }
 }
 
+it('keeps the sorted feed isolated and invalidates it on edits, pinning, trash and remote merges', async () => {
+  const { vault, store } = await setup()
+  const reader = await FlomoVault.open(store, 'demo')
+  await reader.loadAll()
+  const list = reader.all()
+  list.reverse()
+  reader.addTodo('独立清单')
+  assert.equal(reader.all()[0]?.id, '11')
+  reader.pin('0', true)
+  assert.equal(reader.all()[0]?.id, '0')
+  reader.trash('0')
+  assert.equal(reader.all().length, 11)
+  reader.restore('0')
+  assert.equal(reader.all()[0]?.id, '0')
+  reader.edit('0', '本机')
+  assert.equal(reader.all()[0]?.content, '本机')
+  vault.edit('0', '云端')
+  await vault.flush()
+  await reader.flush()
+  assert.ok(reader.all().some(memo => memo.content === '云端'))
+  assert.ok(reader.all().some(memo => memo.content === '本机'))
+})
+
 it('loads at most four months at once, in deterministic order, and reads only changed months', async () => {
   const { vault, store } = await setup()
   const read = store.readText.bind(store)
@@ -87,6 +110,7 @@ it('keeps previously verified months, newer local edits and task undo during a p
     if (editing) return
     editing = true
     vault.edit('2', '本地改动')
+    vault.addTag('本机分类')
     vault.changeTodos(() => vault.addTodo('本机任务'))
   }, true)
   const notes = vault.all()
@@ -100,4 +124,5 @@ it('keeps previously verified months, newer local edits and task undo during a p
   await writer.loadAll()
   assert.equal(writer.all().find(m => m.id === '2')?.content, '本地改动')
   assert.equal(writer.todos()[0]?.content, '本机任务')
+  assert.deepEqual(writer.addedTags(), ['标签', '本机分类'])
 })

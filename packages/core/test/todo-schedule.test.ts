@@ -93,6 +93,39 @@ describe('task history', () => {
 })
 
 describe('linked diary tasks', () => {
+  it('writes and undoes each eligible diary once per batch, respecting editor drafts', async () => {
+    const { vault, reload } = await create()
+    const day = '2026-12-25'
+    const text = '- [ ] 甲\n    * [ ] 乙\n- [ ] 丙\n\n~~~\n- [ ] 代码示例\n~~~\n#日记/2026/12/25'
+    const memo = vault.add(text)
+    const draft = vault.add('- [ ] 草稿\n- [ ] 还在写\n#日记/2026/12/25')
+    for (const m of [memo, draft]) {
+      const links = todoLinks(m.id, day, m.content)
+      vault.linkTodos(m.id, day, links.map(row => row.source.at))
+    }
+    const revisions: string[] = []
+    vault.canWriteTodoSource = (_day, source) => {
+      revisions.push(source.id)
+      return source.id !== draft.id
+    }
+    const tasks = vault.todos()
+    assert.equal(tasks.length, 5)
+    vault.changeTodos(() => {
+      for (const task of tasks) vault.toggleTodo(task.id, true)
+    })
+    assert.deepEqual(revisions.sort(), [memo.id, draft.id].sort())
+    assert.ok(vault.todos().every(task => task.completedAt))
+    const expected = text.replaceAll('[ ]', '[x]').replace('[x] 代码示例', '[ ] 代码示例')
+    const reader = await reload()
+    assert.equal(reader.all().find(m => m.id === memo.id)?.content, expected)
+    assert.equal(reader.all().find(m => m.id === draft.id)?.content, draft.content)
+    revisions.length = 0
+    vault.undoTodos()
+    assert.deepEqual(revisions, [memo.id])
+    assert.equal(vault.all().find(m => m.id === memo.id)?.content, text)
+    assert.ok(vault.todos().every(task => !task.completedAt))
+  })
+
   it('agrees with the outline about invalid, nested and unclosed fence markers', () => {
     const text = '```md`example\n- [ ] 正文\n````md\n```\n- [ ] 示例\n````\n- [ ] 发布\n~~~\n- [ ] 样本'
     const links = todoLinks('memo', '2026-12-25', text)

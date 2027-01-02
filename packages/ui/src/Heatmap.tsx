@@ -12,6 +12,7 @@ import type { Memo } from '@flomo/core'
 
 export interface HeatmapProps {
   memos: readonly Memo[]
+  counts?: ReadonlyMap<string, number>
   /** How many weeks of history to show. */
   weeks?: number
   /** Reference instant, for tests. */
@@ -55,13 +56,15 @@ export function heatLevel(count: number): number {
  */
 export function Heatmap({
   memos,
+  counts: shared,
   weeks = 26,
   today = new Date(),
   onSelectDay,
   activeDay,
 }: HeatmapProps): React.ReactElement {
+  const todayKey = dayOf(today)
   const columns = useMemo(() => {
-    const counts = heatmap(memos)
+    const counts = shared ?? heatmap(memos)
 
     // Walk back to the Monday that opens the *current* week, then back (weeks
     // - 1) more weeks, so the grid always runs through today. Anchoring on the
@@ -88,7 +91,7 @@ export function Heatmap({
       out.push(column)
     }
     return out
-  }, [memos, weeks, today])
+  }, [shared, memos, weeks, todayKey])
 
   /**
    * One label per month the grid touches, at the column where that month begins
@@ -129,7 +132,7 @@ export function Heatmap({
               const tip = `${absoluteDayLabel(cell.key)} · ${cell.count} 条`
               // flomo marks today with an outlined cell and rings the day
               // currently filtered in the feed.
-              const isToday = cell.key === dayOf(today)
+              const isToday = cell.key === todayKey
               const isActive = activeDay === cell.key
               const cls = [
                 'fl-heatmap-cell',

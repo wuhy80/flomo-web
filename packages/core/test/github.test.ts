@@ -207,6 +207,27 @@ after(() => {
 await github.start()
 
 describe('contents client', () => {
+  it('revalidates with the response ETag and falls back safely when a condition is rejected', async () => {
+    const validators: (string | null)[] = []
+    const etag = 'W/"document-1"'
+    const store = client({
+      fetchImpl: async (_url, init) => {
+        validators.push(new Headers(init?.headers).get('if-none-match'))
+        if (validators.length === 2) return new Response(null, { status: 304 })
+        if (validators.length === 3) return new Response(null, { status: 412 })
+        if (validators.length === 6) return new Response(null, { status: 404 })
+        return Response.json({ content: btoa('snapshot'), sha: 'abc' }, { headers: { etag } })
+      },
+    })
+    const first = await store.readText('todo.json')
+    assert.deepEqual(first, { text: 'snapshot', sha: 'abc', etag })
+    assert.equal(await store.readText('todo.json', first), first)
+    assert.deepEqual(await store.readText('todo.json', first), first)
+    await store.readText('todo.json', { ...first!, etag: '*' })
+    assert.equal(await store.readText('todo.json', first), null)
+    assert.deepEqual(validators, [null, etag, etag, null, null, etag])
+  })
+
   it('returns null for a missing file rather than throwing', async () => {
     assert.equal(await client().readText('vault.json'), null)
   })

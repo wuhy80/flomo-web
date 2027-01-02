@@ -24,6 +24,10 @@ export function useCloudSync(session: FlomoSession, snapshot: SessionSnapshot, a
     document.addEventListener('visibilitychange', visibility)
     const timer = window.setInterval(() => {
       const state = session.getSnapshot()
+      if (state.retryAt !== undefined) {
+        if (Date.now() >= state.retryAt) resume()
+        return
+      }
       if (state.offline || (!state.pendingSync && !state.syncIssue &&
           Date.now() - (state.lastSyncAt ?? 0) >= 300_000)) resume()
     }, 30_000)

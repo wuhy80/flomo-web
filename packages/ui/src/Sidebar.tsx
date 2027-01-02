@@ -7,7 +7,7 @@
 import type * as React from 'react'
 import { useMemo, useState } from 'react'
 
-import { corpusStats, tagKey, tagTree } from '@flomo/core'
+import { corpusStats, heatmap, tagKey, tagTree } from '@flomo/core'
 import type { Memo, TagStat, TagTreeNode } from '@flomo/core'
 
 import { loadFoldedTags, saveFoldedTags } from './folded-tags.ts'
@@ -31,6 +31,7 @@ const SIDEBAR_WEEKS = 14
 export interface SidebarProps {
   view: FlomoView
   memos: readonly Memo[]
+  activity?: { counts: ReadonlyMap<string, number>; stats: ReturnType<typeof corpusStats>; today: Date }
   tags: readonly TagStat[]
   onSelect: (view: FlomoView) => void
   onRecent?: () => void
@@ -85,6 +86,7 @@ function NavLabel({ icon, text }: { icon: string; text: string }): React.ReactEl
 export function Sidebar({
   view,
   memos,
+  activity,
   tags,
   onSelect,
   onRecent,
@@ -98,7 +100,8 @@ export function Sidebar({
   brand = 'flomo',
   showSettings = true,
 }: SidebarProps): React.ReactElement {
-  const stats = corpusStats(memos, tags.length)
+  const counts = useMemo(() => activity?.counts ?? heatmap(memos), [activity, memos])
+  const stats = activity?.stats ?? corpusStats(memos, tags.length, new Date(), counts)
   const [statsOpen, setStatsOpen] = useState(false)
   const [pinned, setPinned] = useState<string[]>(() => loadPinnedTags())
   const [folded, setFolded] = useState<string[]>(() => loadFoldedTags())
@@ -296,6 +299,8 @@ export function Sidebar({
         </button>
       </div>
       <Heatmap
+        counts={counts}
+        today={activity?.today}
         memos={memos}
         weeks={SIDEBAR_WEEKS}
         activeDay={view.kind === 'day' ? view.day : undefined}

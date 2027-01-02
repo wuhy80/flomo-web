@@ -34,6 +34,7 @@ import { heatLevel } from './Heatmap.tsx'
 export interface HeatmapViewProps {
   /** The whole corpus, newest first. */
   memos: readonly Memo[]
+  counts?: ReadonlyMap<string, number>
   /** Navigates to a day's notes. */
   onSelectDay: (day: string) => void
 }
@@ -182,16 +183,14 @@ interface YearCell {
  */
 function RecentYear({
   memos,
+  counts: shared,
   onSelectDay,
-}: {
-  memos: readonly Memo[]
-  onSelectDay: (day: string) => void
-}): React.ReactElement {
+}: HeatmapViewProps): React.ReactElement {
   const today = new Date()
   const todayKey = dayOf(today)
 
+  const counts = useMemo(() => shared ?? heatmap(memos), [shared, memos])
   const columns = useMemo(() => {
-    const counts = heatmap(memos)
     const end = new Date(today.getFullYear(), today.getMonth(), today.getDate())
     const start = new Date(end)
     start.setDate(start.getDate() - ((end.getDay() + 6) % 7) - (YEAR_WEEKS - 1) * 7)
@@ -208,16 +207,14 @@ function RecentYear({
       out.push(column)
     }
     return out
-  }, [memos, today])
+  }, [counts, todayKey])
 
   const startKey = columns[0]?.[0]?.key
-  const yearCount = useMemo(
-    () =>
-      startKey === undefined
-        ? 0
-        : memos.filter((memo) => dayOf(memo.createdAt) >= startKey).length,
-    [memos, startKey],
-  )
+  const yearCount = useMemo(() => {
+    let total = 0
+    if (startKey) for (const [day, count] of counts) if (day >= startKey) total += count
+    return total
+  }, [counts, startKey])
 
   // One label per month the grid touches, at the column where that month
   // begins; a month starting mid-week takes the slot from the month whose days
@@ -368,6 +365,7 @@ const PRO_CARDS: ProCardDef[] = [
  */
 export function HeatmapView({
   memos,
+  counts,
   onSelectDay,
 }: HeatmapViewProps): React.ReactElement {
   const [openKey, setOpenKey] = useState<string | null>(null)
@@ -386,7 +384,7 @@ export function HeatmapView({
   return (
     <>
       <MonthStats memos={memos} />
-      <RecentYear memos={memos} onSelectDay={onSelectDay} />
+      <RecentYear memos={memos} counts={counts} onSelectDay={onSelectDay} />
 
       <div className="fl-pcards">
         {PRO_CARDS.map((def) => (

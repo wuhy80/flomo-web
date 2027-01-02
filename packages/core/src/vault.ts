@@ -79,7 +79,7 @@ export const HEADER_FILE = 'vault.json'
  * tests use an in-memory implementation.
  */
 export interface TextStore {
-  readText(path: string): Promise<{ text: string; sha: string } | null>
+  readText(path: string, previous?: GitHubFile | null): Promise<GitHubFile | null>
   writeText(
     path: string,
     text: string,
@@ -133,9 +133,9 @@ async function mapMonths<T>(months: string[], task: (month: string) => Promise<T
 
 /** Always re-list: a deleted month must disappear even when all other SHAs match.
  * A foreground check can stop here without even reading local ciphertext. */
-export async function readVaultListing(store: TextStore) {
+export async function readVaultListing(store: TextStore, previous?: Pick<VaultFiles, 'todo' | 'tags'>) {
   const [entries, todo, tags] = await Promise.all([
-    store.listDir(DATA_DIR), store.readText(TODO_FILE), store.readText(TAGS_FILE),
+    store.listDir(DATA_DIR), store.readText(TODO_FILE, previous?.todo), store.readText(TAGS_FILE, previous?.tags),
   ])
   const months = Object.fromEntries(entries.filter(e => /^\d{4}-\d{2}\.json$/.test(e.name))
     .map(e => [e.name.slice(0, 7), e]))
@@ -147,7 +147,7 @@ type Listing = Awaited<ReturnType<typeof readVaultListing>>
 export async function readVaultFiles(
   store: TextStore, cached?: VaultFiles, progress?: LoadProgress, listing?: Listing,
 ): Promise<VaultFiles> {
-  const { months: files, todo, tags } = listing ?? await readVaultListing(store)
+  const { months: files, todo, tags } = listing ?? await readVaultListing(store, cached)
   const months = Object.keys(files).sort().reverse()
   let done = 0
   let hits = 0
@@ -295,6 +295,7 @@ export class FlomoVault {
   private readonly key: CryptoKey
   private readonly rawKey: Uint8Array
   private memos = new Map<string, Memo>()
+  private sortedMemos?: Memo[]
   // References to the immutable, acknowledged records. An unchanged month
   // reuses its existing objects, including their in-memory search index.
   private readonly shardRevisions = new Map<string, MonthRevision & { memos: Memo[] }>()
@@ -319,12 +320,14 @@ export class FlomoVault {
     const month = monthOf((value ?? old!).createdAt)
     if (value) this.memos.set(id, value)
     else this.memos.delete(id)
+    this.sortedMemos = undefined
     this.dirty.set(month, (this.dirty.get(month) ?? 0) + 1)
   }
   /** The standalone checklist, in stored order; open tasks first, new at the top. */
   private todoItems: Todo[] = []
   private removedTodos: Todo[] = []
   private todoHistory: { active: Todo[]; removed: Todo[] }[] = []
+  private checkBatch?: { before?: Todo[] }
   private todoSha: string | null = null
   private todosDirty = false
   /**
@@ -712,8 +715,9 @@ export class FlomoVault {
     const tasks = keepTasks ? undefined : files.todo
       ? parseTodoPlain(await openSealed(this.key, parseTodoDocument(files.todo.text)))
       : []
+    const keepTags = preserveChanges && (files.tags ? !!files.tags.sha && files.tags.sha === this.tagsSha : this.tagsSha === null)
     let tags: string[] = []
-    if (files.tags) {
+    if (!keepTags && files.tags) {
       const doc = JSON.parse(files.tags.text)
       if (doc?.v !== 1 || !isSealed(doc)) throw new VaultHeaderError('tags.json 结构无法识别。')
       const list: unknown = JSON.parse(await openSealed(this.key, doc))
@@ -727,6 +731,7 @@ export class FlomoVault {
     const pending = preserveChanges ? this.pendingChanges() : null
     this.originals.clear()
     this.memos = memos
+    this.sortedMemos = undefined
     this.shardRevisions.clear()
     for (const shard of shards) this.shardRevisions.set(shard.month, shard.revision)
     if (tasks) {
@@ -737,11 +742,13 @@ export class FlomoVault {
       this.todosDirty = false
       this.baseTodos = [...this.todoItems, ...this.removedTodos]
     } else if (pending) delete pending.todos
-    this.manualTags = tags
-    this.tagsSha = files.tags?.sha ?? null
-    this.tagsDirty = false
+    if (!keepTags) {
+      this.manualTags = tags
+      this.tagsSha = files.tags?.sha ?? null
+      this.tagsDirty = false
+      this.baseTags = [...tags]
+    } else if (pending) delete pending.tags
     this.dirty.clear()
-    this.baseTags = [...tags]
     if (pending) this.applyChanges(pending)
     let count = 0
     for (const memo of memos.values()) if (memo.deletedAt === undefined) count++
@@ -753,10 +760,13 @@ export class FlomoVault {
    * @returns a fresh sorted array.
    */
   all(): Memo[] {
-    return [...this.memos.values()].filter(m => m.deletedAt === undefined).sort((a, b) => {
+    // Checklist and vocabulary edits should not sort the entire feed. Keep
+    // returning a fresh array so callers can re-order it without affecting us.
+    this.sortedMemos ??= [...this.memos.values()].filter(m => m.deletedAt === undefined).sort((a, b) => {
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
       return a.createdAt < b.createdAt ? 1 : -1
     })
+    return this.sortedMemos.slice()
   }
 
   /**
@@ -1282,13 +1292,20 @@ export class FlomoVault {
   /** The tree operations are immutable. A multi-row action needs one pair of
    * references, never a plaintext history file or a snapshot of the diary. */
   changeTodos<T>(run: () => T): T {
+    if (this.checkBatch) return run()
     const prior = { active: this.todoItems, removed: this.removedTodos }
-    const result = run()
-    if (prior.active !== this.todoItems || prior.removed !== this.removedTodos) {
-      this.todoHistory.push(prior)
-      if (this.todoHistory.length > 30) this.todoHistory.shift()
+    const batch: { before?: Todo[] } = {}
+    this.checkBatch = batch
+    try {
+      return run()
+    } finally {
+      this.checkBatch = undefined
+      if (batch.before) this.syncChecks(batch.before)
+      if (prior.active !== this.todoItems || prior.removed !== this.removedTodos) {
+        this.todoHistory.push(prior)
+        if (this.todoHistory.length > 30) this.todoHistory.shift()
+      }
     }
-    return result
   }
 
   undoTodos(): void {
@@ -1305,19 +1322,52 @@ export class FlomoVault {
   canWriteTodoSource?: (day: string, memo: Memo) => boolean
 
   private syncChecks(before: Todo[]): void {
+    // A parent toggle can touch many children. Compare the final tree once,
+    // including when several independent toggles share a single undo step.
+    if (this.checkBatch) {
+      this.checkBatch.before ??= before
+      return
+    }
     const old = new Map(flattenTodos(before).map(({ todo }) => [todo.id, !!todo.completedAt]))
+    const diaries = new Map<Memo, Map<string, Todo[]>>()
     for (const { todo } of flattenTodos(this.todoItems)) {
       const ref = todo.source
       if (!ref || !old.has(todo.id) || old.get(todo.id) === !!todo.completedAt) continue
       const memo = this.memos.get(ref.memoId)
       if (!memo || memo.deletedAt !== undefined || !memo.tags.includes('日记/' + ref.day.replaceAll('-', '/'))) continue
-      const row = sourceRow(todoLinks(memo.id, ref.day, memo.content), ref)
-      if (!row || row.done === !!todo.completedAt) continue
+      const days = diaries.get(memo) ?? new Map<string, Todo[]>()
+      diaries.set(memo, days)
+      const items = days.get(ref.day) ?? []
+      days.set(ref.day, items)
+      items.push(todo)
+    }
+    for (const [memo, days] of diaries) {
       const lines = memo.content.split('\n')
-      const line = lines[row.line]
-      if (!line?.startsWith(row.prefix) || this.canWriteTodoSource?.(ref.day, memo) === false) continue
-      lines[row.line] = row.prefix.replace(/\[[ xX]\]/, todo.completedAt ? '[x]' : '[ ]') + line.slice(row.prefix.length)
-      this.changeMemo(memo.id, { ...memo, content: lines.join('\n'), updatedAt: new Date().toISOString() })
+      let changed = false
+      for (const [day, items] of days) {
+        const rows = todoLinks(memo.id, day, memo.content)
+        // Retain every candidate for a token. sourceRow still rejects
+        // ambiguous links and checks the original image references.
+        const byToken = new Map<string, typeof rows>()
+        for (const row of rows) {
+          const matches = byToken.get(row.source.token) ?? []
+          matches.push(row)
+          byToken.set(row.source.token, matches)
+        }
+        let checked = false
+        for (const todo of items) {
+          const ref = todo.source!
+          const row = sourceRow(byToken.get(ref.token) ?? [], ref)
+          if (!row || row.done === !!todo.completedAt) continue
+          const line = lines[row.line]
+          if (!line?.startsWith(row.prefix)) continue
+          if (!checked && this.canWriteTodoSource?.(day, memo) === false) break
+          checked = true
+          changed = true
+          lines[row.line] = row.prefix.replace(/\[[ xX]\]/, todo.completedAt ? '[x]' : '[ ]') + line.slice(row.prefix.length)
+        }
+      }
+      if (changed) this.changeMemo(memo.id, { ...memo, content: lines.join('\n'), updatedAt: new Date().toISOString() })
     }
   }
 
@@ -1796,6 +1846,7 @@ export class FlomoVault {
     const remote = revision.memos
     const pending = this.pendingChanges().memos.filter(({ before, after }) =>
       (before || after) && monthOf((before ?? after)!.createdAt) === month)
+    this.sortedMemos = undefined
     for (const [id, memo] of this.memos) {
       if (monthOf(memo.createdAt) === month) this.memos.delete(id)
     }

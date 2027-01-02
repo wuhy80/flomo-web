@@ -9,13 +9,12 @@
  */
 
 import type * as React from 'react'
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import {
   activeTodoCount,
   compileMemoSearch,
   backlinks,
-  corpusStats,
   dailyReview,
   dayOf,
   exportFilename,
@@ -32,6 +31,7 @@ import { readNodeRef } from '@flomo/core'
 import type { Memo } from '@flomo/core'
 import type { Destination } from './journal.ts'
 import { JournalView, journalState, RandomView } from './JournalView.tsx'
+import { useActivity } from './useActivity.ts'
 import { VaultBackup } from './ArchiveTools.tsx'
 
 import { NoteActionsContext, SyncContext, type NoteActions } from './EditorSafety.tsx'
@@ -52,7 +52,7 @@ import { downloadText } from './download.ts'
 import { Feed } from './Feed.tsx'
 import { SearchHelp } from './FeedSearch.tsx'
 import { loadPageSize, MIN_PAGE_SIZE, readPage, savePageSize } from './feed-pages.ts'
-import { Sidebar } from './Sidebar.tsx'
+import { Sidebar as SidebarView } from './Sidebar.tsx'
 import { ReleaseNotes, releaseVersion, type DailyRelease } from './ReleaseNotes.tsx'
 import { DeferredLearning } from './DeferredLearning.tsx'
 import { DeferredTodoView } from './DeferredTodoView.tsx'
@@ -92,6 +92,8 @@ import {
 } from './views.ts'
 import type { FlomoView } from './views.ts'
 import type { FlomoSession, UnlockOptions } from './session.ts'
+
+const Sidebar = memo(SidebarView)
 
 // Reached through a deliberate click, never on the first screen: fetched the
 // first time they are shown rather than shipped to every visitor up front.
@@ -277,7 +279,7 @@ export function FlomoApp({
   // back/forward and hand-edited URLs flow back through `hashchange`.
   const viewRef = useRef(view)
   viewRef.current = view
-  const setView = (next: FlomoView): void => {
+  const setView = useCallback((next: FlomoView): void => {
     setViewState(next)
     setPage(1)
     if (routing !== 'hash' || typeof location === 'undefined') return
@@ -288,7 +290,11 @@ export function FlomoApp({
     else params.set('view', value)
     const nextHash = `#${params.toString()}`
     if (window.location.hash !== nextHash) window.location.hash = nextHash
-  }
+  }, [routing])
+  const selectView = useCallback((next: FlomoView) => {
+    setView(next)
+    setQuery('')
+  }, [setView])
 
   useEffect(() => {
     if (routing !== 'hash') return
@@ -320,6 +326,7 @@ export function FlomoApp({
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [trash, setTrash] = useState(false)
+  const openTrash = useCallback(() => setTrash(true), [])
   const ai = useAiPreferences(snapshot.status === 'unlocked' && !preview ? session : undefined)
   const [memoEditLayout, setMemoEditLayout] = useState(loadMemoEditLayout)
   /** Which settings tab is showing; only ever set by clicking a tab button. */
@@ -424,10 +431,9 @@ export function FlomoApp({
     [snapshot.memos, view.kind, reviewScope],
   )
 
-  const stats = useMemo(
-    () => corpusStats(snapshot.memos, snapshot.tags.length),
-    [snapshot.memos, snapshot.tags.length],
-  )
+  const { activity, today } = useActivity(snapshot.memos, snapshot.tags.length)
+  const { stats } = activity
+  const todoCount = useMemo(() => activeTodoCount(snapshot.todos), [snapshot.todos])
 
   // One pass over cached tags: distinct diary days for the sidebar badge.
   const diaryCount = useMemo(() => countDiaryDays(snapshot.memos), [snapshot.memos])
@@ -484,7 +490,7 @@ export function FlomoApp({
   // earliest one if old data left more than one), so the button can never mint
   // a second diary for a day. The saved diary is not repeated as a card under
   // the composer; it is in the editor and in 全部 like any other memo.
-  const diaryTag = diaryTagOf(dayOf(new Date()))
+  const diaryTag = diaryTagOf(today)
   const isDiaryView = view.kind === 'tag' && diaryDayOf(view.tag) !== null
   useEffect(() => { if (!isDiaryView) setFromJournal(false) }, [isDiaryView])
   const diaryViewMemo = useMemo(() => {
@@ -505,7 +511,7 @@ export function FlomoApp({
     setQuery('')
     // Pull focus into the big composer so the day's diary is ready to type in.
     setComposeToken((token) => token + 1)
-  }, [snapshot.memos, session])
+  }, [snapshot.memos, session, setView])
 
   /**
    * The diary composer's save. A diary day has exactly one memo: editing it
@@ -858,18 +864,16 @@ export function FlomoApp({
         view={view}
         memos={snapshot.memos}
         tags={snapshot.tags}
-        todoCount={activeTodoCount(snapshot.todos)}
+        activity={activity}
+        todoCount={todoCount}
         draftCount={savedDrafts?.length}
         onRecent={workspaceDrafts ? notes.quick : undefined}
         releaseVersion={releases?.[0] && releaseVersion(releases[0].day)}
-        onSelect={(next) => {
-          setView(next)
-          setQuery('')
-        }}
+        onSelect={selectView}
         onDiary={handleDiary}
         diaryTag={diaryTag}
         diaryCount={diaryCount}
-        onTrash={!preview && session.restoreMemo ? () => setTrash(true) : undefined}
+        onTrash={!preview && session.restoreMemo ? openTrash : undefined}
         brand={brand}
         showSettings={showSettings}
       />
@@ -1372,6 +1376,7 @@ export function FlomoApp({
           {view.kind === 'heatmap' ? (
             <HeatmapView
               memos={snapshot.memos}
+              counts={activity.counts}
               onSelectDay={(day) => {
                 setView({ kind: 'day', day })
                 setQuery('')

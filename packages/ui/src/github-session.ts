@@ -29,7 +29,7 @@ import {
   tagStats,
   WrongPasswordError,
 } from '@flomo/core'
-import type { ArchiveWriter, CacheArea, ExternalMediaStore, GitHubFile, Memo, TagStat, TextStore, Todo, TodoPatch } from '@flomo/core'
+import type { ArchiveWriter, CacheArea, ExternalMediaStore, GitHubFile, Memo, TextStore, Todo, TodoPatch, VaultFiles } from '@flomo/core'
 
 import { PendingImages } from './pending-images.ts'
 import { PendingEdits } from './pending-edits.ts'
@@ -96,6 +96,16 @@ function isOffline(error: unknown): boolean {
     (error instanceof GitHubError && error.status === 0)
 }
 
+// Vault records are immutable, including the ancestors of changed subtasks.
+// Compare order as well as identity so a pin or drag still updates the view.
+function sameList<T>(previous: readonly T[], current: readonly T[]): boolean {
+  return previous.length === current.length && current.every((item, i) => item === previous[i])
+}
+
+function stableList<T>(previous: readonly T[] | undefined, current: readonly T[]): readonly T[] {
+  return previous && sameList(previous, current) ? previous : current
+}
+
 /**
  * A {@link FlomoSession} backed by a git repository.
  */
@@ -105,6 +115,9 @@ export class GitHubVaultSession implements FlomoSession {
   private readonly store: TextStore
   private readonly cache?: VaultCache
   private cached: CachedVault | null = null
+  // Keep only authenticated optional files, scoped to this open vault. A
+  // shared cache may already contain another tab's later, unseen revision.
+  private readonly documents = new WeakMap<FlomoVault, Pick<VaultFiles, 'todo' | 'tags'>>()
   private probe?: { header: GitHubFile; at: number }
   private generation = 0
   private readonly pending?: PendingEdits
@@ -113,7 +126,7 @@ export class GitHubVaultSession implements FlomoSession {
   private restoreWarning = ''
   private readonly images = new Map<string, Promise<{ bytes: Uint8Array; mime: string }>>()
   private readonly autoSaveMs: number
-  private memoTags: TagStat[] = []
+  private manualTags: readonly string[] = []
   private readonly listeners = new Set<() => void>()
   private readonly repository: string
   private readonly media: ExternalMediaStore | null
@@ -133,6 +146,16 @@ export class GitHubVaultSession implements FlomoSession {
   }
 
   private lastCheck = 0
+  private retryDelay = 0
+
+  private retryAt(error: unknown) {
+    // Only transient failures should schedule background traffic. An explicit
+    // retry or an online event can still check immediately.
+    if (!isOffline(error) && !(error instanceof GitHubError && error.status >= 500)) return undefined
+    this.retryDelay = Math.min(300_000, Math.max(30_000, this.retryDelay * 2))
+    return Date.now() + this.retryDelay
+  }
+
   private syncDue = 0
   private editorPending = false
   private checkAfterWrite = false
@@ -162,12 +185,12 @@ export class GitHubVaultSession implements FlomoSession {
     // Only acknowledged PUTs update the encrypted snapshot. Optimistic write
     // preconditions always come from the vault that supplied the edited text.
     this.store = {
-      readText: async path => {
+      readText: async (path, previous) => {
         if (path === HEADER_FILE && options.renew) {
           const token = await options.renew()
           if (token) inner = connect(token)
         }
-        return inner.readText(path)
+        return inner.readText(path, previous)
       },
       listDir: dir => inner.listDir(dir),
       readBlob: path => inner.readBlob(path),
@@ -282,6 +305,9 @@ export class GitHubVaultSession implements FlomoSession {
    * @param patch - fields to merge in.
    */
   private update(patch: Partial<SessionSnapshot>): void {
+    if (patch.pendingMemoIds) patch.pendingMemoIds = stableList(this.snapshot.pendingMemoIds, patch.pendingMemoIds)
+    const fields = Object.keys(patch) as (keyof SessionSnapshot)[]
+    if (fields.every(field => Object.is(this.snapshot[field], patch[field]))) return
     this.snapshot = { ...this.snapshot, ...patch }
     for (const listener of this.listeners) listener()
   }
@@ -291,32 +317,36 @@ export class GitHubVaultSession implements FlomoSession {
    * @param patch - additional snapshot fields to set alongside.
    */
   private syncFromVault(patch: Partial<SessionSnapshot> = {}, vault = this.vault): void {
-    const memos: Memo[] = vault ? vault.all() : []
+    const prior = this.snapshot
+    const memos = stableList(prior.memos, vault?.all() ?? [])
     // A body-only edit usually leaves every tag and its first spelling in
     // place. Avoid recounting and locale-sorting the full vocabulary then.
-    const prior = this.snapshot.memos
-    if (memos.length !== prior.length || memos.some((memo, i) => {
-      const old = prior[i]!
-      return memo !== old && (memo.tags.length !== old.tags.length || memo.tags.some((tag, j) => tag !== old.tags[j]))
-    })) this.memoTags = tagStats(memos)
-    const tags = [...this.memoTags]
-    if (vault) {
+    const manual = stableList(this.manualTags, vault?.addedTags() ?? [])
+    let tags = prior.tags
+    if (manual !== this.manualTags || memos.length !== prior.memos.length || (memos !== prior.memos &&
+      memos.some((memo, i) => {
+        const old = prior.memos[i]!
+        return memo !== old && !sameList(old.tags, memo.tags)
+      }))) {
+      this.manualTags = manual
+      const stats = tagStats(memos)
       // Tags minted from the manager that no memo carries yet: appended with a
       // zero count so the sidebar, completion and the manager all agree on the
       // vocabulary. The loop also skips one that a memo started using since.
-      const known = new Set(tags.map((stat) => tagKey(stat.tag)))
-      for (const tag of vault.addedTags()) {
+      const known = new Set(stats.map((stat) => tagKey(stat.tag)))
+      for (const tag of manual) {
         const key = tagKey(tag)
         if (known.has(key)) continue
         known.add(key)
-        tags.push({ tag, count: 0 })
+        stats.push({ tag, count: 0 })
       }
+      if (stats.length !== tags.length || stats.some((s, i) => s.tag !== tags[i]!.tag || s.count !== tags[i]!.count)) tags = stats
     }
-    const todos: Todo[] = vault ? vault.todos() : []
+    const todos = stableList(prior.todos, vault?.todos() ?? [])
     this.update({ memos, tags, todos, pendingSync: !!vault?.hasPendingWrites || !!this.attachments?.count,
       pendingImages: this.attachments?.count ?? 0, pendingMemoIds: vault?.pendingMemoIds() ?? [],
-      conflictCopies: vault?.conflictCopies ?? 0, todoTrash: vault?.todoTrash() ?? [],
-      canUndoTodos: vault?.canUndoTodos ?? false, trashed: vault?.trashed() ?? [], ...patch })
+      conflictCopies: vault?.conflictCopies ?? 0, todoTrash: stableList(prior.todoTrash, vault?.todoTrash() ?? []),
+      canUndoTodos: vault?.canUndoTodos ?? false, trashed: stableList(prior.trashed, vault?.trashed() ?? []), ...patch })
   }
 
   /** {@inheritDoc FlomoSession.refresh} */
@@ -366,6 +396,7 @@ export class GitHubVaultSession implements FlomoSession {
     if (this.pendingSaves || (this.vault && !retry)) return
     const generation = ++this.generation
     this.lastCheck = Date.now()
+    if (!retry) this.retryDelay = 0
     if (retry) this.unverified = true
     const start = performance.now()
     const current = () => generation === this.generation
@@ -390,7 +421,7 @@ export class GitHubVaultSession implements FlomoSession {
       }
     }
     this.update({ status: retry ? 'unlocked' : mode === 'trust' ? 'probing' : 'unlocking',
-      syncing: retry, error: null,
+      syncing: retry, error: null, retryAt: undefined,
       progress: mode === 'password' ? '正在派生密钥…' : '正在验证密钥…', authFailed: false })
     const remote = (probe && Date.now() - probe.at < 30000
       ? Promise.resolve(probe.header)
@@ -411,6 +442,7 @@ export class GitHubVaultSession implements FlomoSession {
           if (!current()) return
           await this.adopt(local, generation)
           if (!current()) return
+          this.documents.set(local, { todo: cached.files.todo, tags: cached.files.tags })
           this.unverified = true
           if (mode !== 'trust') rememberUnlock(local.rawKeyBase64, options)
           readyMs = Math.round(performance.now() - start)
@@ -461,7 +493,7 @@ export class GitHubVaultSession implements FlomoSession {
       const vault = local ?? await open(header)
       if (!current()) return
       this.update({ progress: '正在核对云端版本…' })
-      const listing = await readVaultListing(this.store)
+      const listing = await readVaultListing(this.store, this.documents.get(vault))
       if (!current()) return
       const months = Object.keys(listing.months).length
       const same = !!local && vault.matchesSnapshot(listing)
@@ -487,9 +519,9 @@ export class GitHubVaultSession implements FlomoSession {
         }
         await this.cache?.save({ header, files, syncedAt }, !previous || (!retry && repair))
       }
-      // Keep only the header for subsequent writes. The full ciphertext can be
-      // released as soon as the decrypted search corpus is ready.
+      // Release the month ciphertext once the decrypted search corpus is ready.
       if (!current()) return
+      this.documents.set(vault, { todo: listing.todo, tags: listing.tags })
       this.cached = { header, syncedAt }
       if (!local) {
         await this.adopt(vault, generation)
@@ -506,13 +538,16 @@ export class GitHubVaultSession implements FlomoSession {
       if (local) this.update(patch)
       else this.syncFromVault(patch)
       if (vault.hasPendingWrites || this.attachments?.count) await this.save()
-      else this.drafts.saved()
+      else {
+        this.retryDelay = 0
+        this.drafts.saved()
+      }
     } catch (error) {
       if (!current()) return
       if (this.vault) {
         this.unverified = true
         this.update({ syncing: false, progress: '', offline: isOffline(error),
-          authFailed: isAuthFailure(error), syncIssue: describeError(error) })
+          authFailed: isAuthFailure(error), syncIssue: describeError(error), retryAt: this.retryAt(error) })
         return
       }
       const message = error instanceof WrongPasswordError
@@ -531,7 +566,7 @@ export class GitHubVaultSession implements FlomoSession {
   /** Debounce frequent focus events. Explicit requests and other tabs can bypass this. */
   async checkSync(force = false): Promise<void> {
     if (!this.vault || this.snapshot.authFailed || this.snapshot.syncing) return
-    if (!force && !this.unverified && Date.now() - this.lastCheck < 30_000) return
+    if (!force && Date.now() < (this.snapshot.retryAt ?? this.lastCheck + 30_000)) return
     if (this.pendingSaves) { this.checkAfterWrite = true; return }
     await this.open(this.vault.rawKeyBase64, 'trust', undefined, true)
   }
@@ -835,7 +870,7 @@ export class GitHubVaultSession implements FlomoSession {
         if (!this.attachments || vault !== this.vault ||
           !(isOffline(error) || (error instanceof GitHubError && error.status >= 500))) throw error
         this.unverified = true
-        this.update({ offline: isOffline(error), syncIssue: describeError(error) })
+        this.update({ offline: isOffline(error), syncIssue: describeError(error), retryAt: this.retryAt(error) })
       }
     }
     if (!this.attachments) throw Error('上传图片需要联网，请在同步完成后重试。')
@@ -1110,7 +1145,10 @@ export class GitHubVaultSession implements FlomoSession {
       // If an earlier pause produced a local revision, the 60 s deadline
       // must include the latest valid input as well.
       if (this.editorPending && Date.now() >= this.syncDue) this.drafts.flushEditors()
-      void this.save()
+      // A pending write may fail repeatedly even when reads succeed.
+      // The foreground retry timer handles that case. Explicit saves still run.
+      if ((this.snapshot.retryAt ?? 0) <= Date.now()) void this.save()
+      else this.cancelAutoSave()
     }, Math.max(0, Math.min(delay, this.syncDue - Date.now())))
   }
 
@@ -1122,7 +1160,6 @@ export class GitHubVaultSession implements FlomoSession {
     if (!vault.hasPendingWrites && !this.attachments?.count) {
       // e.g. the author only changed trailing whitespace. There's no PUT to await.
       this.drafts.saved()
-      this.update({})
       return
     }
     if (this.unverified) {
@@ -1138,12 +1175,13 @@ export class GitHubVaultSession implements FlomoSession {
       await vault.flush()
       if (vault !== this.vault) return
       this.persistEdits(vault)
+      this.retryDelay = 0
       this.drafts.notifySaved()
       if (!vault.hasPendingWrites) this.drafts.saved()
       const patch = {
         pendingSync: vault.hasPendingWrites || !!this.attachments?.count, pendingImages: this.attachments?.count ?? 0,
         pendingMemoIds: vault.pendingMemoIds(),
-        ...(!this.unverified && { error: null, syncIssue: '', offline: false }),
+        ...(!this.unverified && { error: null, syncIssue: '', offline: false, retryAt: undefined }),
         lastSyncAt: Date.now(),
         authFailed: false,
         lastSavedAt: new Date().toISOString(),
@@ -1158,6 +1196,7 @@ export class GitHubVaultSession implements FlomoSession {
       this.unverified = !!this.cache
       const offline = isOffline(error) && !!this.pending
       this.syncFromVault({ offline, authFailed: isAuthFailure(error),
+        retryAt: this.unverified ? this.retryAt(error) : undefined,
         syncIssue: this.unverified ? describeError(error) : '',
         error: offline ? null : '保存失败：' + describeError(error) })
       await this.pending?.ready

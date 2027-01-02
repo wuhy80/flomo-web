@@ -55,6 +55,7 @@ import {
   tagTree,
   tokenizeInline,
   corpusStats,
+  heatmap,
 } from '../src/index.ts'
 import type { Memo } from '../src/index.ts'
 import { MemoryStore } from '@flomo/core/testing'
@@ -485,6 +486,12 @@ describe('queries', () => {
       memo({ id: 'b', createdAt: new Date(2025, 5, 9).toISOString() }),
     ]
     assert.equal(streak(two, today), 2)
+    const counts = heatmap(two)
+    assert.deepEqual(corpusStats(two, 0, today, counts), corpusStats(two, 0, today))
+    const tomorrow = corpusStats(two, 0, new Date(2025, 5, 11), counts)
+    assert.equal(tomorrow.streak, 0)
+    assert.equal(tomorrow.span, 4)
+    assert.equal(tomorrow.activeDays, 2)
     assert.equal(dayOf(two[1]!.createdAt).startsWith('2025-06-09'), true)
   })
 
@@ -834,6 +841,19 @@ describe('blocks', () => {
 })
 
 describe('code fences are not prose', () => {
+  it('skips prose and respects the end of nested quoted fences and math', () => {
+    const prose = ('普通行里也有 ``` 和 $$ 但不是围栏\n' + '内容\n'.repeat(200)).repeat(4)
+    const quoted = '> > ~~~js\n> > 示例'
+    const math = '$$\nE=mc^2\n$$  '
+    const source = [prose, quoted, math, '正文', '$$x$$'].join('\n')
+    assert.deepEqual([...codeFenceRanges(source)].map(([a, b]) => source.slice(a, b)), [quoted, math, '$$x$$'])
+    assert.ok(isInsideFence(source, source.indexOf('示例')))
+    assert.ok(isInsideFence(source, source.indexOf('mc')))
+    assert.equal(isInsideFence(source, source.indexOf('正文')), false)
+    assert.equal(isInsideFence(source, source.length), false)
+    assert.equal(isInsideFence('> ~~~\n> x\n', 10), false)
+  })
+
   it('requires matching fence characters, length and a blank closing suffix', () => {
     const first = '  ~~~md\n```\n~~~ example\n#忽略 [[样例]]\n  ~~~~'
     const second = '````md\n```js\n#忽略\n```\n[[例子]]\n````'
