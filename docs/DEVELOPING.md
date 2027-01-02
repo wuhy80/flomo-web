@@ -92,6 +92,9 @@ node packages/web/scripts/screenshot.mjs http://127.0.0.1:5273/ phone.png --size
 ```bash
 node packages/web/scripts/interact.mjs http://127.0.0.1:5273/
 node packages/web/scripts/interact.mjs http://127.0.0.1:5273/ --size 420x900
+node packages/web/scripts/live-find.mjs http://127.0.0.1:5273/
+node packages/web/scripts/link-tools.mjs http://127.0.0.1:5273/
+node packages/web/scripts/note-tabs.mjs http://127.0.0.1:5273/
 ```
 
 截图只到"渲染出来了"为止。这个脚本**在真实的输入框里打字、点发送**，然后检查应用
@@ -123,6 +126,8 @@ mock 的 `PUT` 不再丢弃请求体，而是记到 `window.__flomoWrites` —�
 pnpm build
 pnpm bench:editor
 pnpm bench:editor --split
+pnpm bench:editor --split --scenario references
+pnpm bench:editor --split --scenario list
 pnpm bench:editor --mobile --cpu 4
 pnpm bench:rows
 ```
@@ -132,7 +137,7 @@ pnpm bench:rows
 
 `bench:rows` 用 500 行大纲和 500 条待办各采样 30 次，输出悬停高亮及输入的同步处理耗时。
 
-`bench:editor` 默认测原位预览，`--split` 切换到分栏预览，并核对跨段待办、脚注和标题跳转。每轮依次打开 1 万、5 万和 10 万字符的 Markdown 笔记，在正文中部逐字输入。预热 5 次后统计 40 次，
+`bench:editor` 默认测原位预览，`--split` 切换到分栏预览，并核对跨段待办、脚注和标题跳转。`--scenario references` 在每节插入脚注和页内链接，`--scenario list` 使用连续编号的任务和嵌套子项。每轮依次打开 1 万、5 万和 10 万字符的 Markdown 笔记，在正文中部逐字输入。预热 5 次后统计 40 次，
 核对全文，再连续 90 帧每帧滚动 80 像素。每篇输出一行 JSON。
 
 - `syncP50ms` 和 `syncP95ms` 记录从 `beforeinput` 到 `input` 冒泡经过 React 的同步处理时间。
