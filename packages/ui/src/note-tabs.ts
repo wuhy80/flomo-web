@@ -13,6 +13,39 @@ export interface NoteTabs {
 }
 
 export const recentLimit = 24
+export const navigationLimit = 48
+export interface NotePath { ids: string[]; at: number }
+
+/** Only primary notes enter navigation history. Unlike the recent picker,
+ * visits can repeat and stepping back keeps the forward branch intact. */
+export function followNote(path: NotePath, active: string | null, open: ReadonlySet<string>): NotePath {
+  let { ids, at } = path
+  // A remotely deleted current note still has an empty detail page. Keep its
+  // cursor until leaving that page so Back doesn't skip the preceding note.
+  const keep = (id: string, index: number) => open.has(id) || (id === active && index === path.at)
+  if (ids.some((id, index) => !keep(id, index))) {
+    // Closing or deleting a tab can turn A → B → A into two adjacent visits.
+    // Collapse them and keep the cursor on the same visit when possible.
+    ids = []
+    at = -1
+    for (const [index, id] of path.ids.entries()) {
+      if (!keep(id, index)) continue
+      if (ids.at(-1) !== id) ids.push(id)
+      if (index <= path.at) at = ids.length - 1
+    }
+    if (active && ids[at + 1] === active && !open.has(path.ids[path.at]!)) at++
+    if (at < 0 && ids.length) at = 0
+  }
+  if (!active || !open.has(active) || ids[at] === active) return ids === path.ids ? path : { ids, at }
+  const visits = [...ids.slice(0, at + 1), active].slice(-navigationLimit)
+  return { ids: visits, at: visits.length - 1 }
+}
+
+export function stepNote(path: NotePath, direction: -1 | 1): NotePath {
+  const at = path.at + direction
+  return path.ids[at] === undefined ? path : { ids: path.ids, at }
+}
+
 export const defaultWidth = 58
 export const splitWidth = (width = defaultWidth) =>
   Number.isFinite(width) ? Math.max(32, Math.min(68, Math.round(width))) : defaultWidth

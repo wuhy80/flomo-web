@@ -84,12 +84,12 @@ export function useNoteTabs(drafts: EditorDrafts | undefined, memos: readonly Me
     setState(reopenTab)
     open(lastClosed.id)
   }
-  const pick = (id: string, split: boolean) => {
+  const pick = useCallback((id: string, split: boolean) => {
     setPicker(undefined)
     if (split && active && active !== id) {
       setState(current => ({ ...visitTab(current, id), side: id }))
     } else if (active !== id) open(id)
-  }
+  }, [active, open])
   const quick = useCallback(() => setPicker({ split: false }), [])
   const wiki = (event: React.MouseEvent) => {
     if (!drafts || !(event.ctrlKey || event.metaKey || event.shiftKey) || event.altKey) return

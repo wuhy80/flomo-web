@@ -5,12 +5,63 @@ import type { Memo } from '@flomo/core'
 import { EditorDialog } from './EditorSafety.tsx'
 import { MemoItem, type MemoItemProps } from './MemoItem.tsx'
 import { memoModeSlot, type EditorDrafts } from './editor-drafts.ts'
-import { defaultWidth, noteTitle, quickMatches, splitWidth } from './note-tabs.ts'
+import { defaultWidth, followNote, noteTitle, quickMatches, splitWidth, stepNote, type NotePath } from './note-tabs.ts'
 import { TabMenu, type MenuAnchor } from './TabMenu.tsx'
 import type { useNoteTabs } from './useNoteTabs.ts'
 
 type Tabs = ReturnType<typeof useNoteTabs>
 interface TabProps { notes: Tabs; active: string | null }
+
+function NoteNavigation({ notes, active, busy }: TabProps & { busy: boolean }) {
+  // Lives only as long as this unlocked tab shelf. No duplicate draft bodies or
+  // positions: opening the tab uses the workspace and editor's own restoration.
+  const [path, setPath] = useState<NotePath>({ ids: [], at: -1 })
+  const visible = useMemo(() => new Map(notes.tabs.map(memo => [memo.id, memo])), [notes.tabs])
+  useLayoutEffect(() => {
+    const open = new Set(visible.keys())
+    setPath(previous => followNote(previous, active, open))
+  }, [active, visible])
+  const { pick } = notes
+  const navigate = useCallback((direction: -1 | 1) => {
+    const next = stepNote(path, direction)
+    const id = next.ids[next.at]
+    if (next === path || !id || !visible.has(id)) return
+    setPath(next)
+    pick(id, false)
+  }, [path, visible, pick])
+  useLayoutEffect(() => {
+    if (!active || busy || path.ids[path.at] !== active) return
+    const keyboard = (event: KeyboardEvent) => {
+      if (!event.altKey || !(event.ctrlKey || event.metaKey) || event.shiftKey ||
+          event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+          (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+      if (document.querySelector('dialog[open], [aria-modal=true]')) return
+      const direction = event.key === 'ArrowLeft' ? -1 : 1
+      if (!path.ids[path.at + direction]) return
+      event.preventDefault()
+      navigate(direction)
+    }
+    window.addEventListener('keydown', keyboard)
+    return () => window.removeEventListener('keydown', keyboard)
+  }, [active, busy, path, navigate])
+  if (!active) return null
+  const button = (direction: -1 | 1) => {
+    const back = direction === -1
+    const label = back ? '后退' : '前进'
+    const key = back ? 'ArrowLeft' : 'ArrowRight'
+    const memo = visible.get(path.ids[path.at + direction] ?? '')
+    return <button type="button" aria-label={label} disabled={!memo}
+      aria-keyshortcuts={'Control+Alt+' + key + ' Meta+Alt+' + key}
+      title={label + (memo ? ' · ' + noteTitle(memo) : '') + ' (Ctrl/⌘ + Alt + ' + (back ? '←' : '→') + ')'}
+      onClick={() => navigate(direction)}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={back ? 'M10 3 5 8l5 5' : 'm6 3 5 5-5 5'}/>
+      </svg>
+    </button>
+  }
+  return <div className="fl-note-navigation" role="group" aria-label="笔记历史">{button(-1)}{button(1)}</div>
+}
 
 function SplitIcon() {
   return <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -80,6 +131,7 @@ export function TabShelf({ notes, active, drafts, pending }: TabProps & {
   const split = notes.side ? '关闭分栏' : '分栏阅读'
   return <>
     <nav className="fl-note-tabs" aria-label="已打开的笔记">
+      <NoteNavigation active={active} notes={notes} busy={!!menu || !!notes.picker || !!drag} />
       <div className="fl-tab-strip" ref={strip} data-dragging={!!drag}
         onPointerDownCapture={() => { suppressTap.current = false }}
         onTouchMove={event => {
@@ -153,6 +205,7 @@ export function TabShelf({ notes, active, drafts, pending }: TabProps & {
                 hold.current = { x, y, timer }
               }}
               onKeyDown={event => {
+                if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
                 if (event.key === 'Delete') return notes.close(id)
                 const count = notes.tabs.length
                 const to = event.key === 'ArrowRight' ? (index + 1) % count : event.key === 'ArrowLeft'
@@ -272,6 +325,7 @@ export function SplitHandle({ notes }: { notes: Tabs }) {
     }}
     onDoubleClick={() => notes.resize(defaultWidth)}
     onKeyDown={event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return
       const next = event.key === 'ArrowLeft' ? notes.width - 2 : event.key === 'ArrowRight' ? notes.width + 2 :
         event.key === 'Home' ? 32 : event.key === 'End' ? 68 : event.key === 'Enter' ? defaultWidth : undefined
       if (next === undefined) return

@@ -44,7 +44,10 @@ export const NOTE_TABS_CSS = `
   text-overflow: ellipsis; white-space: nowrap; overflow: hidden; border-radius: var(--flomo-radius-sm);
 }
 .fl-reopen:hover { background: var(--flomo-hover); }
-.fl-note-tabs button:hover, .fl-picker-item:hover { background: var(--flomo-hover); color: var(--flomo-text); }
+.fl-note-navigation { display: flex; flex: none; }
+.fl-note-navigation button { display: grid; place-items: center; min-width: 28px; padding: 0; }
+.fl-note-navigation button:disabled { opacity: .38; cursor: default; }
+.fl-note-tabs button:enabled:hover, .fl-picker-item:hover { background: var(--flomo-hover); color: var(--flomo-text); }
 .fl-note-tabs button:focus-visible { outline: 2px solid var(--flomo-green); outline-offset: -2px; }
 .fl-note-tabs button[aria-pressed=true] { color: var(--flomo-green); background: var(--flomo-green-soft); }
 .fl-picker-hint { display: flex; justify-content: space-between; flex-wrap: wrap; font-size: 12px; margin: 12px 0 6px; }
@@ -93,7 +96,7 @@ export const NOTE_TABS_CSS = `
   }
 }
 @media (max-width: 720px) {
-  .fl-note-tabs { margin-bottom: 12px; }
+  .fl-note-tabs { margin-bottom: 12px; gap: 1px; }
   .fl-note-tabs button, .fl-picker-item button { min-height: 40px; min-width: 36px; }
   .fl-tab-strip { scrollbar-width: none; }
   .fl-tab-menu button { min-height: 40px; }

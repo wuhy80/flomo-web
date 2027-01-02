@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Memo } from '@flomo/core'
 import { readTabs, closeTab, visitTab, noteTitle, quickMatches, recentLimit,
-  moveTab, togglePin, reopenTab, splitWidth, defaultWidth } from '../src/note-tabs.ts'
+  moveTab, togglePin, reopenTab, splitWidth, defaultWidth, followNote, stepNote, navigationLimit, type NotePath } from '../src/note-tabs.ts'
 
 const stamp = '2026-12-29T12:00:00Z'
 const memo = (id: string, content: string): Memo => ({ id, content, createdAt: stamp, updatedAt: stamp, tags: [] })
@@ -66,6 +66,48 @@ describe('note tabs', () => {
     assert.equal(current.tabs.length, 50)
     assert.equal(current.recent.length, recentLimit)
     assert.deepEqual(current.recent.slice(0, 3), ['0', '49', '48'])
+  })
+})
+
+describe('primary note navigation', () => {
+  const open = new Set(['a', 'b', 'c', 'd'])
+  const visit = (ids: string[]) => ids.reduce<NotePath>((path, id) => followNote(path, id, open), { ids: [], at: -1 })
+
+  it('preserves repeated visits, skips rerenders and clears forward history on a new branch', () => {
+    const path = visit(['a', 'a', 'b', 'a', 'c'])
+    assert.deepEqual(path, { ids: ['a', 'b', 'a', 'c'], at: 3 })
+    assert.equal(stepNote(path, 1), path)
+    const before = stepNote(path, -1)
+    assert.equal(followNote(before, 'a', open), before)
+    assert.equal(followNote(before, null, open), before)
+    assert.deepEqual(stepNote(before, 1), path)
+    assert.deepEqual(followNote(before, 'd', open), { ids: ['a', 'b', 'a', 'd'], at: 3 })
+  })
+
+  it('skips closed and deleted tabs and collapses newly adjacent duplicates', () => {
+    const path = visit(['a', 'b', 'a', 'c', 'd'])
+    const before = stepNote(path, -1)
+    assert.deepEqual(followNote(before, 'c', new Set(['a', 'c', 'd'])), { ids: ['a', 'c', 'd'], at: 1 })
+    assert.deepEqual(followNote(before, 'd', new Set(['a', 'd'])), { ids: ['a', 'd'], at: 1 })
+    assert.deepEqual(followNote(before, 'a', new Set(['a', 'd'])), { ids: ['a', 'd'], at: 0 })
+    assert.deepEqual(followNote(before, null, new Set()), { ids: [], at: -1 })
+  })
+
+  it('bounds the path without swallowing the oldest remaining note', () => {
+    let path = visit(Array.from({ length: 200 }, (_, i) => i % 2 ? 'a' : 'b'))
+    assert.equal(path.ids.length, navigationLimit)
+    for (let i = 1; i < navigationLimit; i++) path = stepNote(path, -1)
+    assert.equal(path.at, 0)
+    assert.equal(stepNote(path, -1), path)
+  })
+
+  it('keeps Back and Forward reachable if the current note disappears remotely', () => {
+    const path = stepNote(visit(['a', 'b', 'c']), -1)
+    const remaining = new Set(['a', 'c'])
+    const deleted = followNote(path, 'b', remaining)
+    assert.equal(deleted.ids[stepNote(deleted, -1).at], 'a')
+    assert.equal(deleted.ids[stepNote(deleted, 1).at], 'c')
+    assert.deepEqual(followNote(stepNote(deleted, -1), 'a', remaining), { ids: ['a', 'c'], at: 0 })
   })
 })
 
