@@ -1226,13 +1226,30 @@ await app.evaluate('void (location.hash = "view=all")')
   // Render enough wrapped lines to exercise estimated offscreen heights.
   await app.clickInMemo('单击直接编辑测试文字', '编辑')
   const chapters = Array.from({ length: 32 }, (_, i) => '## 第' + (i + 1) + '段标题\n' +
-    ('长段落文字，用来检查窄屏自动换行后的目录跳转和高亮。'.repeat(2) + '\n').repeat(9))
+    ('长段落文字，用来检查窄屏自动换行后的目录跳转和高亮。'.repeat(2) + '\n').repeat(9) +
+    '- [ ] 第' + (i + 1) + '项任务\n7. 说明\n\n> 简短引用\n')
   await app.replaceText(bodyField, '单击直接编辑测试文字\n- [ ] 复查\n' + chapters.join('\n'))
   await press('Enter', 2)
   await app.waitFor('!!document.querySelector(".fl-memo-chapters")', 'the long note to be saved')
   await app.evaluate('document.querySelector(".fl-memo-chapters").click()')
   await app.waitFor('!!document.querySelector(".fl-reading-outline")', 'the long note detail')
   await app.clickInMemo('单击直接编辑测试文字', '编辑')
+  check(await app.evaluate(`(async () => {
+    const panel = document.querySelector('.fl-memo-edit .fl-md-live')
+    const field = panel.querySelector('textarea')
+    const line = field.value.split('\\n').indexOf('- [ ] 第18项任务')
+    const group = panel.querySelector('.fl-md-run[data-line="' + line + '"]')
+    if (!group || group.childElementCount) return false
+    const height = group.getBoundingClientRect().height
+    panel.scrollTop = group.offsetTop
+    for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame)
+    const box = group.querySelector('.fl-task-box')
+    if (!box || group.querySelector('ol')?.start !== 7 || !group.querySelector('.fl-quote') ||
+      Math.abs(group.getBoundingClientRect().height - height) > 1) return false
+    box.click()
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+    return field.value.split('\\n')[line] === '- [x] 第18项任务'
+  })()`), 'offscreen lists and quotes retain height, numbering and task source positions')
   check(await app.evaluate(`(async () => {
     const panel = document.querySelector('.fl-memo-edit .fl-md-live')
     const group = panel.querySelector('.fl-md-spacer')?.parentElement

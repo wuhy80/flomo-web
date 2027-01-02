@@ -10,14 +10,73 @@ interface LiveDocument {
   prose: boolean[]
 }
 
-// Only plain, single-line source rows can use a shared text placeholder.
-// Lists, inline markup and rich blocks retain their own state and geometry.
+// A plain, single-line source row can use a shared wrapping text placeholder.
+// Short lists and quotes are grouped separately using their own metrics.
 function plain(source: string) {
   return /^[\p{L}\p{N} ，。？！、：；,.!?…]*$/u.test(source)
 }
 
-/** Fast path for typing within one ordinary paragraph. Block syntax always
- * goes back through the full parser, including table and fence boundaries. */
+// Use the same field order as liveRows to keep one object shape in the
+// hot loop that shifts the remainder of a long document after each edit.
+function relocate(row: LiveRow, chars: number, lines: number): LiveRow {
+  return { line: row.line + lines, start: row.start + chars, end: row.end + chars,
+    source: row.source, prefix: row.prefix, indent: row.indent, number: row.number }
+}
+
+function parseDocument(value: string): LiveDocument {
+  const rows = liveRows(value)
+  const headings: LiveDocument['headings'] = []
+  const prose = rows.map((r, index) => {
+    const h = /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(r.source)
+    if (h) headings.push({ index, title: headingLabel(h[2]!.replace(/\s+#+\s*$/, '')), level: h[1]!.length, start: r.start, line: r.line })
+    return !r.indent && !r.prefix && plain(r.source)
+  })
+  return { value, rows, headings, prose }
+}
+
+/** Parse changes to syntax together with their neighbouring blocks. Only a
+ * standalone empty row separates blocks. Blank lines inside a code fence
+ * belong to that row's source. If opening a fence absorbs
+ * the final separator the old suffix is no longer independent. */
+function patchBlocks(value: string, previous: LiveDocument, caret: number): LiveDocument | undefined {
+  const { rows: old, value: before } = previous
+  const delta = value.length - before.length
+  // Deleting a blank separator can join two previously independent blocks.
+  // Include the whole removed span, even when the caret lands on a newline.
+  let until = Math.min(old.length, rowAt(old, caret - delta) + 1)
+  let from = delta < 0 ? Math.min(until - 1, rowAt(old, caret)) : until - 1
+  while (from && old[from - 1]!.source !== '') from--
+  while (until < old.length && old[until]!.source !== '') until++
+  const first = old[from]!
+  const stop = old[until]
+  const end = stop ? stop.start + delta : value.length
+  if (end < first.start || (!from && !stop) ||
+      value.slice(0, first.start) !== before.slice(0, first.start) ||
+      (stop && value.slice(end - 1) !== before.slice(stop.start - 1))) return
+  const local = parseDocument(value.slice(first.start, end))
+  const last = local.rows.at(-1)!
+  if (stop && (last.source !== '' || last.start !== end - first.start)) return
+  const count = local.rows.length - Number(!!stop)
+  const lineDelta = stop ? first.line + last.line - stop.line : 0
+  const rowDelta = from + count - until
+  const rows = old.slice(0, from)
+  for (let i = 0; i < count; i++) rows.push(relocate(local.rows[i]!, first.start, first.line))
+  for (let i = until; i < old.length; i++) {
+    rows.push(delta || lineDelta ? relocate(old[i]!, delta, lineDelta) : old[i]!)
+  }
+  const headings = previous.headings.filter(h => h.index < from)
+  for (const h of local.headings) headings.push({ ...h, index: h.index + from,
+    line: h.line + first.line, start: h.start + first.start })
+  for (const h of previous.headings) {
+    if (h.index >= until) headings.push({ ...h, index: h.index + rowDelta,
+      line: h.line + lineDelta, start: h.start + delta })
+  }
+  const prose = previous.prose.slice(0, from).concat(local.prose.slice(0, count), previous.prose.slice(until))
+  return { value, rows, headings, prose }
+}
+
+/** Reuse the old structure for single-line prose edits. Reparse a bounded
+ * region for structural changes, falling back if a change crosses it. */
 export function updateDocument(value: string, previous?: LiveDocument, caret = value.length): LiveDocument {
   if (previous?.value === value) return previous
   if (previous && previous.rows.length > 80) {
@@ -27,13 +86,13 @@ export function updateDocument(value: string, previous?: LiveDocument, caret = v
     if (old && old.end + delta >= old.start && !old.prefix && !old.indent) {
       const source = value.slice(old.start, old.end + delta)
       const ordinary = (s: string) => /^[\p{L}]/u.test(s) && !/[\n|]/.test(s) && !s.endsWith('  ')
-      if (ordinary(source) && ordinary(old.source) && value.startsWith(previous.value.slice(0, old.start))
-        && value.endsWith(previous.value.slice(old.end))) {
+      if (ordinary(source) && ordinary(old.source) && value.slice(0, old.start) === previous.value.slice(0, old.start)
+        && value.slice(old.end + delta) === previous.value.slice(old.end)) {
         const rows = previous.rows.slice()
-        rows[index] = { ...old, end: old.end + delta, source }
+        rows[index] = { line: old.line, start: old.start, end: old.end + delta,
+          source, prefix: old.prefix, indent: old.indent, number: old.number }
         if (delta) for (let i = index + 1; i < rows.length; i++) {
-          const row = rows[i]!
-          rows[i] = { ...row, start: row.start + delta, end: row.end + delta }
+          rows[i] = relocate(rows[i]!, delta, 0)
         }
         // Plain typing cannot change section boundaries. Reuse the parsed
         // labels and classification, updating only offsets after this edit.
@@ -49,15 +108,10 @@ export function updateDocument(value: string, previous?: LiveDocument, caret = v
         return { value, rows, headings, prose }
       }
     }
+    const patch = patchBlocks(value, previous, caret)
+    if (patch) return patch
   }
-  const rows = liveRows(value)
-  const headings: LiveDocument['headings'] = []
-  const prose = rows.map((r, index) => {
-    const h = /^ {0,3}(#{1,6})[ \t]+(.+)/.exec(r.source)
-    if (h) headings.push({ index, title: headingLabel(h[2]!.replace(/\s+#+\s*$/, '')), level: h[1]!.length, start: r.start, line: r.line })
-    return !r.indent && !r.prefix && plain(r.source)
-  })
-  return { value, rows, headings, prose }
+  return parseDocument(value)
 }
 
 export function sectionEnd(rows: LiveRow[], index: number) {

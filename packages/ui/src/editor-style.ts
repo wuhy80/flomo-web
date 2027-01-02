@@ -10,6 +10,9 @@ export const EDITOR_CSS = `
   font-size: inherit; line-height: inherit; min-height: 1lh;
 }
 .fl-md-spacer { visibility: hidden; }
+/* Avoid the inline-flex baseline gap so a virtualized task takes exactly
+   one line or the button height, whichever is taller. */
+.fl-md-run .fl-md-list .fl-task { vertical-align: top; }
 .fl-editor-actions { gap: 4px; }
 .fl-editor-actions[data-expanded=false] > :not(.fl-view-switch, .fl-jump, .fl-edit-more, .fl-writing-toggle,
   [aria-label="编辑命令"], [aria-label="查找本篇"], dialog) { display: none; }

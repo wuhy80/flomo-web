@@ -40,6 +40,20 @@ export function liveRows(value: string): LiveRow[] {
   return parts
 }
 
+/** A short item can share a fixed-height spacer with adjacent items. Leave
+ * headings, nested items, multiline blocks, callouts and media mounted, as
+ * their height, state or position in the outline is significant. */
+export function shortItem(row: LiveRow, columns: number) {
+  if (row.indent) return
+  const text = row.source
+  if (text.length - row.prefix + 2 > columns || text.includes('\n')) return
+  if (/^> [\p{L}\p{N}][\p{L}\p{N} ，。？！、：；,.!?…*_]*$/u.test(text)) return 'quote'
+  if (!row.prefix) return
+  const item = parseListLine(text)
+  if (!item || !/^[\p{L}\p{N} ，。？！、：；,.!?…*_]+$/u.test(item.text)) return
+  return item.task === null ? 'list' : 'task'
+}
+
 /** Inserting a line above a picture changes its line number, not its identity.
  * Count all occurrences, including hidden and currently edited rows. */
 export function imageRowKeys(rows: readonly LiveRow[]) {

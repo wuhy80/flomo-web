@@ -3,7 +3,7 @@ import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { liveFootnotes } from './footnotes.ts'
 import { HeadingContext, LiveNotes, MarkdownBody, renderTokens } from './MarkdownBody.tsx'
 import type { MarkdownBodyProps } from './MarkdownBody.tsx'
-import { imageRowKeys, inlineOffset, liveCaret, liveInline, liveRange, quoteCaret } from './markdown-live.ts'
+import { imageRowKeys, inlineOffset, liveCaret, liveInline, liveRange, quoteCaret, shortItem } from './markdown-live.ts'
 import { changeBlock, sectionEnd, tableCell, shiftSection } from './markdown-document.ts'
 import { focusBlock } from './focus-block.ts'
 import type { LiveRow } from './markdown-live.ts'
@@ -53,25 +53,44 @@ const RenderedRow = memo(function RenderedRow({ source, line, indent, number, re
   </div>
 })
 
+// A single observer per scroll container batches groups entering and leaving
+// the viewport during a jump. Unobserving a group releases its setter.
+const observers = new WeakMap<Element, IntersectionObserver>()
+const visibleRuns = new WeakMap<Element, (visible: boolean) => void>()
+
 /** Keep a single spacer for distant paragraphs. Wrapped prose uses one text
  * node with the same line breaks so font changes and resizes stay accurate.
  * Pass the source slice instead of a closure over the whole document. */
-const ParagraphRun = memo(function ParagraphRun({ first, source, lines, check, readImage }: {
-  first: number; source: string; lines: number
+const ParagraphRun = memo(function ParagraphRun({ first, source, lines, tasks = 0, quotes = 0, check, readImage }: {
+  first: number; source: string; lines: number; tasks?: number; quotes?: number
 } & Pick<Props, 'check' | 'readImage'>) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   useLayoutEffect(() => {
     const node = ref.current
-    if (!node || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting),
-      { root: node.parentElement, rootMargin: '850px 0px' })
+    const root = node?.parentElement
+    if (!node || !root || typeof IntersectionObserver === 'undefined') return
+    let observer = observers.get(root)
+    if (!observer) {
+      observer = new IntersectionObserver(entries => {
+        for (const entry of entries) visibleRuns.get(entry.target)?.(entry.isIntersecting)
+      }, { root, rootMargin: '850px 0px' })
+      observers.set(root, observer)
+    }
+    visibleRuns.set(node, setVisible)
     observer.observe(node)
-    return () => observer.disconnect()
+    return () => {
+      observer.unobserve(node)
+      visibleRuns.delete(node)
+    }
   }, [])
-  return <div ref={ref} data-line={first} className="fl-md-run" style={!visible && lines ? { height: lines + 'lh' } : undefined}>
+  // Quotes have 2px block padding on either side. Task controls are 27px tall.
+  const height = tasks || quotes ? 'calc(' + (lines - tasks) + 'lh + ' + tasks + ' * max(1lh, 27px) + ' + quotes * 4 + 'px)'
+    : lines + 'lh'
+  return <div ref={ref} data-line={first} className="fl-md-run" style={!visible && lines ? { height } : undefined}>
     {visible ? source.split('\n').map((text, i) =>
-      <RenderedRow key={i} source={text} line={first + i} indent={0} collapsed={false} check={check} readImage={readImage} />
+      <RenderedRow key={i} source={text} line={first + i} indent={0} collapsed={false} check={check} readImage={readImage}
+        number={/^\d{1,9}[.)]\s/.test(text) ? Number.parseInt(text, 10) : undefined} />
     ) : !lines && <div className="fl-md-spacer fl-memo-body" aria-hidden="true">
       {source.endsWith('\n') ? source + '\u200b' : source}
     </div>}
@@ -541,12 +560,32 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
   }
   // Keep stable sibling keys when a dialog temporarily takes focus. Image
   // elements and their decrypted object URLs must survive the active row moving.
-  const content: ReactNode[] = []
   const ordinary = (i: number) => prose[i] && !folded.has(rows[i]!.line)
-  const append = (start: number, end: number) => {
+  const append = (content: ReactNode[], start: number, end: number) => {
     for (let i = start; i < end;) {
       const row = rows[i]!
-      if (!long || !ordinary(i)) { content.push(render(row)); i++; continue }
+      if (!long || folded.has(row.line)) { content.push(render(row)); i++; continue }
+      if (!prose[i]) {
+        const begin = i
+        let quotes = 0, tasks = 0
+        while (i < end && i - begin < 32) {
+          const item = rows[i]!
+          if (folded.has(item.line)) break
+          if (!prose[i]) {
+            const kind = shortItem(item, columns)
+            if (!kind) break
+            if (kind === 'quote') quotes++
+            if (kind === 'task') tasks++
+          } else if (item.source.length > columns) break
+          i++
+        }
+        if (i - begin < 2) {
+          content.push(render(row))
+          i = begin + 1
+        } else content.push(<ParagraphRun key={'run' + row.line} first={row.line} lines={i - begin} tasks={tasks} quotes={quotes}
+          source={value.slice(row.start, rows[i - 1]!.end)} check={checkLine} readImage={readImage} />)
+        continue
+      }
       const begin = i++
       let width = row.source.length
       while (i < end && i - begin < 32 && ordinary(i)) width = Math.max(width, rows[i++]!.source.length)
@@ -556,10 +595,24 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
         source={value.slice(row.start, rows[i - 1]!.end)} check={checkLine} readImage={readImage} />)
     }
   }
-  if (enabled) append(0, active ? first : rows.length)
-  content.push(<div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active} data-inline={compact}>
+  // Typing within the active row changes source offsets but leaves both
+  // neighbouring slices intact. Reuse their grouped elements. Image handles
+  // and table inputs capture offsets, so rebuild them on document changes.
+  const preceding = active ? value.slice(0, start) : ''
+  const reuse = long && active && !imageKeys && !cell && !folds.size
+  const around = useMemo(() => {
+    const nodes: ReactNode[] = []
+    if (enabled) append(nodes, 0, active ? first : rows.length)
+    const clipIndex = nodes.length
+    nodes.push(null)
+    if (active) append(nodes, last + 1, rows.length)
+    return { nodes, clipIndex }
+  }, [enabled, active, long, columns, first, last, folds, cell, checkLine, readImage,
+    reuse ? preceding : rows, reuse ? value.slice(end) : null, rows[last + 1]?.line, imageKeys && resize])
+  const content = around.nodes.slice()
+  content[around.clipIndex] = <div key="source" ref={clip} className="fl-md-clip" data-line={rows[first]?.line} data-active={active} data-inline={compact}>
         {active && <>
-          <div ref={prefix} aria-hidden="true" className="fl-md-measure fl-md-prefix">{value.slice(0, start)}</div>
+          <div ref={prefix} aria-hidden="true" className="fl-md-measure fl-md-prefix">{preceding}</div>
           <div ref={measure} aria-hidden="true" data-start={start} className="fl-md-measure">
             {current + (!current || current.endsWith('\n') ? '\u200b' : '')}
           </div>
@@ -568,8 +621,7 @@ export function MarkdownLive({ drafts, slot, enabled, field, value, children, re
           <InlineRow layout={inline} source={current} at={cursor.from - start} />
         </LiveNotes.Provider></HeadingContext.Provider>}
         {children}
-      </div>)
-  if (active) append(last + 1, rows.length)
+      </div>
   // The source clip replaces the rendered row entirely. Keep a touch target
   // in its gutter so the active paragraph is actionable without blurring it.
   const grip = useRef<HTMLButtonElement>(null)
