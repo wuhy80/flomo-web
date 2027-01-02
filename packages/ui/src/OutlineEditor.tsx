@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ClipboardEvent, DragEvent, KeyboardEvent, MutableRefObject, ReactNode } from 'react'
+import { useRowActions } from './useRowActions.ts'
 import {
   addChild, addressOf, branchMarkdown, deleteBranches, findAddress, flattenTokens, insertSibling, moveBranches,
   nodeRef, outlineIndex, outlineItem, readNodeRef, readOutline, removeEmptyItem, selectedBranches, tokenizeInline,
@@ -52,17 +53,37 @@ interface Props {
 export const ExtractBranch = createContext<((text: string) => void) | null>(null)
 type Action = 'left' | 'right' | 'up' | 'down'
 
-/** Each item keeps browser text selection, IME and completion in its own field. */
-function ItemField({ row, props, edit, select, keyDown, split, paste, hits, active, imageTarget, history }: {
-  row: OutlineRow
+interface OutlineActions {
+  props: Props
+  history: (forward: boolean) => void
   imageTarget: (el: HTMLTextAreaElement) => (snippet: string) => boolean
+  hover: (element: HTMLDivElement | null) => void
+  choose: (i: number, shift?: boolean) => void
+  dragOver: (id: number, e: DragEvent) => void
+  drop: (i: number, e: DragEvent) => void
+  endDrag: () => void
+  select: (id: number, menu?: boolean) => void
+  toggle: (i: number) => void
+  go: (i: number) => void
+  jump: (id: number) => void
+  replace: (i: number, row: OutlineRow, typing?: boolean, separate?: boolean) => void
+  split: (i: number, from: number, to: number) => void
+  paste: (i: number, text: string, from: number, to: number) => void
+  keyDown: (e: KeyboardEvent<HTMLTextAreaElement>, i: number) => void
+}
+type Actions = MutableRefObject<OutlineActions>
+
+/** Each item keeps browser text selection, IME and completion in its own field. */
+function ItemField({ row, tags, memos, actions, edit, select, keyDown, split, paste, hits, active }: {
+  row: OutlineRow
+  actions: Actions
   hits?: OutlineMatch[]
   active?: OutlineMatch
-  props: Props
+  tags: Props['tags']
+  memos: Props['memos']
   edit: (text: string, separate: boolean) => void
   select: () => void
   keyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
-  history: (forward: boolean) => void
   split: (from: number, to: number) => void
   paste: (value: string, from: number, to: number) => void
 }) {
@@ -90,7 +111,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
     if (field.current) applyTextareaEdit(field.current, { value, caret, selectionEnd }, update)
   }
   const tools = createFormatTools(() => field.current, commit)
-  const suggestions = useEditorSuggestions(field, commit, props.tags, props.memos)
+  const suggestions = useEditorSuggestions(field, commit, tags, memos)
   const softBreak = useRef(false)
   // Several mobile keyboards send a beforeinput line break with no useful keydown.
   useLayoutEffect(() => {
@@ -99,7 +120,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
       if (e.isComposing || !e.cancelable) return
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
         e.preventDefault()
-        history(e.inputType === 'historyRedo')
+        actions.current.history(e.inputType === 'historyRedo')
         return
       }
       if (raw || !['insertLineBreak', 'insertParagraph'].includes(e.inputType)) return
@@ -109,7 +130,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
     }
     el.addEventListener('beforeinput', beforeInput)
     return () => el.removeEventListener('beforeinput', beforeInput)
-  }, [split, raw, display, history])
+  }, [split, raw, display, actions])
   useLayoutEffect(() => {
     if (preview) return
     const el = field.current!
@@ -150,7 +171,7 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
       </div>}
       <textarea rows={1} ref={field} data-node={row.id} aria-label={`大纲项 ${label(row)}`}
         placeholder="写点什么…" value={display.text} spellCheck={false}
-        onCompositionStart={props.beginComposition} onCompositionEnd={props.endComposition}
+        onCompositionStart={() => actions.current.props.beginComposition()} onCompositionEnd={() => actions.current.props.endComposition()}
         onFocus={() => { setFocused(true); select() }}
         onBlur={() => { setFocused(false); suggestions.close() }}
         onSelect={raw ? undefined : suggestions.sync}
@@ -163,10 +184,10 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
           e.preventDefault()
           const el = e.currentTarget
           if (el !== document.activeElement) el.setSelectionRange(el.value.length, el.value.length)
-          props.images.drop(e.dataTransfer, imageTarget(el))
+          actions.current.props.images.drop(e.dataTransfer, actions.current.imageTarget(el))
         }}
         onPaste={(e) => {
-          if (!raw && props.images.paste(e, imageTarget(e.currentTarget))) {
+          if (!raw && actions.current.props.images.paste(e, actions.current.imageTarget(e.currentTarget))) {
             suggestions.close()
             return
           }
@@ -193,6 +214,125 @@ function ItemField({ row, props, edit, select, keyDown, split, paste, hits, acti
     </div>
   )
 }
+
+const DirectoryItem = /* @__PURE__ */ memo(function DirectoryItem({ row, active, n, actions }: {
+  row: OutlineRow; active: boolean; n: number; actions: Actions
+}) {
+  const title = label(row)
+  return <button type="button" aria-current={active} title={title} onClick={() => actions.current.jump(row.id)}>
+    <small>{String(n + 1).padStart(2, '0')}</small>{title}
+  </button>
+})
+
+// Hover only changes a guide's color. Touch the two paths directly so pointer
+// movement doesn't reconcile every visible row. Re-evaluate on commits when
+// rows move, the selected node changes or a branch becomes hidden.
+function useLineage(index: ReturnType<typeof outlineIndex>, current: number) {
+  const mounted = useRef(new Map<number, HTMLDivElement>())
+  const hovered = useRef<HTMLDivElement | null>(null)
+  const highlighted = useRef(new Set<HTMLDivElement>())
+  const hover = (element: HTMLDivElement | null) => {
+    hovered.current = element
+    const next = new Set<HTMLDivElement>()
+    for (let i = element ? Number(element.dataset.index) : current; index[i]; i = index[i]!.parent) {
+      const node = mounted.current.get(i)
+      if (node) next.add(node)
+    }
+    for (const node of highlighted.current) if (!next.has(node)) delete node.dataset.lineage
+    for (const node of next) if (!highlighted.current.has(node)) node.dataset.lineage = 'true'
+    highlighted.current = next
+  }
+  useLayoutEffect(() => { hover(hovered.current?.isConnected ? hovered.current : null) })
+  return { mounted, hover }
+}
+
+const OutlineItem = /* @__PURE__ */ memo(function OutlineItem({ row, i, active, indent, count, folded, tasks, done, mounted,
+  picking, picked, implicit, hits, matched, menu, drop, dragging, actions, readImage, tags, memos }: {
+  row: OutlineRow
+  i: number
+  active: boolean
+  indent: number
+  count: number
+  folded: boolean
+  tasks: number
+  done: number
+  mounted: MutableRefObject<Map<number, HTMLDivElement>>
+  picking: boolean
+  picked: boolean
+  implicit: boolean
+  hits?: OutlineMatch[]
+  matched?: OutlineMatch
+  menu: ReactNode
+  drop?: OutlineMove
+  dragging: MutableRefObject<number | null>
+  actions: Actions
+} & Pick<Props, 'readImage' | 'tags' | 'memos'>) {
+  const title = label(row)
+  const toggleMenu = () => actions.current.select(row.id, !menu)
+  return (
+    <div className="fl-outline-row" data-active={active} data-kind={row.kind}
+      data-level={row.level} data-branch={count > 0} data-color={row.annotation?.color}
+      data-match={matched ? 'current' : hits ? 'hit' : undefined}
+      ref={node => {
+        if (node) mounted.current.set(i, node)
+        else mounted.current.delete(i)
+      }}
+      data-index={i} data-picked={picking && picked}
+      onMouseEnter={e => actions.current.hover(e.currentTarget)}
+      onMouseDownCapture={(e) => {
+        if (e.shiftKey && e.button === 0 && !(e.target instanceof HTMLInputElement) && !(e.target as Element).closest('.fl-annotation')) {
+          e.preventDefault()
+          actions.current.choose(i, true)
+        }
+      }}
+      onClickCapture={(e) => {
+        if (e.shiftKey && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); e.stopPropagation() }
+      }}
+      onContextMenu={(e) => {
+        if (e.target instanceof HTMLTextAreaElement || picking) return
+        e.preventDefault()
+        toggleMenu()
+      }}
+      data-root={indent === 0} data-done={row.task === true}
+      style={rowStyle(indent)}
+      data-drop={drop}
+      onDragOver={(e) => {
+        if (dragging.current === null) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        actions.current.dragOver(row.id, e)
+      }}
+      onDrop={(e) => {
+        if (dragging.current === null) return
+        e.preventDefault()
+        actions.current.drop(i, e)
+      }}>
+      {picking ? <input type="checkbox" aria-label={`选择${title}`} checked={picked}
+        disabled={picked && implicit} onChange={() => actions.current.choose(i)} />
+      : <button type="button" className="fl-outline-grip" draggable title="点击操作，拖动调整分支位置，Shift 点击多选"
+        aria-label={`拖动${title}`} aria-expanded={!!menu} onClick={toggleMenu} onDragStart={(e) => {
+          dragging.current = row.id
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('application/x-flomo-outline', String(row.id))
+          e.dataTransfer.setDragImage(e.currentTarget.parentElement!, 12, 12)
+        }} onDragEnd={() => { dragging.current = null; actions.current.endDrag() }}>⠿</button>}
+      <OutlineMarker row={row} count={count} folded={folded} toggle={() => actions.current.toggle(i)} zoom={() => actions.current.go(i)}
+        check={() => actions.current.replace(i, toggleOutlineTask(row, true))} />
+      <div className="fl-outline-content">
+        <ItemField row={row} tags={tags} memos={memos} actions={actions} hits={hits} active={matched}
+          select={() => actions.current.select(row.id)}
+          split={(from, to) => actions.current.split(i, from, to)} paste={(text, from, to) => actions.current.paste(i, text, from, to)}
+          edit={(text, separate) => actions.current.replace(i, { ...row, text }, true, separate)} keyDown={(event) => actions.current.keyDown(event, i)} />
+        <OutlineImages row={row} readImage={readImage} edit={(text) => actions.current.replace(i, { ...row, text }, true, true)} />
+        <OutlineOrigin row={row} open={id => actions.current.props.onOpen?.(id)} />
+        {row.annotation?.note && <div className="fl-node-note">{row.annotation.note}</div>}
+        {menu}
+      </div>
+      {folded ? <button type="button" className="fl-outline-count" onClick={() => actions.current.toggle(i)}>{count} 项</button>
+        : count > 0 && tasks > 0 && <small>{done} / {tasks} 已完成</small>}
+    </div>
+  )
+})
 
 function initial(value: string, tag?: string): OutlineDocument {
   const doc = readOutline(value, tag)
@@ -229,7 +369,6 @@ export function OutlineEditor(props: Props) {
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [picking, setPicking] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [hover, setHover] = useState<number | null>(null)
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [match, setMatch] = useState(0)
@@ -268,8 +407,7 @@ export function OutlineEditor(props: Props) {
   }, [matches])
   const editableCount = matches.filter((hit) => hit.editable).length
   useEffect(() => setConfirmReplace(false), [needle, exactCase, replacement, rows, replacing, searching])
-  const lineage = new Set<number>()
-  for (let i = hover ?? current; index[i]; i = index[i]!.parent) lineage.add(i)
+  const { mounted, hover } = useLineage(index, current)
   const root = needle ? -1 : rows.findIndex((r) => r.id === zoom)
   const begin = root + 1
   const end = index[root]?.end ?? rows.length
@@ -668,7 +806,7 @@ export function OutlineEditor(props: Props) {
     if (!batch.roots.length) return
     if (!deleting) { setDeleting(true); return }
     const next = deleteBranches(rows, batch.roots)
-    setHover(null)
+    hover(null)
     const remaining = visible.filter((i) => !batchIds.has(rows[i]!.id))
     const dest = remaining.find((i) => i >= first) ?? remaining.at(-1)
     const id = dest === undefined ? -1 : rows[dest]!.id
@@ -807,6 +945,26 @@ export function OutlineEditor(props: Props) {
     const fraction = (event.clientY - rect.top) / rect.height
     return fraction < 0.3 ? 'before' : fraction > 0.7 ? 'after' : 'inside'
   }
+  const actions = useRowActions<OutlineActions>({
+    props, history, imageTarget, hover, choose, toggle, go, replace, split, paste, keyDown,
+    jump(id) { expand(id); focus(id) },
+    select(id, showMenu) {
+      setMenu(showMenu ? id : null)
+      setDeleting(false)
+      setFrame(f => f.selected === id ? f : { ...f, selected: id })
+    },
+    dragOver(id, event) {
+      const where = placement(event)
+      setDrop(previous => previous?.id === id && previous.where === where ? previous : { id, where })
+    },
+    drop(i, event) {
+      const source = rows.findIndex(r => r.id === dragging.current)
+      if (source >= 0 && source !== i) move(source, i, placement(event))
+      dragging.current = null
+      setDrop(null)
+    },
+    endDrag() { setDrop(null) },
+  })
   const selection = visible.includes(current) ? rows[current] : undefined
   const maxLevel = index.slice(begin, end).reduce((n, item) => Math.max(n, item.depth - depth + 1), 1)
   const showLevels = (levels: number) => {
@@ -930,126 +1088,60 @@ export function OutlineEditor(props: Props) {
             <strong>{diary && root < 0 ? '当天目录' : '目录'}</strong>
             {directory.map((i, n) => {
               const row = rows[i]!
-              return <button type="button" key={row.id} aria-current={current >= i && current < index[i]!.end}
-                title={label(row)} onClick={() => { expand(row.id); focus(row.id) }}>
-                <small>{String(n + 1).padStart(2, '0')}</small>{label(row)}
-              </button>
+              return <DirectoryItem key={row.id} row={row} n={n} actions={actions}
+                active={current >= i && current < index[i]!.end} />
             })}
           </nav>
         )}
-        <div className="fl-outline-body" ref={container} tabIndex={-1} onMouseLeave={() => setHover(null)}>
+        <div className="fl-outline-body" ref={container} tabIndex={-1} onMouseLeave={() => hover(null)}>
           {visible.map((i) => {
             const row = rows[i]!
             const info = index[i]!
             const count = info.end - i - 1
             const folded = !needle && count > 0 && folds.has(row.id)
-            const title = label(row)
             const showMenu = menu === row.id && current === i && !picking
             const origin = row.tail.startsWith(' @[') ? row.tail.slice(3, -1) : ''
-            const toggleMenu = () => {
-              setMenu(showMenu ? null : row.id)
-              setDeleting(false)
-              setFrame({ ...frame, selected: row.id })
-            }
-            return (
-              <div key={row.id} className="fl-outline-row" data-active={current === i} data-kind={row.kind}
-                data-level={row.level} data-branch={count > 0} data-color={row.annotation?.color}
-                data-match={matched?.at === i ? 'current' : highlights.has(i) ? 'hit' : undefined}
-                data-lineage={lineage.has(i)} data-picked={picking && batchIds.has(row.id)}
-                onMouseEnter={() => setHover(i)}
-                onMouseDownCapture={(e) => {
-                  if (e.shiftKey && e.button === 0 && !(e.target instanceof HTMLInputElement) && !(e.target as Element).closest('.fl-annotation')) {
-                    e.preventDefault()
-                    choose(i, true)
-                  }
-                }}
-                onClickCapture={(e) => {
-                  if (e.shiftKey && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); e.stopPropagation() }
-                }}
-                onContextMenu={(e) => {
-                  if (e.target instanceof HTMLTextAreaElement || picking) return
-                  e.preventDefault()
-                  toggleMenu()
-                }}
-                data-root={info.depth === depth} data-done={row.task === true}
-                style={rowStyle(info.depth - depth)}
-                data-drop={drop?.id === row.id ? drop.where : undefined}
-                onDragOver={(e) => {
-                  if (dragging.current === null) return
-                  e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                  setDrop({ id: row.id, where: placement(e) })
-                }}
-                onDrop={(e) => {
-                  if (dragging.current === null) return
-                  e.preventDefault()
-                  const source = rows.findIndex((r) => r.id === dragging.current)
-                  if (source !== i) move(source, i, placement(e))
-                  dragging.current = null
-                  setDrop(null)
+            return <OutlineItem key={row.id} row={row} i={i} active={current === i} indent={info.depth - depth}
+              count={count} folded={folded} tasks={info.tasks} done={info.done} mounted={mounted}
+              picking={picking} picked={picking && batchIds.has(row.id)} implicit={picking && !picked.has(row.id)}
+              hits={highlights.get(i)} matched={matched?.at === i ? matched : undefined}
+              drop={drop?.id === row.id ? drop.where : undefined} dragging={dragging} actions={actions}
+              readImage={props.readImage} tags={props.tags} memos={props.memos}
+              menu={showMenu && <div className="fl-day-actions fl-node-menu" role="group" aria-label="节点操作">
+                {row.kind === 'list' && !!row.text.trim() && <button type="button" onClick={() => {
+                  setAnnotation({ id: row.id, color: row.annotation?.color ?? 'none', note: row.annotation?.note ?? '' })
+                }}>标色和备注</button>}
+                {annotation?.id === row.id && <div className="fl-annotation" onKeyDown={e => {
+                  e.stopPropagation()
+                  if (!e.nativeEvent.isComposing && e.key === 'Escape') setAnnotation(undefined)
                 }}>
-                {picking ? <input type="checkbox" aria-label={`选择${title}`} checked={batchIds.has(row.id)}
-                  disabled={batchIds.has(row.id) && !picked.has(row.id)} onChange={() => choose(i)} />
-                : <button type="button" className="fl-outline-grip" draggable title="点击操作，拖动调整分支位置，Shift 点击多选"
-                  aria-label={`拖动${title}`} aria-expanded={showMenu} onClick={toggleMenu} onDragStart={(e) => {
-                    dragging.current = row.id
-                    e.dataTransfer.effectAllowed = 'move'
-                    e.dataTransfer.setData('application/x-flomo-outline', String(row.id))
-                    e.dataTransfer.setDragImage(e.currentTarget.parentElement!, 12, 12)
-                  }} onDragEnd={() => { dragging.current = null; setDrop(null) }}>⠿</button>}
-                <OutlineMarker row={row} count={count} folded={folded} toggle={() => toggle(i)} zoom={() => go(i)}
-                  check={() => replace(i, toggleOutlineTask(row, true))} />
-                <div className="fl-outline-content">
-                  <ItemField row={row} props={props} hits={highlights.get(i)} active={matched} imageTarget={imageTarget} history={history} select={() => {
-                    setFrame((f) => ({ ...f, selected: row.id }))
-                    setMenu(null)
-                    setDeleting(false)
-                  }}
-                    split={(from, to) => split(i, from, to)} paste={(text, from, to) => paste(i, text, from, to)}
-                    edit={(text, separate) => replace(i, { ...row, text }, true, separate)} keyDown={(event) => keyDown(event, i)} />
-                  <OutlineImages row={row} readImage={props.readImage} edit={(text) => replace(i, { ...row, text }, true, true)} />
-                  <OutlineOrigin row={row} open={props.onOpen} />
-                  {row.annotation?.note && <div className="fl-node-note">{row.annotation.note}</div>}
-                  {showMenu && <div className="fl-day-actions fl-node-menu" role="group" aria-label="节点操作">
-                    {row.kind === 'list' && !!row.text.trim() && <button type="button" onClick={() => {
-                      setAnnotation({ id: row.id, color: row.annotation?.color ?? 'none', note: row.annotation?.note ?? '' })
-                    }}>标色和备注</button>}
-                    {annotation?.id === row.id && <div className="fl-annotation" onKeyDown={e => {
-                      e.stopPropagation()
-                      if (!e.nativeEvent.isComposing && e.key === 'Escape') setAnnotation(undefined)
-                    }}>
-                      <div>{Object.entries({ none: '无色', mint: '绿色', gold: '黄色', blue: '蓝色', rose: '粉色' }).map(([key, title]) =>
-                        <button key={key} type="button" data-color={key} aria-pressed={key === annotation.color}
-                          onClick={() => setAnnotation({ ...annotation, color: key })}>{title}</button>)}</div>
-                      <textarea rows={2} autoFocus aria-label="节点备注" placeholder="仅补充说明，留空可移除备注" value={annotation.note}
-                        onChange={e => setAnnotation({ ...annotation, note: e.target.value })} />
-                      <button type="button" onClick={() => {
-                        const { note, color } = annotation
-                        replace(i, { ...row, annotation: note.trim() || color !== 'none' ? { note: note.trim(), color } : undefined }, false, true)
-                        setAnnotation(undefined)
-                      }}>保存标注</button>
-                      <button type="button" onClick={() => setAnnotation(undefined)}>取消标注</button>
-                    </div>}
-                    <button type="button" disabled={row.kind === 'block'} onClick={() => child(i)}>添加子项</button>
-                    {row.task !== null && <button type="button" onClick={() => go(i)}>聚焦这一支</button>}
-                    <button type="button" onClick={() => choose(i)}>多选此项</button>
-                    {here && <button type="button" onClick={() => void copy(nodeRef(here))}>复制节点引用</button>}
-                    {backlinks.length > 0 && <details className="fl-references">
-                      <summary>引用此节点的日记段落 · {backlinks.length}</summary>
-                      {backlinks.map(b => <button type="button" key={nodeRef(b)} disabled={props.images.busy}
-                        onClick={() => props.navigation?.open(b.day, b)}>{b.day} · {b.title}</button>)}
-                    </details>}
-                    {here && drafts && <button type="button" onClick={star}>{starred ? '取消收藏' : '收藏节点'}</button>}
-                    {origin && <button type="button" onClick={() => replace(i, { ...row, tail: '' })}>移除来源</button>}
-                    {controls}
-                    {operations}
-                    <button type="button" onClick={() => { setMenu(null); setDeleting(false) }}>关闭</button>
-                  </div>}
-                </div>
-                {folded ? <button type="button" className="fl-outline-count" onClick={() => toggle(i)}>{count} 项</button>
-                  : count > 0 && info.tasks > 0 && <small>{info.done} / {info.tasks} 已完成</small>}
-              </div>
-            )
+                  <div>{Object.entries({ none: '无色', mint: '绿色', gold: '黄色', blue: '蓝色', rose: '粉色' }).map(([key, title]) =>
+                    <button key={key} type="button" data-color={key} aria-pressed={key === annotation.color}
+                      onClick={() => setAnnotation({ ...annotation, color: key })}>{title}</button>)}</div>
+                  <textarea rows={2} autoFocus aria-label="节点备注" placeholder="仅补充说明，留空可移除备注" value={annotation.note}
+                    onChange={e => setAnnotation({ ...annotation, note: e.target.value })} />
+                  <button type="button" onClick={() => {
+                    const { note, color } = annotation
+                    replace(i, { ...row, annotation: note.trim() || color !== 'none' ? { note: note.trim(), color } : undefined }, false, true)
+                    setAnnotation(undefined)
+                  }}>保存标注</button>
+                  <button type="button" onClick={() => setAnnotation(undefined)}>取消标注</button>
+                </div>}
+                <button type="button" disabled={row.kind === 'block'} onClick={() => child(i)}>添加子项</button>
+                {row.task !== null && <button type="button" onClick={() => go(i)}>聚焦这一支</button>}
+                <button type="button" onClick={() => choose(i)}>多选此项</button>
+                {here && <button type="button" onClick={() => void copy(nodeRef(here))}>复制节点引用</button>}
+                {backlinks.length > 0 && <details className="fl-references">
+                  <summary>引用此节点的日记段落 · {backlinks.length}</summary>
+                  {backlinks.map(b => <button type="button" key={nodeRef(b)} disabled={props.images.busy}
+                    onClick={() => props.navigation?.open(b.day, b)}>{b.day} · {b.title}</button>)}
+                </details>}
+                {here && drafts && <button type="button" onClick={star}>{starred ? '取消收藏' : '收藏节点'}</button>}
+                {origin && <button type="button" onClick={() => replace(i, { ...row, tail: '' })}>移除来源</button>}
+                {controls}
+                {operations}
+                <button type="button" onClick={() => { setMenu(null); setDeleting(false) }}>关闭</button>
+              </div>} />
           })}
           {!visible.length && hide && end > begin && <p>已隐藏完成项。</p>}
           <button className="fl-outline-add" type="button" onClick={add}>{root >= 0 ? '＋ 添加子项' : '＋ 新增一项'}</button>

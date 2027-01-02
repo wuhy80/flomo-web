@@ -13,9 +13,9 @@ import { useInlineTools } from './InlineTools.tsx'
 import { lastPosition } from './editor-position.ts'
 import { EditorMode } from './EditorMode.tsx'
 import { headingTargets } from './markdown-anchors.ts'
-import { HeadingContext, MarkdownBody, WikiContext } from './MarkdownBody.tsx'
+import { MarkdownPreview } from './MarkdownPreview.tsx'
+import { HeadingContext, WikiContext } from './MarkdownBody.tsx'
 import { MarkdownLive, markdownScroller, revealCaret } from './MarkdownLive.tsx'
-import { ImageSizeContext } from './ImageSize.tsx'
 import { resizeImage } from './image-size.ts'
 import type { ImageChange } from './image-size.ts'
 import type { EditorDrafts } from './editor-drafts.ts'
@@ -396,16 +396,25 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
     frame.current = requestAnimationFrame(() => { select(); syncScroll(); track() })
   }
   useLayoutEffect(() => () => cancelAnimationFrame(frame.current), [])
-  useLayoutEffect(() => { syncScroll() }, [value, live, preview, header.writing, center])
+  useLayoutEffect(() => { if (live) syncScroll() }, [value, live, header.writing, center])
   useLayoutEffect(() => {
     const el = field.current
     const parent = el?.closest<HTMLElement>('.fl-md-source')
     const menu = parent?.querySelector<HTMLElement>('.fl-slash')
     if (!el || !menu || !parent) return
     const viewport = window.visualViewport
-    const place = (event?: Event) => {
-      if (event?.target === menu) return
-      const top = el.getBoundingClientRect().top + lineBox(el, el.selectionStart).top - el.scrollTop
+    let animation = 0
+    let caret = -1
+    let width = -1
+    let offset = 0
+    const place = () => {
+      animation = 0
+      if (caret !== el.selectionStart || width !== el.clientWidth) {
+        caret = el.selectionStart
+        width = el.clientWidth
+        offset = lineBox(el, caret).top
+      }
+      const top = el.getBoundingClientRect().top + offset - el.scrollTop
       const upper = viewport?.offsetTop ?? 0
       const above = top - upper - 12
       const below = upper + (viewport?.height ?? window.innerHeight) - top - 38
@@ -415,31 +424,52 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
       menu.style.maxHeight = Math.min(290, room) + 'px'
       menu.style.top = top - parent.getBoundingClientRect().top + (flip ? -menu.offsetHeight - 8 : 28) + 'px'
     }
+    const follow = (event: Event) => {
+      if (event.target === menu) return
+      if (event.type === 'resize') width = -1
+      if (!animation) animation = requestAnimationFrame(place)
+    }
     place()
-    window.addEventListener('scroll', place, true)
-    viewport?.addEventListener('resize', place)
+    window.addEventListener('scroll', follow, true)
+    window.addEventListener('resize', follow)
+    viewport?.addEventListener('resize', follow)
     return () => {
-      window.removeEventListener('scroll', place, true)
-      viewport?.removeEventListener('resize', place)
+      cancelAnimationFrame(animation)
+      window.removeEventListener('scroll', follow, true)
+      window.removeEventListener('resize', follow)
+      viewport?.removeEventListener('resize', follow)
     }
-  }, [suggestions, live, preview, field])
+  }, [suggestions, live, preview, field, value])
+  // Once the field is capped by CSS, reflowing it at height:auto on every
+  // keystroke cannot change its size. Measure again when the content fits.
+  const capped = useRef(false)
+  const fitSource = (el: HTMLTextAreaElement) => {
+    const scroll = el.scrollTop
+    el.style.height = 'auto'
+    const height = el.scrollHeight
+    el.style.height = 'calc(' + height + 'px + var(--flomo-source-room, 0px))'
+    el.scrollTop = scroll
+    capped.current = height > el.clientHeight + 2
+  }
   useLayoutEffect(() => {
-    if (!field.current || live) return
     const el = field.current
-    const resize = () => {
-      const scroll = el.scrollTop
-      el.style.height = 'auto'
-      el.style.height = 'calc(' + el.scrollHeight + 'px + var(--flomo-source-room, 0px))'
-      el.scrollTop = scroll
-      syncScroll()
-    }
-    resize()
+    if (!el || live) return
+    capped.current = false
     let width = el.clientWidth
     const observer = new ResizeObserver(() => {
-      if (el.clientWidth !== width) { width = el.clientWidth; resize() }
+      if (el.clientWidth === width) return
+      width = el.clientWidth
+      fitSource(el)
+      syncScroll()
     })
     observer.observe(el)
     return () => observer.disconnect()
+  }, [preview, field, header.writing, live])
+  useLayoutEffect(() => {
+    const el = field.current
+    if (!el || live) return
+    if (!capped.current || el.scrollHeight <= el.clientHeight + 2) fitSource(el)
+    syncScroll()
   }, [preview, field, value, header.writing, live])
   useLayoutEffect(() => {
     // Changing the view can change every line wrap. Keep the caret visible
@@ -686,11 +716,10 @@ export function MarkdownEditor({ header, field, value, tools, commit, navigation
           <ShareFragment content={value.slice(selection.start, selection.end)} readImage={actions.readImage} label="选区分享为图片" compact /></>}
         </div>}
       </div>
-      {preview && <div ref={rendered} className="fl-md-preview fl-memo-body" role="region" aria-label="Markdown 实时预览"
+      {preview && <div ref={rendered} className="fl-md-preview fl-memo-body" data-long={rows.length >= 160} role="region" aria-label="Markdown 实时预览"
         onLoadCapture={syncScroll}>
-        {value.trim() ? <ImageSizeContext.Provider value={(...args) => resize(value, 0, ...args)}>
-          <MarkdownBody {...actions} content={value} onTaskToggle={check} />
-        </ImageSizeContext.Provider>
+        {value.trim() ? <MarkdownPreview {...actions} rows={rows} content={value} onTaskToggle={check}
+          resize={(...args) => resize(value, 0, ...args)} />
           : <span className="fl-draft-status">输入 Markdown，排版会显示在这里</span>}
       </div>}
     </div>

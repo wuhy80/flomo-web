@@ -9,7 +9,7 @@ import { fixture, openApp } from './harness.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  mobile: { type: 'boolean' }, cpu: { type: 'string', default: '1' },
+  split: { type: 'boolean' }, mobile: { type: 'boolean' }, cpu: { type: 'string', default: '1' },
 } })
 assert(positionals.length <= 1, 'Expected at most one dist folder')
 const cpu = Number(values.cpu)
@@ -43,7 +43,7 @@ function percentile(times, p) {
 // Runs in the page. Time from beforeinput to the input event bubbling past
 // React, then to the task following the next animation frame (a paint proxy).
 function prepare(caret) {
-  const field = document.querySelector('.fl-memo-edit .fl-md-live textarea')
+  const field = document.querySelector('.fl-memo-edit textarea')
   field.focus()
   field.setSelectionRange(caret, caret)
   field.dispatchEvent(new Event('select'))
@@ -68,7 +68,7 @@ function prepare(caret) {
 }
 
 async function scrollTest() {
-  const panel = document.querySelector('.fl-memo-edit .fl-md-live')
+  const panel = document.querySelector('.fl-memo-edit .fl-md-live, .fl-memo-edit .fl-md-plain textarea')
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
   panel.scrollTop = 0
   for (let i = 0; i < 10; i++) await frame()
@@ -89,7 +89,12 @@ async function measure(app, memo) {
   await evaluate('location.hash = "#view=focus:' + memo.id + '"')
   await waitFor('!!document.querySelector(".fl-reading-body [data-memo-id=' + memo.id + ']")', 'the note')
   await app.clickInMemo('长文测试' + size, '编辑')
-  await waitFor('!!document.querySelector(".fl-memo-edit .fl-md-live textarea")', 'live Markdown')
+  if (values.split) {
+    await app.clickLabel('实时预览')
+    await waitFor('!!document.querySelector(".fl-memo-edit .fl-md-preview")', 'split Markdown')
+  } else {
+    await waitFor('!!document.querySelector(".fl-memo-edit .fl-md-live textarea")', 'live Markdown')
+  }
   const caret = memo.content.indexOf('书桌前', size / 2)
   assert(caret > 0)
   assert.equal(await evaluate('(' + prepare + ')(' + caret + ')'), true)
@@ -123,6 +128,29 @@ async function measure(app, memo) {
   }
 }
 
+async function checkSplit(app) {
+  // A page boundary and its task offsets move when a newline is inserted above.
+  const { evaluate, waitFor } = app
+  const field = '.fl-memo-edit textarea'
+  const prose = '分栏正文\n\n'.repeat(120)
+  const source = '- [ ] 开头\n\n' + prose + '- [ ] 末段\n  - [ ] 子任务'
+  const boxes = 'document.querySelectorAll(".fl-md-preview .fl-task-box")'
+  await app.replaceText(field, source)
+  await waitFor(boxes + '.length === 3', 'split tasks')
+  const next = '新行\n' + source
+  await app.replaceText(field, next)
+  await waitFor('document.querySelector(".fl-md-preview").textContent.includes("新行")', 'inserted line')
+  await evaluate(boxes + '[2].click()')
+  const expected = next.replace('[ ] 子任务', '[x] 子任务')
+  await waitFor('document.querySelector(".fl-memo-edit textarea").value === ' + JSON.stringify(expected), 'task after a shifted page')
+  await app.replaceText(field, '[跳转](#结尾) 和脚注[^a]\n\n' + prose + '## 结尾\n\n[^a]: 说明')
+  const link = 'document.querySelector(".fl-md-preview button.fl-md-a")'
+  await waitFor('!!document.querySelector(".fl-md-preview .fl-footnote") && !!' + link, 'cross-page references')
+  await evaluate(link + '.click()')
+  await waitFor('document.activeElement.dataset.heading === "结尾"', 'cross-page heading')
+  console.log('Split task offsets, footnotes and heading navigation passed')
+}
+
 const notes = sizes.map(note)
 const data = await fixture(0, notes)
 const server = await preview({ root, configFile: false, build: { outDir }, preview: { host: '127.0.0.1', port: 0 } })
@@ -132,8 +160,9 @@ try {
     await app.unlock()
     const browser = await app.cdp.send('Browser.getVersion')
     assert.equal(await app.evaluate('document.querySelector("script[type=module]").src.split("/").pop()'), entry)
-    console.log(browser.product, entry, viewport, cpu + 'x CPU slowdown,', samples, 'inputs per note')
+    console.log(browser.product, entry, values.split ? 'split' : 'live', viewport, cpu + 'x CPU slowdown,', samples, 'inputs per note')
     for (const memo of notes) console.log(JSON.stringify(await measure(app, memo)))
+    if (values.split) await checkSplit(app)
   } finally {
     app.close()
   }

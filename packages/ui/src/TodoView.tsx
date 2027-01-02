@@ -1,7 +1,8 @@
 /** TODO views share one encrypted task tree, one editor and one keyboard layer. */
 
 import type * as React from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useRowActions } from './useRowActions.ts'
 
 import { QUADRANTS, findTodo, flattenTodos, groupCompletedByDay, dayOf, sourceRow, todoLinks, todoDueState, todoQuadrant, walkTodos } from '@flomo/core'
 import { TaskCalendar, TaskFields, TaskStats } from './TaskTools.tsx'
@@ -370,111 +371,85 @@ function TodoDetail({
   )
 }
 
-/**
- * One row of the tree: checkbox, title, chips, hover actions, and — when
- * expanded — the detail card and the nested subtasks.
- *
- * The view state arrives as the raw collections and each node computes its own
- * booleans, so the recursive call cannot inherit a parent's expanded or editing
- * flag by mistake.
- * @param props - the task and the shared view state plus callbacks.
- * @returns the row element.
- */
-interface RowOptions {
+/** All task-tree actions resolve against the current model, including when
+ * an unchanged row was skipped during the last parent render. */
+interface TaskActions {
+  select: (id: string) => void
+  pick: (id: string) => void
+  reveal: (id: string) => void
+  toggle: (id: string) => void
+  add: (content: string, parentId?: string | null) => void
+  armRemove: (id: string) => void
+  confirmRemove: (id: string) => void
+  startEdit: (todo: Todo) => void
+  commitEdit: (todo: Todo, value: string) => void
+  cancelEdit: () => void
+  toggleOpen: (id: string) => void
+  expandTask: (id: string) => void
+  toggleDetail: (id: string) => void
+  startDrag: (id: string) => void
+  endDrag: () => void
+  dropUnder: (id: string, parentId: string) => void
+  dropBeside: (id: string, targetId: string, side: 'before' | 'after') => void
+  openSubQuick: (id: string) => void
+  commitSubQuick: (id: string, content: string) => void
+  cancelSubQuick: () => void
+}
+
+interface TaskRowProps {
+  todo: Todo
+  actions: React.MutableRefObject<TaskActions>
   tree: boolean
   mode: TaskView
   today: string
-  paths: Map<string, string>
-  select: (id: string) => void
-  picked: string[] | null
-  pick: (id: string) => void
-  reveal: (id: string) => void
-  source: (task: Todo) => React.ReactNode
-  batch?: (action: TodoBatch) => void
+  path?: string
+  source?: React.ReactNode
+  picked?: boolean
+  open: boolean
+  detailOpen: boolean
+  selected: boolean
+  editing: boolean
+  deleteArmedHere: boolean
+  subQuickOpen: boolean
+  dragId: string | null
+  dragSubtree: ReadonlySet<string>
+  nested?: React.ReactNode
+  onUpdate?: TodoHandlers['onUpdate']
+  onBatch?: TodoViewProps['onBatch']
 }
 
+// A title or subtask draft belongs to its input. Enter on a subtask leaves
+// the input open so several tasks can be entered without refocusing.
+function InlineTaskInput({ todo, child, actions }: Pick<TaskRowProps, 'todo' | 'actions'> & { child?: boolean }) {
+  const [text, setText] = useState(child ? '' : todo.content)
+  const commit = () => {
+    if (child) {
+      actions.current.commitSubQuick(todo.id, text.trim())
+      setText('')
+    } else actions.current.commitEdit(todo, text.trim())
+  }
+  return <input type="text" autoFocus className={child ? undefined : 'fl-todo-edit'}
+    placeholder={child ? '添加子任务，回车确认，可连续添加' : undefined}
+    aria-label={child ? '为「' + todo.content + '」添加子任务' : '编辑任务'}
+    value={text} onChange={event => setText(event.target.value)}
+    onKeyDown={event => {
+      if (event.key === 'Enter') commit()
+      if (event.key === 'Escape') {
+        if (child) actions.current.cancelSubQuick()
+        else actions.current.cancelEdit()
+      }
+    }}
+    onBlur={commit} />
+}
 
-function TodoRow({
-  options,
-  todo,
-  editingId,
-  openIds,
-  detailId,
-  selected,
-  deleteArmed,
-  onArmRemove,
-  onConfirmRemove,
-  onEditText,
-  editText,
-  onStartEdit,
-  onCommitEdit,
-  onCancelEdit,
-  onToggleOpen,
-  onExpand,
-  onToggleDetail,
-  dragId,
-  dragSubtree,
-  onDragStart,
-  onDragEnd,
-  onDropUnder,
-  onDropBeside,
-  subQuickId,
-  subDraft,
-  onSubDraftChange,
-  onOpenSubQuick,
-  onCommitSubQuick,
-  onCancelSubQuick,
-  handlers,
-}: {
-  todo: Todo
-  editingId: string | null
-  openIds: ReadonlySet<string>
-  detailId: string | null
-  options: RowOptions
-  selected: string | null
-  /** The id whose removal is armed, or null — passed down so children see it. */
-  deleteArmed: string | null
-  onArmRemove: (id: string) => void
-  onConfirmRemove: (id: string) => void
-  editText: string
-  onEditText: (text: string) => void
-  onStartEdit: (todo: Todo) => void
-  onCommitEdit: () => void
-  onCancelEdit: () => void
-  onToggleOpen: (id: string) => void
-  onExpand: (id: string) => void
-  onToggleDetail: (id: string) => void
-  /** The task under drag right now, or null between drags — every row reads
-   * it to decide whether a hover is a valid landing. */
-  dragId: string | null
-  /** The dragged task's own subtree; a drop onto it would make a cycle. */
-  dragSubtree: ReadonlySet<string>
-  onDragStart: (id: string) => void
-  onDragEnd: () => void
-  onDropUnder: (id: string, parentId: string) => void
-  onDropBeside: (id: string, targetId: string, side: 'before' | 'after') => void
-  /** The row whose inline subtask input is open, or null between uses. */
-  subQuickId: string | null
-  /** The live draft of that inline input. */
-  subDraft: string
-  onSubDraftChange: (text: string) => void
-  onOpenSubQuick: (id: string) => void
-  /** Enter lands here: add the draft, keep the input open for the next one. */
-  onCommitSubQuick: (id: string) => void
-  onCancelSubQuick: () => void
-  handlers: TodoHandlers
-}): React.ReactElement {
-  const { onToggle, onUpdate, onAdd } = handlers
+const TodoRow = /* @__PURE__ */ memo(function TodoRow({ todo, tree, mode, today, actions, picked, source, path, open, nested,
+  editing, detailOpen, selected, deleteArmedHere, dragId, dragSubtree, subQuickOpen, onUpdate, onBatch }: TaskRowProps) {
+  const onAdd: TodoHandlers['onAdd'] = (content, parent) => actions.current.add(content, parent)
   const done = todo.completedAt !== undefined
   const children = todo.children ?? []
   const hasChildren = children.length > 0
   const subDone = children.filter((child) => child.completedAt !== undefined).length
-  const editing = editingId === todo.id
-  const open = openIds.has(todo.id)
-  const detailOpen = detailId === todo.id
-  const deleteArmedHere = deleteArmed === todo.id
   const snippet = notesSnippet(todo.notes)
-  const subQuickOpen = subQuickId === todo.id
   // The row under the cursor answers every dragover, so the state lives here.
   // The hover splits into three bands across the row line — top edge lands
   // before it, bottom edge after it, the middle makes it a child — and `deny`
@@ -493,21 +468,21 @@ function TodoRow({
     return at < 0.3 ? 'before' : at > 0.7 ? 'after' : 'child'
   }
   const [schedule, setSchedule] = useState(false)
-  const star = todo.plan === options.today
+  const star = todo.plan === today
   const change = (patch: TodoPatch) => { onUpdate?.(todo.id, patch); setSchedule(false) }
   return (
     <li
-      className={options.mode === 'quadrant' ? 'fl-todo-item fl-quad-item' : 'fl-todo-item'}
+      className={mode === 'quadrant' ? 'fl-todo-item fl-quad-item' : 'fl-todo-item'}
       data-done={done ? 'true' : undefined}
       data-todo-id={todo.id}
-      data-selected={selected === todo.id ? 'true' : undefined}
-      onClick={(e) => { e.stopPropagation(); options.select(todo.id) }}
+      data-selected={selected ? 'true' : undefined}
+      onClick={(e) => { e.stopPropagation(); actions.current.select(todo.id) }}
       data-dragging={dragId === todo.id ? 'true' : undefined}
       data-drop-child={dropState === 'child' ? 'true' : undefined}
       data-drop-before={dropState === 'before' ? 'true' : undefined}
       data-drop-after={dropState === 'after' ? 'true' : undefined}
       data-drop-deny={dropState === 'deny' ? 'true' : undefined}
-      draggable={!editing && !done && !detailOpen && (options.tree || options.mode === 'quadrant' || options.mode === 'calendar')}
+      draggable={!editing && !done && !detailOpen && (tree || mode === 'quadrant' || mode === 'calendar')}
       onDragStart={(event) => {
         event.stopPropagation()
         event.dataTransfer.setData('application/x-flomo-task', todo.id)
@@ -525,14 +500,14 @@ function TodoRow({
           event.dataTransfer.setDragImage(ghost, 14, 16)
           window.setTimeout(() => ghost.remove(), 0)
         }
-        onDragStart(todo.id)
+        actions.current.startDrag(todo.id)
       }}
       onDragEnd={() => {
         clearDrop()
-        onDragEnd()
+        actions.current.endDrag()
       }}
       onDragOver={(event) => {
-        if (!options.tree || !dragActive) return
+        if (!tree || !dragActive) return
         // Events bubble up from nested rows; only the innermost row may light
         // up, and an outer row that was lit on the way in must switch off.
         if (event.target instanceof Element && event.target.closest('[data-todo-id]') !== event.currentTarget) {
@@ -555,57 +530,45 @@ function TodoRow({
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearDrop()
       }}
       onDrop={(event) => {
-        if (!options.tree) return
+        if (!tree) return
         event.stopPropagation()
         event.preventDefault()
         const zone = dropAllowedHere && dragId !== null ? hoverZone(event) : null
         clearDrop()
         if (zone !== null && dragId !== null) {
-          if (zone === 'child') onDropUnder(dragId, todo.id)
-          else onDropBeside(dragId, todo.id, zone)
+          if (zone === 'child') actions.current.dropUnder(dragId, todo.id)
+          else actions.current.dropBeside(dragId, todo.id, zone)
         }
-        onDragEnd()
+        actions.current.endDrag()
       }}
     >
       <div className="fl-todo-line">
-        {options.picked && !done && <input type="checkbox" aria-label={'选择「' + todo.content + '」'}
-          checked={options.picked.includes(todo.id)} onChange={() => options.pick(todo.id)} />}
-        {options.tree && hasChildren ? (
+        {picked !== undefined && !done && <input type="checkbox" aria-label={'选择「' + todo.content + '」'}
+          checked={picked} onChange={() => actions.current.pick(todo.id)} />}
+        {tree && hasChildren ? (
           <button
             type="button"
             className="fl-todo-caret"
             aria-expanded={open}
             aria-label={open ? `收起「${todo.content}」的子任务` : `展开「${todo.content}」的子任务`}
-            onClick={() => onToggleOpen(todo.id)}
+            onClick={() => actions.current.toggleOpen(todo.id)}
           >
             {open ? '▾' : '▸'}
           </button>
         ) : (
           <span className="fl-todo-caret" aria-hidden="true" />
         )}
-        <TodoCheck todo={todo} onToggle={onToggle} />
+        <TodoCheck todo={todo} onToggle={id => actions.current.toggle(id)} />
         <div className="fl-todo-main">
           {editing ? (
-            <input
-              className="fl-todo-edit"
-              type="text"
-              value={editText}
-              aria-label="编辑任务"
-              onChange={(event) => onEditText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') onCommitEdit()
-                if (event.key === 'Escape') onCancelEdit()
-              }}
-              onBlur={onCommitEdit}
-              autoFocus
-            />
+            <InlineTaskInput todo={todo} actions={actions} />
           ) : (
             <>
               <button
                 type="button"
                 className="fl-todo-text"
                 title="点击编辑标题"
-                onClick={() => onStartEdit(todo)}
+                onClick={() => actions.current.startEdit(todo)}
               >
                 {todo.content}
               </button>
@@ -613,11 +576,11 @@ function TodoRow({
                 {todo.priority && <button type="button" className="fl-task-link" title="修改优先级" onClick={() => setSchedule(!schedule)}>
                   <span className="fl-todo-pri-dot" data-p={todo.priority} /><PriorityChip priority={todo.priority} />
                 </button>}
-                {!options.tree && !done && options.paths.get(todo.id) && <button type="button" className="fl-task-link fl-quad-parent"
-                  title="在全部任务中查看" onClick={() => options.reveal(todo.id)}>↳ {options.paths.get(todo.id)}</button>}
+                {!tree && !done && path && <button type="button" className="fl-task-link fl-quad-parent"
+                  title="在全部任务中查看" onClick={() => actions.current.reveal(todo.id)}>↳ {path}</button>}
                 {todo.project && <span>{todo.project}</span>}
                 {todo.tags?.map(tag => <span key={tag}>#{tag}</span>)}
-                {todo.source && options.source(todo)}
+                {source}
                 {todo.repeat && <span>↻ {repeatLabel(todo.repeat)}</span>}
                 {snippet && <span className="fl-todo-sub-note" title={snippet}>{snippet}</span>}
               </div>
@@ -627,7 +590,7 @@ function TodoRow({
         {!editing && !done && <div className="fl-task-when">
           <button type="button" className="fl-task-link" aria-label={'修改「' + todo.content + '」日期和优先级'}
             title="调整日期和优先级" aria-expanded={schedule} onClick={() => setSchedule(!schedule)}>
-            {todo.plan && <span>{todo.plan === options.today ? '今天' : dueLabel(todo.plan)}{todo.time && ' ' + todo.time}</span>}
+            {todo.plan && <span>{todo.plan === today ? '今天' : dueLabel(todo.plan)}{todo.time && ' ' + todo.time}</span>}
             {!todo.plan && todo.time && <span>{todo.time}</span>}
             {todo.due && <DueBadge due={todo.due} done={done} />}
             {!todo.plan && !todo.due && '安排'}
@@ -635,16 +598,16 @@ function TodoRow({
           </button>
           <button type="button" className="fl-task-star" aria-label={(star ? '取消今天计划「' : '安排到今天「') + todo.content + '」'}
             aria-pressed={star} title={star ? '取消今天计划，保留截止日' : '安排到今天，保留截止日'}
-            onClick={() => onUpdate?.(todo.id, { plan: star ? null : options.today })}>{star ? '★' : '☆'}</button>
+            onClick={() => onUpdate?.(todo.id, { plan: star ? null : today })}>{star ? '★' : '☆'}</button>
         </div>}
         {!editing ? (
           <span className="fl-todo-actions">
-            {!done && onAdd !== undefined ? (
+            {!done ? (
               <button
                 type="button"
                 className="fl-todo-act"
                 title="添加子任务"
-                onClick={() => onOpenSubQuick(todo.id)}
+                onClick={() => actions.current.openSubQuick(todo.id)}
               >
                 子任务
               </button>
@@ -654,7 +617,7 @@ function TodoRow({
               className="fl-todo-act"
               aria-pressed={detailOpen}
               title="详情"
-              onClick={() => onToggleDetail(todo.id)}
+              onClick={() => actions.current.toggleDetail(todo.id)}
             >
               详情
             </button>
@@ -665,7 +628,7 @@ function TodoRow({
               title={deleteArmedHere ? '再次点击确认删除' : '删除'}
               data-confirm={deleteArmedHere ? 'true' : undefined}
               onClick={() =>
-                deleteArmedHere ? onConfirmRemove(todo.id) : onArmRemove(todo.id)
+                deleteArmedHere ? actions.current.confirmRemove(todo.id) : actions.current.armRemove(todo.id)
               }
             >
               {deleteArmedHere ? '确认删除？' : '×'}
@@ -674,8 +637,8 @@ function TodoRow({
         ) : null}
       </div>
       {schedule && <div className="fl-task-tools">
-        <button type="button" onClick={() => change({ plan: options.today })}>今天</button>
-        <button type="button" onClick={() => change({ plan: shiftDay(options.today, 1) })}>明天</button>
+        <button type="button" onClick={() => change({ plan: today })}>今天</button>
+        <button type="button" onClick={() => change({ plan: shiftDay(today, 1) })}>明天</button>
         <label>计划<input aria-label="快捷计划日期" type="date" value={todo.plan ?? ''} onChange={e => change({ plan: e.target.value || null })} /></label>
         <label>截止<input aria-label="快捷截止日期" type="date" value={todo.due ?? ''} onChange={e => change({ due: e.target.value || null })} /></label>
         <select aria-label="快捷优先级" value={todo.priority ?? ''} onChange={e => change({ priority: e.target.value as TodoPriority || null })}>
@@ -690,7 +653,7 @@ function TodoRow({
           <span className="fl-todo-subprogress-track">
             <i style={{ width: `${Math.round((subDone / children.length) * 100)}%` }} />
           </span>
-          {!options.tree && <button type="button" className="fl-task-link" onClick={() => options.reveal(todo.id)}>查看子任务</button>}
+          {!tree && <button type="button" className="fl-task-link" onClick={() => actions.current.reveal(todo.id)}>查看子任务</button>}
         </div>
       ) : null}
 
@@ -699,29 +662,17 @@ function TodoRow({
           <span className="fl-todo-add-icon" aria-hidden="true">
             ＋
           </span>
-          <input
-            type="text"
-            value={subDraft}
-            placeholder="添加子任务，回车确认，可连续添加"
-            aria-label={`为「${todo.content}」添加子任务`}
-            onChange={(event) => onSubDraftChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') onCommitSubQuick(todo.id)
-              if (event.key === 'Escape') onCancelSubQuick()
-            }}
-            onBlur={() => onCommitSubQuick(todo.id)}
-            autoFocus
-          />
+          <InlineTaskInput todo={todo} actions={actions} child />
         </div>
       ) : null}
 
       {detailOpen ? (
         <>
         <div className="fl-task-tools">
-          {options.batch && <button type="button" onClick={() => options.batch?.({ type: 'duplicate', id: todo.id })}>复制任务</button>}
+          {onBatch && <button type="button" onClick={() => onBatch?.({ type: 'duplicate', id: todo.id })}>复制任务</button>}
           {todo.source && <button type="button" onClick={() => onUpdate?.(todo.id, { source: null })}>解除日记关联</button>}
           <button type="button" className="fl-todo-clear" onClick={() => {
-            if (window.confirm('将任务及其子任务移到回收站？')) onConfirmRemove(todo.id)
+            if (window.confirm('将任务及其子任务移到回收站？')) actions.current.confirmRemove(todo.id)
           }}>移到回收站</button>
         </div>
         <TodoDetail
@@ -729,54 +680,15 @@ function TodoRow({
           todo={todo}
           onUpdate={onUpdate}
           onAdd={onAdd}
-          onExpand={onExpand}
-          onClose={() => onToggleDetail(todo.id)}
+          onExpand={id => actions.current.expandTask(id)}
+          onClose={() => actions.current.toggleDetail(todo.id)}
         />
         </>
       ) : null}
-
-      {options.tree && hasChildren && open ? (
-        <ul className="fl-todo-children">
-          {todo.children!.map((child) => (
-            <TodoRow
-              options={options}
-              key={child.id}
-              todo={child}
-              editingId={editingId}
-              openIds={openIds}
-              detailId={detailId}
-              selected={selected}
-              deleteArmed={deleteArmed}
-              onArmRemove={onArmRemove}
-              onConfirmRemove={onConfirmRemove}
-              editText={editText}
-              onEditText={onEditText}
-              onStartEdit={onStartEdit}
-              onCommitEdit={onCommitEdit}
-              onCancelEdit={onCancelEdit}
-              onToggleOpen={onToggleOpen}
-              onExpand={onExpand}
-              onToggleDetail={onToggleDetail}
-              dragId={dragId}
-              dragSubtree={dragSubtree}
-              onDragStart={onDragStart}
-              onDragEnd={onDragEnd}
-              onDropUnder={onDropUnder}
-              onDropBeside={onDropBeside}
-              subQuickId={subQuickId}
-              subDraft={subDraft}
-              onSubDraftChange={onSubDraftChange}
-              onOpenSubQuick={onOpenSubQuick}
-              onCommitSubQuick={onCommitSubQuick}
-              onCancelSubQuick={onCancelSubQuick}
-              handlers={handlers}
-            />
-          ))}
-        </ul>
-      ) : null}
+      {nested}
     </li>
   )
-}
+})
 
 /** One editable row of the split review: the draft plus its selection state. */
 interface AiRow {
@@ -1052,6 +964,156 @@ function AiSplitDialog({
 }
 
 
+/** Keep the composer mounted while hidden so switching between planner
+ * views preserves drafts. Typing here never rebuilds the task tree. */
+function TaskComposer({ hidden, mode, todayKey, calendarDay, draftInput, setNotice, setAiOpen,
+  aiConfig, onAdd, onAddFields, onBatch }: Pick<TodoViewProps, 'aiConfig' | 'onAdd' | 'onAddFields' | 'onBatch'> & {
+  hidden: boolean
+  mode: TaskView
+  todayKey: string
+  calendarDay: string
+  draftInput: React.RefObject<HTMLTextAreaElement>
+  setNotice: (text: string) => void
+  setAiOpen: (open: boolean) => void
+}) {
+  const [draft, setDraft] = useState('')
+  const [quick, setQuick] = useState<TodoPatch>({})
+  const [composeDetailOpen, setComposeDetailOpen] = useState(false)
+  const [smart, setSmart] = useState(true)
+  if (hidden) return null
+  const tomorrowKey = shiftDay(todayKey, 1)
+  const defaultPlan = mode === 'today' ? todayKey : mode === 'week' ? tomorrowKey : mode === 'calendar' ? calendarDay : undefined
+  const preview = draft.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const parsed = smart ? parseTask(line.replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, ''), todayKey) : { content: line }
+    const defaults = !parsed.plan && !parsed.due && quick.due == null ? { plan: defaultPlan } : {}
+    return { ...defaults, ...parsed, ...quick, content: parsed.content }
+  })
+  const first = preview[0] ?? { plan: quick.due ? undefined : defaultPlan, ...quick }
+  const quickHint = preview.length > 1 ? preview.length + ' 项，将按行创建'
+    : [first.plan && '计划 ' + first.plan, first.due && '截止 ' + first.due, first.time,
+      first.priority, first.repeat && repeatLabel(first.repeat)].filter(Boolean).join(' · ')
+  const submitDraft = () => {
+    if (!preview.length) return
+    if (onBatch) onBatch({ type: 'add', rows: preview })
+    else for (const fields of preview.slice().reverse()) {
+      if (onAddFields) onAddFields(fields)
+      else onAdd?.(fields.content)
+    }
+    const otherDay = preview.length === 1 && mode === 'today' && !todayGroup(first, todayKey)
+    setNotice('已添加 ' + preview.length + ' 项' + (otherDay ? '，可在全部任务查看' : ''))
+    setDraft('')
+    setQuick({})
+    setSmart(true)
+    draftInput.current?.focus()
+  }
+  const toggleQuick = (patch: TodoPatch) => {
+    if (patch.plan) setQuick({ ...quick, plan: first.plan === patch.plan ? null : patch.plan })
+    else setQuick({ ...quick, priority: first.priority === patch.priority ? null : patch.priority })
+  }
+  return <>
+    <div className="fl-todo-add">
+      <span className="fl-todo-add-icon" aria-hidden="true">
+        ＋
+      </span>
+      <textarea ref={draftInput} rows={Math.min(6, draft.split('\n').length)} value={draft}
+        placeholder="添加任务，试试「明天下午3点 开会 P1」" aria-label="添加任务"
+        onChange={e => { setDraft(e.target.value); setNotice('') }}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitDraft() }
+        }}
+      />
+      <button type="button" className="fl-task-create" onClick={submitDraft} disabled={!preview.length}>添加</button>
+      {aiConfig !== undefined && onAddFields !== undefined ? (
+        <button
+          type="button"
+          className="fl-todo-ai-toggle"
+          title="把会议纪要粘贴给 AI,自动拆成任务"
+          onClick={() => setAiOpen(true)}
+        >
+          ✨ AI 拆分
+        </button>
+      ) : null}
+      {onAddFields ? (
+        <button
+          type="button"
+          className="fl-todo-detail-toggle"
+          aria-expanded={composeDetailOpen}
+          aria-controls="fl-todo-compose-detail"
+          onClick={() => setComposeDetailOpen((open) => !open)}
+        >
+          详情<span className="fl-todo-detail-caret" aria-hidden="true">{composeDetailOpen ? '▴' : '▾'}</span>
+        </button>
+      ) : null}
+    </div>
+
+    {onAddFields ? (
+      <>
+        <div className="fl-todo-quick" aria-label="快速设置">
+          <div className="fl-todo-quick-set">
+            <button
+              type="button"
+              className="fl-todo-chip"
+              data-active={first.plan === todayKey ? 'true' : undefined}
+              onClick={() => toggleQuick({ plan: todayKey })}
+            >
+              今天
+            </button>
+            <button
+              type="button"
+              className="fl-todo-chip"
+              data-active={first.plan === tomorrowKey ? 'true' : undefined}
+              onClick={() => toggleQuick({ plan: tomorrowKey })}
+            >
+              明天
+            </button>
+          </div>
+          <span className="fl-todo-quick-sep" aria-hidden="true" />
+          <div className="fl-todo-quick-set">
+            {(['P1', 'P2', 'P3'] as const).map((priority) => (
+              <button
+                key={priority}
+                type="button"
+                className="fl-todo-chip fl-todo-chip-p"
+                data-p={priority}
+                data-active={first.priority === priority ? 'true' : undefined}
+                onClick={() => toggleQuick({ priority })}
+              >
+                {priority}
+              </button>
+            ))}
+          </div>
+          <span className="fl-todo-quick-sep" aria-hidden="true" />
+          <span className="fl-todo-compose-hint">{quickHint || 'Shift + Enter 换行添加多项'}</span>
+        </div>
+        {draft.trim() && <div className="fl-task-preview">
+          <button type="button" className="fl-task-link" onClick={() => setSmart(!smart)}>{smart ? '取消识别，保留原文' : '恢复智能识别'}</button>
+          {preview.map((p, i) => <span key={i}>{p.content} · {[p.plan, p.time, p.due && '截止 ' + p.due, p.priority,
+            p.repeat && repeatLabel(p.repeat)].filter(Boolean).join(' ') || '无日期'}</span>)}
+        </div>}
+
+        {composeDetailOpen ? (
+          <div className="fl-todo-compose-detail" id="fl-todo-compose-detail">
+            <TaskFields value={first} today={todayKey} change={patch => setQuick(current => ({ ...current, ...patch }))} />
+            <AutoTextarea
+              value={quick.notes ?? ''}
+              minHeight={140}
+              placeholder="任务描述，支持与笔记相同的格式"
+              ariaLabel="新任务的描述"
+              onChange={(event) =>
+                setQuick((current) => ({ ...current, notes: event.target.value }))
+              }
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submitDraft()
+                if (event.key === 'Escape') setComposeDetailOpen(false)
+              }}
+            />
+          </div>
+        ) : null}
+      </>
+    ) : null}
+  </>
+}
+
 export function TodoView({
   todos, trash = [], canUndo, onBatch, onSource, memos = [], hasDraft,
   onAdd,
@@ -1069,11 +1131,7 @@ export function TodoView({
   aiConfig,
   onOpenSettings,
 }: TodoViewProps): React.ReactElement {
-  const [draft, setDraft] = useState('')
-  const [quick, setQuick] = useState<TodoPatch>({})
-  const [composeDetailOpen, setComposeDetailOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [editText, setEditText] = useState('')
   const [showCompleted, setShowCompleted] = useState(true)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const [archiveQuery, setArchiveQuery] = useState('')
@@ -1086,10 +1144,7 @@ export function TodoView({
   const [deleteArmed, setDeleteArmed] = useState<string | null>(null)
   /** The task currently being dragged, or null between drags. */
   const [dragId, setDragId] = useState<string | null>(null)
-  /** The row whose inline subtask input is open, plus its live draft — Enter
-   * keeps the input open so several subtasks land in one sitting. */
   const [subQuickId, setSubQuickId] = useState<string | null>(null)
-  const [subDraft, setSubDraft] = useState('')
   /** The AI split dialog: pasted notes in, confirmed drafts out. */
   const [aiOpen, setAiOpen] = useState(false)
   const draftInput = useRef<HTMLTextAreaElement>(null)
@@ -1101,12 +1156,9 @@ export function TodoView({
     if (pending && !window.confirm('「' + task.content + '」还有 ' + pending + ' 项子任务未完成，一起标为完成？')) return
     onToggle?.(id)
   }
-  const handlers: TodoHandlers = {
-    onAdd: (content, parentId) => {
-      onAdd?.(content, parentId)
-      if (parentId && mode !== 'list') setNotice('子任务已添加，可在全部任务中展开查看')
-    },
-    onAddFields, onEdit, onUpdate, onToggle: toggleTask, onRemove, onIndent, onOutdent, onMove, onMoveUnder, onMoveBeside, onClearCompleted,
+  const addTask = (content: string, parentId?: string | null) => {
+    onAdd?.(content, parentId)
+    if (parentId && mode !== 'list') setNotice('子任务已添加，可在全部任务中展开查看')
   }
   const [todayKey, setToday] = useState(() => dayOf(new Date()))
   useEffect(() => {
@@ -1115,7 +1167,6 @@ export function TodoView({
     window.addEventListener('focus', tick)
     return () => { window.clearInterval(id); window.removeEventListener('focus', tick) }
   }, [])
-  const tomorrowKey = shiftDay(todayKey, 1)
   const end = shiftDay(todayKey, 7)
   const [filter, setFilter] = useState(emptyFilter)
   const [globalSearch, setGlobalSearch] = useState(false)
@@ -1123,7 +1174,6 @@ export function TodoView({
   const [picked, setPicked] = useState<string[] | null>(null)
   const search = useRef<HTMLInputElement>(null)
   const [notice, setNotice] = useState('')
-  const [smart, setSmart] = useState(true)
   const filterActive = Object.values(filter).some(Boolean)
   const tree = mode === 'list' && !filterActive && !globalSearch
   const flat = useMemo(() => flattenTodos(todos), [todos])
@@ -1187,26 +1237,22 @@ export function TodoView({
     }
     return links
   }, [all, memos])
-  const options: RowOptions = {
-    mode, tree, today: todayKey, paths, picked, batch: onBatch,
-    select: id => setSelectedId(id),
-    reveal: id => {
-      const entry = flat.find(e => e.todo.id === id)
-      if (!entry) return
-      switchView('list')
-      setOpenIds(new Set([...openIds, ...entry.parents.map(t => t.id), id]))
-      setSelectedId(id)
-    },
-    pick: id => setPicked(prev => prev?.includes(id) ? prev.filter(v => v !== id) : [...(prev ?? []), id]),
-    source: task => {
-      const ref = task.source!
-      const row = sourceRow(sources.get(ref.memoId + '/' + ref.day) ?? [], ref)
-      const warning = hasDraft?.(ref) ? '有草稿，暂缓同步' : !row ? '原文已更改，暂停同步'
-        : row.done !== !!task.completedAt ? '状态不同，请核对' : ''
-      return <button type="button" className="fl-task-link" onClick={() => onSource?.(row?.source ?? ref)}>
-        ↗ 日记 {ref.day}{warning && ' · ' + warning}
-      </button>
-    },
+  const reveal = (id: string) => {
+    const entry = flat.find(e => e.todo.id === id)
+    if (!entry) return
+    switchView('list')
+    setOpenIds(new Set([...openIds, ...entry.parents.map(t => t.id), id]))
+    setSelectedId(id)
+  }
+  const pick = (id: string) => setPicked(prev => prev?.includes(id) ? prev.filter(v => v !== id) : [...(prev ?? []), id])
+  const source = (task: Todo) => {
+    const ref = task.source!
+    const row = sourceRow(sources.get(ref.memoId + '/' + ref.day) ?? [], ref)
+    const warning = hasDraft?.(ref) ? '有草稿，暂缓同步' : !row ? '原文已更改，暂停同步'
+      : row.done !== !!task.completedAt ? '状态不同，请核对' : ''
+    return <button type="button" className="fl-task-link" onClick={() => onSource?.(row?.source ?? ref)}>
+      ↗ 日记 {ref.day}{warning && ' · ' + warning}
+    </button>
   }
   const undo = () => { onBatch?.({ type: 'undo' }); setNotice('已撤销上一步'); setPicked(null); setDeleteArmed(null) }
   const clearDone = () => {
@@ -1223,34 +1269,6 @@ export function TodoView({
     onBatch?.(patch ? { type: 'edit', ids, patch } : { type: 'complete', ids })
     setPicked(null)
     setNotice('已更新 ' + ids.length + ' 项')
-  }
-  const defaultPlan = mode === 'today' ? todayKey : mode === 'week' ? tomorrowKey : mode === 'calendar' ? calendarDay : undefined
-  const preview = draft.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
-    const parsed = smart ? parseTask(line.replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, ''), todayKey) : { content: line }
-    const defaults = !parsed.plan && !parsed.due && quick.due == null ? { plan: defaultPlan } : {}
-    return { ...defaults, ...parsed, ...quick, content: parsed.content }
-  })
-  const first = preview[0] ?? { plan: quick.due ? undefined : defaultPlan, ...quick }
-  const quickHint = preview.length > 1 ? preview.length + ' 项，将按行创建'
-    : [first.plan && '计划 ' + first.plan, first.due && '截止 ' + first.due, first.time,
-      first.priority, first.repeat && repeatLabel(first.repeat)].filter(Boolean).join(' · ')
-  const submitDraft = () => {
-    if (!preview.length) return
-    if (onBatch) onBatch({ type: 'add', rows: preview })
-    else for (const fields of preview.slice().reverse()) {
-      if (onAddFields) onAddFields(fields)
-      else onAdd?.(fields.content)
-    }
-    const otherDay = preview.length === 1 && mode === 'today' && !todayGroup(first, todayKey)
-    setNotice('已添加 ' + preview.length + ' 项' + (otherDay ? '，可在全部任务查看' : ''))
-    setDraft('')
-    setQuick({})
-    setSmart(true)
-    draftInput.current?.focus()
-  }
-  const toggleQuick = (patch: TodoPatch) => {
-    if (patch.plan) setQuick({ ...quick, plan: first.plan === patch.plan ? null : patch.plan })
-    else setQuick({ ...quick, priority: first.priority === patch.priority ? null : patch.priority })
   }
   const { recent, archived, archivedCount } = useMemo(() => groupCompletedByDay(completed), [completed, todayKey])
   const archiveMonths = useMemo(() => groupArchivedByMonth(archived, archiveQuery), [archived, archiveQuery])
@@ -1299,55 +1317,21 @@ export function TodoView({
     onMoveBeside?.(id, targetId, side)
   }
 
-  /** Open the inline subtask input under a row — no detail card needed. */
-  const openSubQuick = (id: string): void => {
-    setSubQuickId(id)
-    setSubDraft('')
-  }
-  /** Commit the inline draft: add it under the row and keep the input open
-   * for the next subtask; an empty draft just closes the input. */
-  const commitSubQuick = (id: string): void => {
-    const content = subDraft.trim()
-    if (content === '') {
-      setSubQuickId(null)
-      return
-    }
-    handlers.onAdd?.(content, id)
+  const openSubQuick = (id: string) => setSubQuickId(id)
+  const commitSubQuick = (id: string, content: string): void => {
+    if (!content) return setSubQuickId(null)
+    addTask(content, id)
     expandTask(id)
-    setSubDraft('')
   }
-  const cancelSubQuick = (): void => {
-    setSubQuickId(null)
-    setSubDraft('')
-  }
-
-  const toggleDetail = (id: string): void => {
-    setDetailId((current) => (current === id ? null : id))
-  }
-
-
-
-  /** Open a row for editing with its current text. */
-  const startEdit = (todo: Todo): void => {
-    setEditingId(todo.id)
-    setEditText(todo.content)
-  }
-
-  /** Commit the row under edit; a no-op when nothing changed or the text went empty. */
-  const commitEdit = (): void => {
-    if (editingId === null) return
-    const content = editText.trim()
-    const original = flattenTodos(todos).find((entry) => entry.todo.id === editingId)?.todo
-    if (content !== '' && original !== undefined && content !== original.content) {
-      onEdit?.(editingId, content)
-    }
+  const cancelSubQuick = () => setSubQuickId(null)
+  const toggleDetail = (id: string) => setDetailId(current => current === id ? null : id)
+  const startEdit = (todo: Todo) => setEditingId(todo.id)
+  const commitEdit = (todo: Todo, content: string): void => {
+    if (editingId !== todo.id) return
+    if (content && content !== todo.content) onEdit?.(todo.id, content)
     setEditingId(null)
   }
-
-  /** Cancel the row under edit, putting the original text back. */
-  const cancelEdit = (): void => {
-    setEditingId(null)
-  }
+  const cancelEdit = () => setEditingId(null)
 
   /** The ids of every task row on screen, in display order. */
   const visibleIds = (): string[] =>
@@ -1388,7 +1372,7 @@ export function TodoView({
         field?.select()
         return
       }
-      if (isTypingTarget(event.target) && !(event.target === draftInput.current && !draft && mod && event.key === 'z')) return
+      if (isTypingTarget(event.target) && !(event.target === draftInput.current && !draftInput.current?.value && mod && event.key === 'z')) return
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'z' && canUndo) {
         event.preventDefault()
         undo()
@@ -1516,49 +1500,31 @@ export function TodoView({
       ?.scrollIntoView({ block: 'nearest' })
   }, [selectedId, tree])
 
+  const actions = useRowActions<TaskActions>({
+    select: setSelectedId, toggle: toggleTask, add: addTask, armRemove, confirmRemove, startEdit, commitEdit,
+    cancelEdit, toggleOpen, expandTask, toggleDetail, startDrag, endDrag, dropUnder, dropBeside, openSubQuick,
+    commitSubQuick, cancelSubQuick, reveal, pick,
+  })
+  const checked = useMemo(() => picked && new Set(picked), [picked])
   if (onAdd === undefined) {
     return <div className="fl-empty">当前环境不支持 TODO，请在网页版使用。</div>
   }
 
-
+  // Resolve each row's flags here. Passing a shared Set or selected id to all
+  // descendants invalidates the whole forest on each selection or expansion.
+  const renderRow = (todo: Todo): React.ReactElement => {
+    const { id } = todo
+    const open = openIds.has(id)
+    return <TodoRow key={id} todo={todo} actions={actions} mode={mode} tree={tree} today={todayKey}
+      path={paths.get(id)} picked={checked?.has(id)} source={todo.source && source(todo)}
+      open={open} editing={editingId === id} detailOpen={detailId === id} selected={selectedId === id}
+      deleteArmedHere={deleteArmed === id} subQuickOpen={subQuickId === id}
+      dragId={dragId} dragSubtree={dragSubtree} onBatch={onBatch} onUpdate={onUpdate}
+      nested={tree && open && !!todo.children?.length &&
+        <ul className="fl-todo-children">{todo.children.map(renderRow)}</ul>} />
+  }
   const doneRows = (items: readonly Todo[]): React.ReactElement => (
-    <ul className="fl-todo-list">
-      {items.map((todo) => (
-        <TodoRow
-          options={options}
-          key={todo.id}
-          todo={todo}
-          editingId={editingId}
-          editText={editText}
-          onEditText={setEditText}
-          onStartEdit={startEdit}
-          onCommitEdit={commitEdit}
-          onCancelEdit={cancelEdit}
-          openIds={openIds}
-          detailId={detailId}
-          onToggleOpen={toggleOpen}
-          onExpand={expandTask}
-          onToggleDetail={toggleDetail}
-          selected={selectedId}
-          deleteArmed={deleteArmed}
-          onArmRemove={armRemove}
-          onConfirmRemove={confirmRemove}
-          dragId={dragId}
-          dragSubtree={dragSubtree}
-          onDragStart={startDrag}
-          onDragEnd={endDrag}
-          onDropUnder={dropUnder}
-          onDropBeside={dropBeside}
-          subQuickId={subQuickId}
-          subDraft={subDraft}
-          onSubDraftChange={setSubDraft}
-          onOpenSubQuick={openSubQuick}
-          onCommitSubQuick={commitSubQuick}
-          onCancelSubQuick={cancelSubQuick}
-          handlers={handlers}
-        />
-      ))}
-    </ul>
+    <ul className="fl-todo-list">{items.map(renderRow)}</ul>
   )
 
   /** One completed day with its date header. */
@@ -1715,108 +1681,9 @@ export function TodoView({
       </div>}
       {notice && <div className="fl-task-notice" role="status">{notice}
         <button type="button" className="fl-task-link" onClick={() => setNotice('')} aria-label="关闭提示">×</button></div>}
-      {!['trash','stats','done'].includes(mode) && !globalSearch && <>
-          <div className="fl-todo-add">
-            <span className="fl-todo-add-icon" aria-hidden="true">
-              ＋
-            </span>
-            <textarea ref={draftInput} rows={Math.min(6, draft.split('\n').length)} value={draft}
-              placeholder="添加任务，试试「明天下午3点 开会 P1」" aria-label="添加任务"
-              onChange={e => { setDraft(e.target.value); setNotice('') }}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitDraft() }
-              }}
-            />
-            <button type="button" className="fl-task-create" onClick={submitDraft} disabled={!preview.length}>添加</button>
-            {aiConfig !== undefined && onAddFields !== undefined ? (
-              <button
-                type="button"
-                className="fl-todo-ai-toggle"
-                title="把会议纪要粘贴给 AI,自动拆成任务"
-                onClick={() => setAiOpen(true)}
-              >
-                ✨ AI 拆分
-              </button>
-            ) : null}
-            {onAddFields ? (
-              <button
-                type="button"
-                className="fl-todo-detail-toggle"
-                aria-expanded={composeDetailOpen}
-                aria-controls="fl-todo-compose-detail"
-                onClick={() => setComposeDetailOpen((open) => !open)}
-              >
-                详情<span className="fl-todo-detail-caret" aria-hidden="true">{composeDetailOpen ? '▴' : '▾'}</span>
-              </button>
-            ) : null}
-          </div>
-
-          {onAddFields ? (
-            <>
-              <div className="fl-todo-quick" aria-label="快速设置">
-                <div className="fl-todo-quick-set">
-                  <button
-                    type="button"
-                    className="fl-todo-chip"
-                    data-active={first.plan === todayKey ? 'true' : undefined}
-                    onClick={() => toggleQuick({ plan: todayKey })}
-                  >
-                    今天
-                  </button>
-                  <button
-                    type="button"
-                    className="fl-todo-chip"
-                    data-active={first.plan === tomorrowKey ? 'true' : undefined}
-                    onClick={() => toggleQuick({ plan: tomorrowKey })}
-                  >
-                    明天
-                  </button>
-                </div>
-                <span className="fl-todo-quick-sep" aria-hidden="true" />
-                <div className="fl-todo-quick-set">
-                  {(['P1', 'P2', 'P3'] as const).map((priority) => (
-                    <button
-                      key={priority}
-                      type="button"
-                      className="fl-todo-chip fl-todo-chip-p"
-                      data-p={priority}
-                      data-active={first.priority === priority ? 'true' : undefined}
-                      onClick={() => toggleQuick({ priority })}
-                    >
-                      {priority}
-                    </button>
-                  ))}
-                </div>
-                <span className="fl-todo-quick-sep" aria-hidden="true" />
-                <span className="fl-todo-compose-hint">{quickHint || 'Shift + Enter 换行添加多项'}</span>
-              </div>
-              {draft.trim() && <div className="fl-task-preview">
-                <button type="button" className="fl-task-link" onClick={() => setSmart(!smart)}>{smart ? '取消识别，保留原文' : '恢复智能识别'}</button>
-                {preview.map((p, i) => <span key={i}>{p.content} · {[p.plan, p.time, p.due && '截止 ' + p.due, p.priority,
-                  p.repeat && repeatLabel(p.repeat)].filter(Boolean).join(' ') || '无日期'}</span>)}
-              </div>}
-
-              {composeDetailOpen ? (
-                <div className="fl-todo-compose-detail" id="fl-todo-compose-detail">
-                  <TaskFields value={first} today={todayKey} change={patch => setQuick(current => ({ ...current, ...patch }))} />
-                  <AutoTextarea
-                    value={quick.notes ?? ''}
-                    minHeight={140}
-                    placeholder="任务描述，支持与笔记相同的格式"
-                    ariaLabel="新任务的描述"
-                    onChange={(event) =>
-                      setQuick((current) => ({ ...current, notes: event.target.value }))
-                    }
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submitDraft()
-                      if (event.key === 'Escape') setComposeDetailOpen(false)
-                    }}
-                  />
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </>}
+      <TaskComposer hidden={['trash', 'stats', 'done'].includes(mode) || globalSearch} mode={mode}
+        todayKey={todayKey} calendarDay={calendarDay} draftInput={draftInput} setNotice={setNotice}
+        setAiOpen={setAiOpen} aiConfig={aiConfig} onAdd={onAdd} onAddFields={onAddFields} onBatch={onBatch} />
 
       {globalSearch ? (filtered.length ? doneRows([...openTasks, ...completed]) : <div className="fl-todo-empty">没有匹配的任务</div>)
         : mode === 'stats' ? <TaskStats tasks={filtered} today={todayKey} />

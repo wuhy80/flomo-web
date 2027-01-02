@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { acceptIndex, backlinks, compileMemoSearch, indexBody, needsIndex, outgoingLinks,
+import { acceptIndex, backlinks, compileMemoSearch, indexBody, memoHeadings, needsIndex, outgoingLinks,
   resolveLinkTarget, searchMemos, type Memo } from '../src/index.ts'
 
 const stamp = '2030-01-01T00:00:00.000Z'
@@ -30,6 +30,20 @@ describe('in-memory memo index', () => {
     for (const memo of memos) acceptIndex(memo, memo.content, indexBody(memo.content))
     assert.deepEqual(results(), first)
     assert.ok(memos.every(m => !needsIndex(m)))
+  })
+
+  it('shares heading completions with the worker without retaining obsolete titles', () => {
+    const memo = note('page', '## **标题** A\n\n~~~\n# code\n~~~\n\n## B')
+    const reply = indexBody(memo.content)
+    assert.deepEqual(reply.headings, ['标题 A', 'B'])
+    assert.deepEqual(memoHeadings(memo), reply.headings)
+    acceptIndex(memo, memo.content, reply)
+    assert.equal(memoHeadings(memo), reply.headings)
+    const old = memo.content
+    memo.content = '## C'
+    acceptIndex(memo, old, reply)
+    assert.deepEqual(memoHeadings(memo), ['C'])
+    assert.equal(memoHeadings(memo), memoHeadings(memo))
   })
 
   it('ignores a late reply and never uses indices for a different body', () => {

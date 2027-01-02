@@ -94,8 +94,17 @@ function unquote(line: string, depth: number) {
   return line.slice(at)
 }
 
-function readFence(lines: readonly string[], start: number) {
-  const line = lines[start]!
+function lineEnd(source: string, start: number) {
+  const end = source.indexOf('\n', start)
+  return end < 0 ? source.length : end
+}
+
+// The block parser uses row numbers. Completion and selection use character
+// offsets, so they can skip whole stretches of prose without splitting them.
+// In either unit end is the next line's start (one past the final newline).
+function readFence(lines: readonly string[] | string, start: number) {
+  const endOfLine = typeof lines === 'string' ? lineEnd(lines, start) : start
+  const line = typeof lines === 'string' ? lines.slice(start, endOfLine) : lines[start]!
   let depth = 0
   let at = 0
   while (line[at] === '>') {
@@ -104,13 +113,15 @@ function readFence(lines: readonly string[], start: number) {
   }
   const fence = codeFence(line.slice(at))
   if (!fence) return null
-  let end = start + 1
+  let end = endOfLine + 1
   let closed = fence.single !== undefined
-  while (!closed && end < lines.length) {
-    const next = unquote(lines[end]!, depth)
+  const limit = typeof lines === 'string' ? lines.length + 1 : lines.length
+  while (!closed && end < limit) {
+    const last = typeof lines === 'string' ? lineEnd(lines, end) : end
+    const next = unquote(typeof lines === 'string' ? lines.slice(end, last) : lines[end]!, depth)
     if (next === null) break
     closed = closesFence(next, fence.marker)
-    end++
+    end = last + 1
   }
   return { ...fence, start, end, closed, depth }
 }
@@ -123,20 +134,20 @@ function codeBlock(lines: readonly string[], fence: NonNullable<ReturnType<typeo
 
 /** Source offsets always refer to the original text, including quote prefixes. */
 function* fences(content: string) {
-  const lines = content.split('\n')
-  let offset = 0
-  for (let i = 0; i < lines.length;) {
-    const fence = readFence(lines, i)
-    const start = offset
-    const end = fence?.end ?? i + 1
-    while (i < end) offset += lines[i++]!.length + 1
-    if (fence) {
-      const opening = lines[fence.start]!
-      const closing = lines[end - 1]!
-      const inside = start + opening.indexOf(fence.marker) + Math.min(3, fence.marker.length)
-      const outside = fence.closed ? offset - 1 - closing.length + closing.trimEnd().length : offset
-      yield { start, end: offset - 1, inside, outside, depth: fence.depth }
+  const possible = /`{3}|~{3}|\$\$/g
+  for (let match; (match = possible.exec(content));) {
+    const start = content.lastIndexOf('\n', match.index) + 1
+    const fence = readFence(content, start)
+    if (!fence) {
+      possible.lastIndex = lineEnd(content, start) + 1
+      continue
     }
+    possible.lastIndex = fence.end
+    const end = fence.end - 1
+    const inside = match.index + Math.min(3, fence.marker.length)
+    const closing = content.slice(content.lastIndexOf('\n', end - 1) + 1, end)
+    const outside = fence.closed ? end - closing.length + closing.trimEnd().length : fence.end
+    yield { start, end, inside, outside, depth: fence.depth }
   }
 }
 
@@ -539,24 +550,27 @@ export function parseBlocks(content: string, sourceLines?: Map<Block, number>): 
  * @returns the prose lines joined by newlines.
  */
 export function proseText(content: string): string {
-  return parseBlocks(content)
-    .flatMap((block) => {
-      switch (block.type) {
-        case 'code':
-        case 'gallery':
-        case 'hr':
-          return []
-        case 'table':
-          return [block.head.join(' | '), ...block.rows.map((row) => row.join(' | '))]
-        case 'quote':
-          return quoteParts(block.text).flatMap(part => part.type === 'text' ? [part.text] : [])
-        case 'list':
-          return walkItems(block.items)
-        default:
-          return [block.text]
-      }
-    })
-    .join('\n')
+  return blockProse(parseBlocks(content))
+}
+
+/** The index also needs headings, so use the same parse for both. */
+export function blockProse(blocks: readonly Block[]): string {
+  return blocks.flatMap((block) => {
+    switch (block.type) {
+      case 'code':
+      case 'gallery':
+      case 'hr':
+        return []
+      case 'table':
+        return [block.head.join(' | '), ...block.rows.map((row) => row.join(' | '))]
+      case 'quote':
+        return quoteParts(block.text).flatMap(part => part.type === 'text' ? [part.text] : [])
+      case 'list':
+        return walkItems(block.items)
+      default:
+        return [block.text]
+    }
+  }).join('\n')
 }
 
 /** Flatten a (possibly nested) list's items into their text lines. */
@@ -583,6 +597,10 @@ export function isInsideFence(content: string, offset: number): boolean {
 /** Number of enclosing quote markers, or null outside literal content. */
 export function fenceDepthAt(content: string, offset: number) {
   const clamped = Math.max(0, Math.min(offset, content.length))
+  // Most edits contain no possible opener before the caret. Avoid allocating
+  // a string per line in that case. The parser still decides actual fences.
+  if (content.lastIndexOf('```', clamped) < 0 && content.lastIndexOf('~~~', clamped) < 0 &&
+      content.lastIndexOf('$$', clamped) < 0) return null
   // Include the entire caret line: a suffix may invalidate a closing marker.
   const after = content.indexOf('\n', clamped)
   for (const { inside, outside, depth } of fences(after < 0 ? content : content.slice(0, after))) {

@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { protectMatches, protectedSourceSpans, type DocumentHit, type SourceRange } from './markdown-document.ts'
+import { protectMatches, protectedSourceSpans, type SourceRange } from './markdown-document.ts'
 import { matchSource, replaceMatches, searchPattern, type Matches, type SearchRequest } from './document-search.ts'
+import { useFindHighlights } from './useFindHighlights.ts'
 
 function useMatches(request: SearchRequest) {
   const [received, update] = useState<{ request: SearchRequest; result: Matches }>()
@@ -20,69 +21,6 @@ function useMatches(request: SearchRequest) {
       : matchSource(request)
     return { hits: protectMatches(result?.ranges ?? [], protectedSpans), pending: !result, error: result?.error }
   }, [request, received, protectedSpans])
-}
-
-/** Textareas have no styleable text nodes. Mirror the source by geometry
- * alone; the real field owns selection, keyboard input, undo and clipboard.
- * Keep the focused search input visible by scrolling only its sibling field. */
-function useHighlights(field: RefObject<HTMLTextAreaElement>, hits: DocumentHit[], index: number) {
-  const layerRef = useRef<HTMLDivElement>()
-  // Bound DOM size on one-letter queries. Advancing to another hit within
-  // this page only changes the active mark, without rebuilding the mirror.
-  const from = Math.floor(Math.max(index, 0) / 500) * 500
-  useLayoutEffect(() => {
-    const el = field.current
-    const parent = el?.closest<HTMLElement>('.fl-md-source')
-    if (!el || !parent || !hits.length || el.closest('.fl-md-live')) return
-    const layer = document.createElement('div')
-    layerRef.current = layer
-    layer.setAttribute('aria-hidden', 'true')
-    layer.dataset.findHighlights = ''
-    const align = () => {
-      const style = getComputedStyle(el)
-      Object.assign(layer.style, {
-        top: el.offsetTop + el.clientTop + 'px', left: el.offsetLeft + el.clientLeft + 'px',
-        width: el.clientWidth + 'px', height: el.clientHeight + 'px', padding: style.padding,
-        font: style.font, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing,
-        tabSize: style.tabSize, wordBreak: style.wordBreak, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
-      })
-    }
-    const follow = () => { layer.scrollTop = el.scrollTop; layer.scrollLeft = el.scrollLeft }
-    let start = 0
-    const text = el.value
-    for (const hit of hits.slice(from, from + 500)) {
-      const mark = document.createElement('mark')
-      mark.textContent = text.slice(hit.at, hit.end)
-      layer.append(text.slice(start, hit.at), mark)
-      start = hit.end
-    }
-    layer.append(text.slice(start), '\u200b')
-    parent.append(layer)
-    align()
-    follow()
-    const resize = new ResizeObserver(() => { align(); follow() })
-    resize.observe(el)
-    el.addEventListener('scroll', follow)
-    return () => {
-      resize.disconnect()
-      el.removeEventListener('scroll', follow)
-      layerRef.current = undefined
-      layer.remove()
-    }
-  }, [field, hits, from])
-  useLayoutEffect(() => {
-    const el = field.current
-    const layer = layerRef.current
-    const selected = layer?.children[index - from]
-    if (!el || !layer || !(selected instanceof HTMLElement)) return
-    layer.querySelector('[data-current]')?.removeAttribute('data-current')
-    selected.dataset.current = ''
-    const top = selected.offsetTop
-    if (top < el.scrollTop || top + selected.offsetHeight > el.scrollTop + el.clientHeight) {
-      el.scrollTop = Math.max(0, top - el.clientHeight / 3)
-      layer.scrollTop = el.scrollTop
-    }
-  }, [field, hits, index, from])
 }
 
 export function MarkdownFind({ field, value, initial, replace, close, jump, commit }: {
@@ -120,7 +58,7 @@ export function MarkdownFind({ field, value, initial, replace, close, jump, comm
   const i = Math.min(index, hits.length - 1)
   const hit = hits[i]
   const editable = useMemo(() => hits.filter(h => h.editable), [hits])
-  useHighlights(field, hits, i)
+  useFindHighlights(field, hits, i)
   const reset = () => {
     following.current = undefined
     setIndex(0)

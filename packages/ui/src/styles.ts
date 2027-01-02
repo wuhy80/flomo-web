@@ -1827,6 +1827,11 @@ del { color: var(--flomo-text-faint); }
 }
 .fl-md-preview > :first-child { margin-top: 0; }
 .fl-md-preview > :last-child { margin-bottom: 0; }
+/* Let the browser skip layout and paint for distant text. Keep media,
+   interactive controls and link targets available at their exact positions. */
+.fl-md-preview[data-long=true] > .fl-para:not(:has(*)) {
+  content-visibility: auto; contain-intrinsic-block-size: auto 2lh;
+}
 .fl-root .fl-command-panel {
   padding: 0; width: min(470px, 94vw); color: var(--flomo-text); background: var(--flomo-bg);
   font: 14px/1.5 var(--flomo-font); margin: auto; border: 1px solid var(--flomo-border);

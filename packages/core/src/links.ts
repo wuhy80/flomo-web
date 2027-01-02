@@ -22,9 +22,9 @@
  */
 
 import { insideInlineSpan, parseBlocks, type Block } from './blocks.ts'
-import { tokenizeInline, type InlineToken } from './inline.ts'
-import { linkProse, memoLinks } from './memo-index.ts'
-export { parseLinks } from './memo-index.ts'
+import { tokenizeInline } from './inline.ts'
+import { headingLabel, linkProse, memoHeadings, memoLinks } from './memo-index.ts'
+export { headingLabel, parseLinks, wikiHeadings } from './memo-index.ts'
 import { outlineText } from './outline.ts'
 import { hasTag } from './tags.ts'
 import type { Memo } from './types.ts'
@@ -35,17 +35,6 @@ export function wikiDestination(target: string) {
   const at = name.indexOf('#')
   if (at <= 0 || !name.slice(at + 1).trim()) return { topic: name }
   return { topic: name.slice(0, at).trim(), heading: name.slice(at + 1).trim() }
-}
-
-/** Match rendered headings, including emphasis, without interpreting code samples as headings. */
-export function headingLabel(source: string) {
-  const label = (tokens: InlineToken[]): string => tokens.map(t =>
-    t.children ? label(t.children) : t.type === 'tag' ? '#' + t.value : t.alias ?? t.value).join('')
-  return label(tokenizeInline(source)).trim()
-}
-
-export function wikiHeadings(content: string): string[] {
-  return parseBlocks(content).flatMap(b => b.type === 'heading' ? [headingLabel(b.text)] : [])
 }
 
 /** Anchors belong to individual lines of ordinary paragraphs only. */
@@ -116,7 +105,7 @@ export function matchesLinkTarget(memo: Memo, target: string): boolean {
   } else if (!hasTag(memo, topic) && !linkProse(memo).includes(topic.toLocaleLowerCase())) return false
   if (!heading) return true
   if (heading.startsWith('^')) return blockMatch(memo.content, heading).length > 0
-  return wikiHeadings(memo.content).some(h => equal(h, heading))
+  return memoHeadings(memo).some(h => equal(h, heading))
 }
 
 /**

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { calloutHeader, parseBlocks, parseTags, stringifyTable } from '@flomo/core'
+import { acceptIndex, calloutHeader, indexBody, parseBlocks, parseTags, stringifyTable } from '@flomo/core'
 import { imageRowKeys, liveCaret, liveInline, liveRange, liveRows } from '../src/markdown-live.ts'
 import { tableCell } from '../src/markdown-document.ts'
 import { selectionPair } from '../src/format-tools.ts'
@@ -103,6 +103,11 @@ describe('wiki completion', () => {
   it('suggests matching headings until the alias begins', () => {
     const memo = { id: '1', content: '# 项目\n## **阶段一**\n## 预算', createdAt: '', updatedAt: '', tags: [] }
     assert.deepEqual(suggestWiki('项目#阶', [], [memo]).map(o => o.text), ['[[项目#阶段一]]'])
+    const unrelated = { ...memo, id: '2', content: '# 无关\n## 阶段二' }
+    const literal = { ...memo, id: '3', content: '项目\n\n~~~\n## 阶段三\n~~~' }
+    const memos = [unrelated, literal, memo]
+    for (const note of memos) acceptIndex(note, note.content, indexBody(note.content))
+    assert.deepEqual(suggestWiki('项目#阶', [], memos).map(o => o.text), ['[[项目#阶段一]]'])
     assert.deepEqual(suggestWiki('项目#阶段一|', [], [memo]), [])
   })
   it('replaces only the fragment and consumes existing closing brackets', () => {

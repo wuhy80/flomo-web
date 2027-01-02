@@ -1,4 +1,4 @@
-import { dayOf, hasTag, insideInlineSpan, isInsideFence, matchesLinkTarget, wikiHeadings, wikiParagraphs, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
+import { dayOf, hasTag, insideInlineSpan, isInsideFence, matchesLinkTarget, memoHeadings, needsIndex, wikiParagraphs, outlineText, parseLinks, proseText, suggestTags, tokenizeInline } from '@flomo/core'
 import type { Memo, TagStat } from '@flomo/core'
 
 export function wikiFragment(value: string, caret: number) {
@@ -90,8 +90,12 @@ export function suggestWiki(query: string, tags: readonly TagStat[], memos: read
         }
         continue
       }
-      if (!/^ {0,3}#{1,6}\s/m.test(memo.content) || !matchesLinkTarget(memo, topic)) continue
-      for (const title of wikiHeadings(memo.content)) add(topic + '#' + title, '标题')
+      // Avoid parsing unrelated notes before the worker has warmed the index.
+      // Once indexed, an empty heading list is enough to skip the entire note.
+      const headings = needsIndex(memo) ? undefined : memoHeadings(memo)
+      if (headings ? !headings.length : !/^ {0,3}#{1,6}\s/m.test(memo.content)) continue
+      if (!matchesLinkTarget(memo, topic)) continue
+      for (const title of headings ?? memoHeadings(memo)) add(topic + '#' + title, '标题')
     }
     return [...options.values()]
   }

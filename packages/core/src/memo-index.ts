@@ -1,4 +1,4 @@
-import { proseText } from './blocks.ts'
+import { blockProse, parseBlocks, proseText, type Block } from './blocks.ts'
 import { flattenTokens, markupOf, tokenizeInline, type InlineToken } from './inline.ts'
 import { outlineText } from './outline.ts'
 import type { Memo } from './types.ts'
@@ -7,6 +7,7 @@ export interface IndexedBody {
   search: string
   prose: string
   links: string[]
+  headings?: string[]
 }
 
 type Cached = Partial<IndexedBody> & { content: string }
@@ -33,10 +34,32 @@ function targets(tokens: InlineToken[]): string[] {
   return [...seen]
 }
 
+/** Match rendered headings including emphasis, ignoring headings inside code. */
+export function headingLabel(source: string) {
+  const label = (tokens: InlineToken[]): string => tokens.map(t =>
+    t.children ? label(t.children) : t.type === 'tag' ? '#' + t.value : t.alias ?? t.value).join('')
+  return label(tokenizeInline(source)).trim()
+}
+
+function titles(blocks: Block[]) {
+  const result: string[] = []
+  for (const block of blocks) if (block.type === 'heading') result.push(headingLabel(block.text))
+  return result
+}
+
+export function wikiHeadings(content: string) {
+  return titles(parseBlocks(content))
+}
+
+export function memoHeadings(memo: Memo): readonly string[] {
+  return entry(memo).headings ??= wikiHeadings(memo.content)
+}
+
 /** Use identical normalization and Markdown semantics with and without a worker. */
 export function indexBody(content: string): IndexedBody {
-  const tokens = tokenizeInline(proseText(content))
-  return { search: normalize(content), prose: prose(tokens).toLocaleLowerCase(), links: targets(tokens) }
+  const blocks = parseBlocks(content)
+  const tokens = tokenizeInline(blockProse(blocks))
+  return { search: normalize(content), prose: prose(tokens).toLocaleLowerCase(), links: targets(tokens), headings: titles(blocks) }
 }
 
 export function needsIndex(memo: Memo) {
