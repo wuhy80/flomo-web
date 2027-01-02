@@ -6,15 +6,48 @@
 const BUILD = null
 const scope = new URL(self.registration.scope)
 const prefix = 'flomo-shell:' + scope.pathname + ':'
-const cacheName = prefix + BUILD.version
+// Hashed URLs identify immutable files. Sharing one cache avoids copying large
+// optional chunks (e.g. diagram rendering) with every release.
+const cacheName = prefix + 'assets'
 const assetUrl = path => new URL(path, scope).href
+const activeManifest = assetUrl('.installed-assets')
+const immutable = path => /^assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?)$/.test(path)
+const files = BUILD.files.map(assetUrl)
+const current = new Set(files)
+
+// Upgrade from a per-release cache. Only this registration's hashed files can
+// be carried forward. Keep the old cache intact until activation succeeds.
+async function migrate(cache, legacy, required) {
+  const previous = []
+  for (const name of legacy) {
+    const old = await caches.open(name)
+    for (const request of await old.keys()) {
+      const url = new URL(request.url)
+      if (url.search || !url.href.startsWith(scope.href) || !immutable(url.href.slice(scope.href.length))) continue
+      if (required && !required.includes(url.href)) continue
+      previous.push(url.href)
+      if (await cache.match(request)) continue
+      const saved = await old.match(request)
+      if (saved?.ok) await cache.put(request, saved)
+    }
+  }
+  return previous
+}
+
+async function legacyNames() {
+  return (await caches.keys()).filter(name => name.startsWith(prefix) && name !== cacheName)
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName)
-    // addAll commits atomically. A missing file or full disk leaves the
-    // previous worker in control, including on a slow or interrupted deploy.
-    await cache.addAll(BUILD.assets.map(assetUrl))
+    // Reuse the previous shell's exact hashes. addAll atomically installs the
+    // missing dependencies. No pruning or change to navigation before success.
+    const urls = BUILD.assets.map(assetUrl)
+    if (!await cache.match(activeManifest)) await migrate(cache, await legacyNames(), urls)
+    const hits = await Promise.all(urls.map(url => cache.match(url)))
+    const missing = urls.filter((_, i) => !hits[i]?.ok)
+    if (missing.length) await cache.addAll(missing)
     await self.skipWaiting()
   })())
 })
@@ -22,14 +55,25 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     await self.clients.claim()
-    const names = await caches.keys()
-    await Promise.all(names.filter(name =>
-      (name.startsWith(prefix) && name !== cacheName) || /^flomo-shell-v[12]$/.test(name)
-    ).map(name => caches.delete(name)))
+    try {
+      const cache = await caches.open(cacheName)
+      const prior = await cache.match(activeManifest)
+      const legacy = await legacyNames()
+      const previous = prior ? await prior.json() : await migrate(cache, legacy)
+      // A document that is still open may request an old chunk after claim().
+      // Retain the previous build as well as every valid lazy chunk of this one.
+      const keep = new Set([...files, ...previous, activeManifest])
+      await cache.put(activeManifest, new Response(JSON.stringify(files)))
+      for (const request of await cache.keys()) {
+        if (!keep.has(request.url)) await cache.delete(request)
+      }
+      const old = (await caches.keys()).filter(name => /^flomo-shell-v[12]$/.test(name))
+      await Promise.all([...legacy, ...old].map(name => caches.delete(name)))
+    } catch { /* Cleanup can wait until the next release if storage is busy. */ }
   })())
 })
 
-async function cachedAsset(request) {
+async function cachedAsset(request, hashed) {
   let cache
   try {
     cache = await caches.open(cacheName)
@@ -38,7 +82,7 @@ async function cachedAsset(request) {
   } catch { /* Storage unavailable. Try the online file. */ }
 
   const response = await fetch(request)
-  if (response.ok && cache) {
+  if (response.ok && cache && (!hashed || current.has(request.url))) {
     try { await cache.put(request, response.clone()) } catch { /* Best effort for lazy chunks. */ }
   }
   return response
@@ -59,8 +103,9 @@ self.addEventListener('fetch', event => {
     return
   }
   if (url.search) return
-  if (/^assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?)$/.test(path) ||
+  const hashed = immutable(path)
+  if (hashed ||
       path === 'manifest.webmanifest' || path === 'favicon-32.png' || path === 'apple-touch-icon.png') {
-    event.respondWith(cachedAsset(request))
+    event.respondWith(cachedAsset(request, hashed))
   }
 })

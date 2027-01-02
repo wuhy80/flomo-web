@@ -123,10 +123,10 @@ const wrapPlugin = {
 const minifyStylesPlugin = watch ? undefined : {
   name: 'flomo-minify-styles',
   setup(build) {
-    const stylesheet = resolve(here, '../ui/src/styles.ts').replace(/\\/g, '/')
+    const root = resolve(here, '../ui/src').replace(/\\/g, '/') + '/'
     const minify = cssMinifier(esbuild)
-    build.onLoad({ filter: /[/\\]ui[/\\]src[/\\]styles\.ts$/ }, async ({ path }) => {
-      if (path.replace(/\\/g, '/') !== stylesheet) return null
+    build.onLoad({ filter: /[/\\]ui[/\\]src[/\\](?:styles|[\w-]+-style)\.ts$/ }, async ({ path }) => {
+      if (!path.replace(/\\/g, '/').startsWith(root)) return null
       return { contents: await minifyStyles(await readFile(path, 'utf8'), minify), loader: 'ts' }
     })
   },

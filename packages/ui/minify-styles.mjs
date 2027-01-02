@@ -1,5 +1,5 @@
 /**
- * Minify the stylesheet that `packages/ui/src/styles.ts` carries, at build time.
+ * Minify the stylesheet and its imported style modules at build time.
  *
  * The stylesheet ships as a template literal inside a TypeScript module — a
  * deliberate choice, see README, "一个刻意的设计" — and that means the CSS
@@ -20,7 +20,7 @@
  * @module minify-styles
  */
 
-const OPENER = 'export const FLOMO_CSS = `'
+const sheet = /^export const [A-Z][A-Z_]*_CSS = `/m
 
 /**
  * The module source with its stylesheet minified.
@@ -29,22 +29,23 @@ const OPENER = 'export const FLOMO_CSS = `'
  * @returns {Promise<string>} the module source, changed or not.
  */
 export async function minifyStyles(source, minify) {
-  const start = source.indexOf(OPENER)
-  if (start < 0) return source
+  const opener = sheet.exec(source)
+  if (!opener) return source
+  const start = opener.index + opener[0].length
   const end = source.indexOf('\n`', start)
   if (end < 0) return source
-  const literal = source.slice(start + OPENER.length, end)
+  const literal = source.slice(start, end)
   // An interpolation is code, not CSS. It would have to be evaluated to be
   // minified, and that is not this helper's job. The stylesheet test pins
   // that there is none, so this is a guard, not a path.
-  if (literal.includes('${')) return source
+  if (literal.includes('${') || literal.includes('`')) return source
   // Evaluated as the template literal it is, so escape sequences come out the
   // way the browser would read them rather than the way the file spells them.
   const css = new Function(`return \`${literal}\``)()
   const minified = await minify(css)
   if (typeof minified !== 'string' || minified.length === 0) return source
   // JSON escaping is exactly the escaping a JavaScript string literal needs.
-  return `${source.slice(0, start)}export const FLOMO_CSS = ${JSON.stringify(minified)}${source.slice(end + 2)}`
+  return source.slice(0, start - 1) + JSON.stringify(minified) + source.slice(end + 2)
 }
 
 /**

@@ -36,13 +36,13 @@ function offlineShell(): Plugin {
         readFile(join(dir, 'index.html'), 'utf8'),
         readFile(fileURLToPath(new URL('./public/sw.js', import.meta.url)), 'utf8'),
       ])
-      const assets = [...html.matchAll(/(?:src|href)="(\.\/assets\/[^"]+\.(?:js|css))"/g)].map(m => m[1]!)
-      for (const file of Object.keys(bundle)) {
-        if (/\/memo-index\.worker-[^/]+\.js$/.test(file)) assets.push('./' + file)
-      }
+      const files = Object.keys(bundle)
+        .filter(file => /^assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?)$/.test(file))
+        .sort().map(file => './' + file)
+      const assets = files.filter(file => html.includes('"' + file + '"') || file.startsWith('./assets/memo-index.worker-'))
       if (!assets.length || !template.includes('const BUILD = null')) throw new Error('Invalid app shell')
-      const version = createHash('sha256').update(html).digest('hex').slice(0, 16)
-      const build = JSON.stringify({ version, assets, html })
+      const version = createHash('sha256').update(html).update(JSON.stringify(files)).digest('hex').slice(0, 16)
+      const build = JSON.stringify({ version, assets, files, html })
       await writeFile(worker, template.replace('const BUILD = null', () => 'const BUILD = ' + build))
     },
   }
@@ -52,14 +52,15 @@ function offlineShell(): Plugin {
  * so no CSS pipeline ever sees it and it ships with its comments and indentation.
  * In the production build, minify it in place; the source file stays as it is. */
 function minifiedStyles(): Plugin {
-  const stylesheet = fileURLToPath(new URL('../ui/src/styles.ts', import.meta.url)).replace(/\\/g, '/')
+  const root = fileURLToPath(new URL('../ui/src/', import.meta.url)).replace(/\\/g, '/')
   const minify = cssMinifier({ build: esbuildBuild })
   return {
     name: 'flomo-minify-styles',
     apply: 'build',
     enforce: 'pre',
     async transform(code, id) {
-      if (id.replace(/\\/g, '/').split('?')[0] !== stylesheet) return null
+      const path = id.replace(/\\/g, '/').split('?')[0]!
+      if (!path.startsWith(root) || !/^(?:styles|[\w-]+-style)\.ts$/.test(path.slice(root.length))) return null
       return { code: await minifyStyles(code, minify), map: null }
     },
   }
@@ -80,7 +81,21 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    sourcemap: true,
+    sourcemap: 'hidden',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react'
+          if (id.includes('/packages/core/src/')) return 'core'
+          if (/\/packages\/ui\/src\/(?:styles|[\w-]+-style)\.ts$/.test(id)) return 'styles'
+          // These readers and utilities are used both on the first screen and in
+          // lazy views. Importing them from the entry would invalidate those
+          // views every time e.g. the release log or the editor changes.
+          if (/\/packages\/ui\/src\/(?:MarkdownBody|OutlineView|EditorSafety|Heatmap|AiPreferences|editor-drafts|views|feed-pages|download|table-grid|table-data|image-attach|textarea-edit|shortcuts|diary-review|ai-insights|archive|useRowActions)\.tsx?$/.test(id)) return 'shared'
+          return undefined
+        },
+      },
+    },
     target: 'es2022',
   },
   server: {

@@ -69,7 +69,7 @@ async function usedClasses(): Promise<Map<string, string[]>> {
   for (const dir of consumerDirs) {
     let files: string[]
     try {
-      files = (await readdir(dir)).filter((name) => name.endsWith('.tsx'))
+      files = (await readdir(dir)).filter((name) => /\.tsx?$/.test(name))
     } catch {
       // A missing consumer directory means this test is not checking what it
       // claims to, which is worse than a failure.
@@ -78,7 +78,10 @@ async function usedClasses(): Promise<Map<string, string[]>> {
     scanned.push(`${dir} (${files.length})`)
 
     for (const file of files) {
-      const text = await readFile(join(dir, file), 'utf8')
+      // Ignore definitions in style modules and in mixed files such as
+      // memo-export.ts. A CSS selector cannot count as its own consumer.
+      const text = (await readFile(join(dir, file), 'utf8'))
+        .replace(/const \w+_CSS\s*=\s*`[^`]*`/g, '')
       for (const match of text.matchAll(/\bfl-[a-z0-9-]+/g)) {
         const name = match[0]
         const owners = uses.get(name) ?? []

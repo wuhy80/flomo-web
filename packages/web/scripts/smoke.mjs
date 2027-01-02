@@ -214,8 +214,21 @@ try {
 
   const build = JSON.parse(/^const BUILD = (.+)$/m.exec(swSource)?.[1] ?? 'null')
   const shell = build?.assets ?? []
+  const files = build?.files ?? []
   check(build?.html === html, 'the worker serves this exact build of index.html')
   check(shell.length > 0 && shell.includes(entry), 'the worker precaches the app entry')
+  check(files.length > shell.length && shell.every(name => files.includes(name)) &&
+    files.every(name => /^\.\/assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?)$/.test(name)),
+  'the worker tracks hashed shell and lazy assets without source maps')
+  check(shell.some(name => name.startsWith('./assets/react-')), 'React can be reused when the entry changes')
+  check(files.some(name => name.startsWith('./assets/TodoView-') && !shell.includes(name)), 'the planner loads on demand')
+  const lazy = files.filter(name => name.endsWith('.js') && !shell.includes(name))
+  const tiedToEntry = []
+  for (const name of lazy) {
+    const code = await readFile(join(dist, name), 'utf8')
+    if (entry && code.includes(entry.split('/').pop())) tiedToEntry.push(name)
+  }
+  check(!tiedToEntry.length, 'lazy chunks do not import the application entry', tiedToEntry.join(', '))
   for (const url of refs.filter(ref => /\.(js|css)$/.test(ref))) {
     check(shell.includes(url), `startup dependency is available offline: ${url}`)
   }

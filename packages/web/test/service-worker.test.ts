@@ -27,8 +27,9 @@ const build = {
   version: 'demo',
   html: '<html><script type="module" src="./assets/index-abc12345.js"></script></html>',
   assets: ['./assets/index-abc12345.js', './assets/main-abcdef12.css'],
+  files: ['./assets/index-abc12345.js', './assets/main-abcdef12.css', './assets/lazy-abc12345.js'],
 }
-const cacheName = 'flomo-shell:/flomo-web/:demo'
+const cacheName = 'flomo-shell:/flomo-web/:assets'
 
 /** The subset of `Request` the worker reads. */
 interface FakeRequest {
@@ -75,8 +76,16 @@ class FakeCache {
    * @param request - the request to key on.
    * @param response - the response to store.
    */
-  async put(request: FakeRequest, response: Response): Promise<void> {
-    this.entries.set(request.url, response)
+  async put(request: FakeRequest | string, response: Response): Promise<void> {
+    this.entries.set(typeof request === 'string' ? request : request.url, response)
+  }
+
+  async keys() {
+    return [...this.entries.keys()].map(url => makeRequest(url))
+  }
+
+  async delete(request: FakeRequest) {
+    return this.entries.delete(request.url)
   }
 
   /**
@@ -90,7 +99,7 @@ class FakeCache {
   ): Promise<Response | undefined> {
     const key = typeof request === 'string' ? request : request.url
     const exact = this.entries.get(key)
-    if (exact !== undefined) return exact
+    if (exact !== undefined) return exact.clone()
     if (options?.ignoreSearch === true) {
       const base = key.split('?')[0]
       for (const [stored, response] of this.entries) {
@@ -114,10 +123,10 @@ interface Worker {
  * @param doFetch - the fetch implementation the worker will see.
  * @returns handles for driving and inspecting it.
  */
-async function loadWorker(doFetch: (input: unknown) => Promise<Response>): Promise<Worker> {
-  const source = (await readFile(swPath, 'utf8')).replace('const BUILD = null', 'const BUILD = ' + JSON.stringify(build))
+async function loadWorker(doFetch: (input: unknown) => Promise<Response>, release = build,
+  stores = new Map<string, FakeCache>()): Promise<Worker> {
+  const source = (await readFile(swPath, 'utf8')).replace('const BUILD = null', 'const BUILD = ' + JSON.stringify(release))
   const handlers = new Map<string, (event: never) => void>()
-  const stores = new Map<string, FakeCache>()
   let skipped = false
   let claimed = false
 
@@ -263,6 +272,48 @@ describe('service worker', () => {
       [...worker.stores.keys()],
       [cacheName, 'flomo-shell:/other/:old', 'some-other-app'],
     )
+  })
+
+  it('reuses unchanged files, preserves old pages and retires obsolete chunks after another release', async () => {
+    const net = controllableFetch()
+    const old = await loadWorker(net.impl)
+    await lifecycle(old, 'install')
+    await lifecycle(old, 'activate')
+    const lazy = scope + 'assets/lazy-abc12345.js'
+    const entry = scope + 'assets/index-abc12345.js'
+    await dispatch(old, makeRequest(lazy))
+    net.calls.length = 0
+    const changed = './assets/index-changed1.js'
+    const next = { ...build, version: 'next', assets: [changed, build.assets[1]!], files: [changed, ...build.files.slice(1)] }
+    const second = await loadWorker(net.impl, next, old.stores)
+    await lifecycle(second, 'install')
+    await lifecycle(second, 'activate')
+    assert.deepEqual(net.calls, [new URL(changed, scope).href])
+    net.online(false)
+    assert.equal(await (await dispatch(second, makeRequest(entry)))?.text(), 'body:' + entry)
+    assert.equal(await (await dispatch(second, makeRequest(lazy)))?.text(), 'body:' + lazy)
+    const third = await loadWorker(net.impl, { ...next, version: 'third' }, old.stores)
+    await lifecycle(third, 'install')
+    await lifecycle(third, 'activate')
+    assert.ok(!old.stores.get(cacheName)?.entries.has(entry))
+    assert.equal(await (await dispatch(third, makeRequest(lazy)))?.text(), 'body:' + lazy)
+    assert.equal(net.calls.length, 1)
+  })
+
+  it('migrates the previous per-release cache without importing unrelated files', async () => {
+    const net = controllableFetch()
+    const worker = await loadWorker(net.impl)
+    const old = new FakeCache(net.impl)
+    worker.stores.set('flomo-shell:/flomo-web/:old', old)
+    const lazy = scope + 'assets/lazy-abc12345.js'
+    const other = ORIGIN + '/other/assets/test-abc12345.js'
+    await old.addAll([lazy, other, scope + 'manifest.webmanifest', ...build.assets.map(path => new URL(path, scope).href)])
+    net.online(false)
+    await lifecycle(worker, 'install')
+    await lifecycle(worker, 'activate')
+    assert.equal(await (await dispatch(worker, makeRequest(lazy)))?.text(), 'body:' + lazy)
+    assert.ok(!worker.stores.get(cacheName)?.entries.has(other))
+    assert.ok(!worker.stores.get(cacheName)?.entries.has(scope + 'manifest.webmanifest'))
   })
 
   it('loads navigation and entry locally without starting a network request', async () => {
