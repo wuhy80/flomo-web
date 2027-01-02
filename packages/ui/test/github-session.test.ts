@@ -316,6 +316,160 @@ async function unlockedSession(
 /** Wait for a debounce window to elapse. */
 const settle = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
+describe('private COS attachments', () => {
+  const config = { bucket: 'flomo-1234567890', region: 'ap-guangzhou', prefix: 'flomo', secretId: 'TESTID', secretKey: 'fixture-secret' }
+  const image = new TextEncoder().encode('fixture-private-picture')
+  const writer = () => {
+    const files = new Map<string, Uint8Array>()
+    return { files, signal: new AbortController().signal, progress() {},
+      write(path: string, bytes: Uint8Array) { files.set(path, bytes) } }
+  }
+  const noop = () => {}
+
+  async function setup() {
+    const area = new MemoryCacheArea()
+    const { api, session } = await unlockedSession(60_000, area)
+    const objects = new Map<string, Uint8Array>()
+    const state = { corrupt: false, anonymous: false, offline: false }
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (!url.host.endsWith('.myqcloud.com')) return api.fetch(input, init)
+      if (state.offline) throw new TypeError('fetch failed')
+      if (!new Headers(init?.headers).has('authorization')) return new Response(null, { status: state.anonymous ? 200 : 403 })
+      if (init?.method === 'PUT') {
+        objects.set(url.href, new Uint8Array(init.body as Uint8Array))
+        return new Response()
+      }
+      if (state.corrupt && url.href.endsWith('.jpg')) return new Response('truncated')
+      const bytes = objects.get(url.href)
+      return bytes ? new Response(new Uint8Array(bytes)) : new Response(null, { status: 404 })
+    }
+    return { api, session, area, state, objects }
+  }
+
+  it('encrypts local settings, restores on unlock, pauses uploads and preserves the working bucket on failed changes', async () => {
+    const { api, session, area, objects, state } = await setup()
+    state.anonymous = true
+    await assert.rejects(session.configureCos(config), /公开/)
+    assert.equal(Boolean(session.cosLocation), false)
+    state.anonymous = false
+    await session.configureCos(config)
+    const ref = await session.addImage(image, 'image/jpeg')
+    assert.match(ref, /^r2\//)
+    session.add('![photo](' + ref + ')')
+    await session.save()
+    const payload = [...objects.entries()].find(([url]) => url.endsWith('.jpg'))![1]
+    assert.ok(JSON.parse(new TextDecoder().decode(payload)).ct)
+    assert.equal(api.writes.some(path => path.startsWith('media/')), false)
+    for (const text of [...area.keys().map(key => area.getItem(key)!), ...[...api.files.values()].map(atob),
+      JSON.stringify(session.getSnapshot()), new TextDecoder().decode(payload)]) {
+      assert.doesNotMatch(text, /fixture-secret|fixture-private-picture|TESTID/)
+    }
+    assert.ok(area.keys().some(key => key.endsWith('pref:cos-v1')))
+    await session.lock()
+    assert.equal(Boolean(session.cosLocation), false)
+    await session.unlock('pw')
+    assert.deepEqual(session.cosLocation, { bucket: config.bucket, region: config.region, prefix: 'flomo/', upload: true })
+    await assert.rejects(session.configureCos({ ...config, prefix: 'other' }), /原桶/)
+    assert.equal(session.cosLocation?.prefix, 'flomo/')
+    await session.configureCos('pause')
+    assert.equal(session.cosLocation?.upload, false)
+    const repoRef = await session.addImage(image, 'image/jpeg')
+    assert.doesNotMatch(repoRef, /^r2\//)
+    assert.deepEqual((await session.readImage(ref)).bytes, image)
+    await session.configureCos('resume')
+    assert.equal(session.cosLocation?.upload, true)
+    await session.configureCos(null)
+    assert.equal(Boolean(session.cosLocation), false)
+    assert.ok(!area.keys().some(key => key.endsWith('pref:cos-v1')))
+    assert.equal(objects.size, 3)
+  })
+
+  it('requires local encrypted storage and leaves routing unchanged if the write fails', async () => {
+    const { session, area } = await setup()
+    area.setItem = () => { throw Error('quota') }
+    await assert.rejects(session.configureCos(config), /加密配置/)
+    assert.equal(Boolean(session.cosLocation), false)
+    assert.doesNotMatch(await session.addImage(image, 'image/jpeg'), /^r2\//)
+  })
+
+  it('backs up first, preserves all originals on a failed read and reuses the same targets on retry', async () => {
+    const { api, session, state, objects } = await setup()
+    const refs = await Promise.all([session.addImage(image, 'image/png'), session.addImage(image, 'image/jpeg')])
+    const memo = session.add('![](' + refs[0] + ')', [refs[1]!])
+    await session.save()
+    await session.configureCos(config)
+    assert.equal(session.repositoryImageCount(), 2)
+    const backup = writer()
+    const transfer = await session.prepareMediaMigration(backup)
+    assert.ok(backup.files.has('vault.json'))
+    for (const ref of refs) assert.ok(backup.files.has('media/' + ref))
+    assert.equal(objects.size, 1)
+    state.corrupt = true
+    assert.deepEqual(await transfer(true, noop), { migrated: 0, failed: 2, removed: 0 })
+    assert.deepEqual(session.getSnapshot().memos[0], memo)
+    await assert.rejects(transfer(true, noop), /重新备份/)
+    const keys = [...objects.keys()]
+    state.corrupt = false
+    assert.deepEqual(await (await session.prepareMediaMigration(writer()))(false, noop), { migrated: 2, failed: 0, removed: 0 })
+    assert.equal(session.repositoryImageCount(), 0)
+    assert.deepEqual([...objects.keys()], keys)
+    assert.ok(refs.every(ref => api.files.has('media/' + ref)))
+    const migrated = session.getSnapshot().memos[0]!
+    assert.match(migrated.content, /r2\/.*\/m-[a-f0-9]{64}\.jpg/)
+    assert.deepEqual((await session.readImage(migrated.images![0]!)).bytes, image)
+    const stats = await session.mediaStats()
+    assert.ok(stats.externalBytes > 0)
+    assert.equal(stats.externalBytes, stats.storedBytes)
+  })
+
+  it('rejects changes after backup and only removes repository bytes after a confirmed sync', async () => {
+    const { api, session } = await setup()
+    const ref = await session.addImage(image, 'image/png')
+    session.add('![](' + ref + ')')
+    await session.save()
+    await session.configureCos(config)
+    const transfer = await session.prepareMediaMigration(writer())
+    session.add('later')
+    await session.save()
+    await assert.rejects(transfer(true, noop), /重新备份/)
+    assert.ok(api.files.has('media/' + ref))
+    assert.deepEqual(await (await session.prepareMediaMigration(writer()))(true, noop), { migrated: 1, failed: 0, removed: 1 })
+    assert.equal(api.files.has('media/' + ref), false)
+    assert.equal(api.writes.at(-1), 'DELETE media/' + ref)
+  })
+
+  it('detects a new repository image revision even when the memo text has not changed', async () => {
+    const { api, session, objects } = await setup()
+    const ref = await session.addImage(image, 'image/png')
+    session.add('![](' + ref + ')')
+    await session.save()
+    await session.configureCos(config)
+    const transfer = await session.prepareMediaMigration(writer())
+    const path = 'media/' + ref
+    const replacement = await session.addImage(image, 'image/jpeg')
+    const payload = [...objects].find(([name]) => name.endsWith(replacement.slice(3)))![1]
+    await api.fetch('https://api.github.com/repos/me/flomo-data/contents/' + path,
+      { method: 'PUT', body: JSON.stringify({ content: Buffer.from(payload).toString('base64') }) })
+    assert.deepEqual(await transfer(true, noop), { migrated: 0, removed: 0, failed: 1 })
+    assert.ok(api.files.has(path))
+    assert.equal(session.repositoryImageCount(), 1)
+  })
+
+  it('never deletes a repository image when saving the updated note fails', async () => {
+    const { api, session } = await setup()
+    const ref = await session.addImage(image, 'image/png')
+    session.add('![](' + ref + ')')
+    await session.save()
+    await session.configureCos(config)
+    const transfer = await session.prepareMediaMigration(writer())
+    api.failWrites = true
+    await assert.rejects(transfer(true, noop))
+    assert.ok(api.files.has('media/' + ref))
+    assert.ok(!api.writes.some(path => path.startsWith('DELETE')))
+  })
+})
+
 describe('editing through the session', () => {
   it('retains unrelated snapshot arrays and skips notifications for a no-op', async () => {
     const { session } = await unlockedSession()

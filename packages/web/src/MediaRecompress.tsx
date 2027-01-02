@@ -16,6 +16,7 @@ import { useState } from 'react'
 import type { GitHubVaultSession, ImageStats } from '@flomo/ui'
 
 export interface MediaRecompressProps {
+  cos?: boolean
   /** The live session; null before a repository is connected. */
   session: GitHubVaultSession | null
 }
@@ -26,8 +27,14 @@ export interface MediaRecompressProps {
  * @returns e.g. `1.2 MB`.
  */
 function formatBytes(bytes: number): string {
+  if (!bytes) return '0 KB'
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+function yearlyCost(bytes: number, price: number) {
+  const amount = bytes / 1024 ** 3 * price * 12
+  return amount > 0 && amount < 0.01 ? '不足 0.01' : '约 ' + amount.toFixed(2)
 }
 
 /** Friendly names for the formats the vault actually stores. */
@@ -45,7 +52,8 @@ function formatName(mime: string): string {
  * @param props - the session.
  * @returns the buttons, progress lines and results.
  */
-export function MediaRecompress({ session }: MediaRecompressProps): React.ReactElement {
+export function MediaRecompress({ session, cos }: MediaRecompressProps): React.ReactElement {
+  const [price, setPrice] = useState('0.099')
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [result, setResult] = useState<string | null>(null)
@@ -72,6 +80,7 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
           return
         }
         const { compressed, skipped, failed, savedBytes } = outcome
+        if (compressed) setStats(null)
         setResult(
           `重新压缩 ${compressed} 张，省下 ${formatBytes(savedBytes)}；` +
             `${skipped} 张已经够小，${failed} 张读取失败。`,
@@ -139,7 +148,7 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
         <button
           type="button"
           className="fl-button fl-button-primary"
-          disabled={running || session === null}
+          disabled={statsRunning || running || session === null}
           onClick={run}
         >
           {running ? '压缩中…' : '重新压缩旧图片'}
@@ -147,7 +156,7 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
         <button
           type="button"
           className="fl-button"
-          disabled={statsRunning || session === null}
+          disabled={statsRunning || running || session === null}
           onClick={measure}
         >
           {statsRunning ? '统计中…' : '统计当前图片'}
@@ -177,6 +186,16 @@ export function MediaRecompress({ session }: MediaRecompressProps): React.ReactE
             存储占用（加密后的 JSON，含 base64）合计{' '}
             <strong>{formatBytes(stats.storedBytes)}</strong>。
           </p>
+          <div className="fl-cos-fee">
+            <p>仓库 {formatBytes(stats.storedBytes - stats.externalBytes)} · {cos ? '腾讯云 COS' : '对象存储'} {formatBytes(stats.externalBytes)}</p>
+            <label>腾讯云 COS 标准存储参考单价 <input type="number" className="fl-input" step="0.001" min="0"
+              value={price} onChange={e => setPrice(e.target.value)} />元 / GB / 月</label>
+            {price && Number(price) >= 0 && Number.isFinite(Number(price)) && <p>
+              {cos && <span>当前 COS 图片 <strong>{yearlyCost(stats.externalBytes, Number(price))}</strong> 元 / 年。 </span>}
+              全部迁入 <strong>{yearlyCost(stats.storedBytes, Number(price))}</strong> 元 / 年。
+            </p>}
+            <small>按已读取的加密附件估算，未计入无引用文件、历史版本、请求和流量费。实际价格以所在地域账单为准。</small>
+          </div>
           {stats.byMime.length > 0 ? (
             <p>
               按格式：

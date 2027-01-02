@@ -2526,6 +2526,22 @@ a.fl-button {
 }
 
 .fl-card-lg .fl-memo-body { font-size: calc(var(--flomo-size) + 1px); }
+.fl-cos, .fl-media-move {
+  margin-top: 16px; padding: 14px 0; border: 0; border-top: 1px solid var(--flomo-border);
+  overflow-wrap: anywhere; background: transparent;
+}
+.fl-cos h3, .fl-media-move h3 { font-size: 15px; margin: 0 0 8px; color: var(--flomo-text); }
+.fl-cos .fl-field { margin: 10px 0 0; min-width: 0; }
+.fl-cos .fl-input { width: 100%; min-width: 0; }
+.fl-cos-fields { display: grid; gap: 0 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+.fl-cos-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.fl-cos code { color: var(--flomo-text); }
+.fl-cos-fee { border-left: 2px solid var(--flomo-green); padding-left: 12px; margin: 12px 0; }
+.fl-cos-fee input { max-width: 8em; padding: 4px 6px; margin-right: 6px; }
+@media (max-width: 720px) {
+  .fl-cos .fl-input, .fl-cos-fee input { font-size: 16px; }
+  .fl-cos-actions .fl-button { min-height: 40px; }
+}
 
 .fl-review-note { margin-bottom: 18px; font-size: 13px; color: var(--flomo-text-soft); }
 

@@ -30,6 +30,7 @@ export { createFormatTools } from './format-tools.ts'
 export type { FormatTools, ListKind } from './format-tools.ts'
 
 export { GitHubVaultSession, DEFAULT_AUTOSAVE_MS } from './github-session.ts'
+export { Pack as ArchiveDownload } from './ArchiveTools.tsx'
 export type { GitHubSessionOptions } from './github-session.ts'
 
 export {

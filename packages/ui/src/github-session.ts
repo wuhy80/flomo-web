@@ -2,7 +2,8 @@
  * The browser-side session: it owns a {@link FlomoVault} and talks to GitHub
  * directly with a fine-grained PAT held in local storage.
  *
- * Two secrets live in the browser, at two different strengths. The PAT is the
+ * Optional COS credentials are encrypted locally under the vault key.
+ * The GitHub token and derived vault key have different roles. The PAT is the
  * weaker one: a stolen token yields *ciphertext only*, because the vault key is
  * derived from the password on demand. The stronger one is the derived key
  * itself, which the device-trust store may hold for a chosen period after a password
@@ -15,6 +16,9 @@
 
 import {
   HEADER_FILE,
+  cosConfig,
+  createCosMediaStore,
+  type CosConfig,
   readVaultFiles,
   readVaultListing,
   FlomoVault,
@@ -92,7 +96,7 @@ function isAuthFailure(error: unknown): boolean {
 }
 
 function isOffline(error: unknown): boolean {
-  return (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) ||
+  return (error instanceof TypeError && /fetch|network|load failed|COS 网络请求失败/i.test(error.message)) ||
     (error instanceof GitHubError && error.status === 0)
 }
 
@@ -130,6 +134,7 @@ export class GitHubVaultSession implements FlomoSession {
   private readonly listeners = new Set<() => void>()
   private readonly repository: string
   private readonly media: ExternalMediaStore | null
+  private mediaBusy = false
 
   private vault: FlomoVault | null = null
   private snapshot: SessionSnapshot = {
@@ -248,12 +253,14 @@ export class GitHubVaultSession implements FlomoSession {
    * @param vault - the vault that just opened.
    */
   private async adopt(vault: FlomoVault, generation = this.generation): Promise<void> {
-    vault.attachMediaStore(this.media)
     const [complete] = await Promise.all([this.pending?.restore(vault), this.attachments?.restore()])
     if (generation !== this.generation) return
     this.restoreWarning = complete === false ? '有待同步的本机副本无法解密，已保留原始密文。请核对保险库。' : ''
     await this.drafts.load(vault, vault.all())
     if (generation !== this.generation) return
+    const cos = this.savedCos()
+    if (cos) vault.attachMediaStore(createCosMediaStore(cos), cos.upload)
+    else vault.attachMediaStore(this.media)
     this.unverified = false
     vault.canWriteTodoSource = (day, memo) => {
       for (const slot of ['diary:' + day, 'memo:' + memo.id]) {
@@ -683,54 +690,206 @@ export class GitHubVaultSession implements FlomoSession {
     }
   }
 
-  /** {@inheritDoc FlomoSession.migrateMedia} */
-  async migrateMedia(
-    onProgress?: (done: number, total: number) => void,
-  ): Promise<{ migrated: number; failed: number }> {
+  private savedCos() {
+    if (this.media) return null
+    return this.drafts.preference<(CosConfig & { upload: boolean }) | null>('cos-v1', null)
+  }
+
+  /** Never expose a CAM key to React props, the session snapshot or WebConfig. */
+  get cosLocation() {
+    const config = this.vault && this.savedCos()
+    if (!config) return null
+    const { bucket, region, prefix, upload } = config
+    return { bucket, region, prefix, upload }
+  }
+
+  async checkCos() {
+    const cos = this.vault && this.savedCos()
+    if (!cos) throw Error('请先配置腾讯云 COS。')
+    await createCosMediaStore(cos).check()
+  }
+
+  /** A paused bucket remains available for older attachments. */
+  async configureCos(input: CosConfig | 'pause' | 'resume' | null) {
     const vault = this.vault
-    if (vault === null) throw new Error('请先解锁保险库。')
-    if (this.unverified || this.attachments?.count) throw new Error('请在同步完成后迁移图片。')
-    if (this.media === null) throw new Error('还没有配置对象存储。')
+    if (!vault || this.media) throw Error('请先解锁并停用其他对象存储。')
+    if (this.mediaBusy || this.pendingSaves || this.snapshot.syncing) {
+      throw Error('请等同步和图片处理完成后再修改。')
+    }
+    const previous = this.savedCos()
+    const config = input && typeof input === 'object' ? cosConfig(input) : previous
+    const sameLocation = config && previous && config.bucket === previous.bucket &&
+      config.region === previous.region && config.prefix === previous.prefix
+    // Expired credentials must be replaceable even when the first photo in
+    // the queue cannot be uploaded. Never redirect that queue to another bucket.
+    const rotating = sameLocation && input && typeof input === 'object'
+    if (this.attachments?.count && !rotating) throw Error('还有图片待上传。可更新原桶密钥，切换存储位置请先完成同步。')
+    this.mediaBusy = true
+    try {
+      if (!input) {
+        if (!await this.drafts.savePrivatePreference('cos-v1', null)) {
+          throw Error('本机配置已变化或无法移除，请刷新后重试。')
+        }
+        if (vault !== this.vault) return
+        vault.attachMediaStore(null)
+      } else {
+        if (!config) throw Error('请先配置腾讯云 COS。')
+        const store = createCosMediaStore(config)
+        const upload = input !== 'pause'
+        if (upload) {
+          await store.check()
+          if (vault !== this.vault) throw Error('保险库已关闭。')
+          // External references have no bucket name. Avoid silently stranding
+          // the old ones on a new device or when editing the endpoint.
+          if (!sameLocation) {
+            for (const ref of vault.imageRefs().filter(isExternalMediaRef)) {
+              if (vault !== this.vault) throw Error('保险库已关闭。')
+              try { await vault.openImagePayload(await store.get(ref)) }
+              catch { throw Error('未能从这里读回已有对象存储图片。请核对原桶和目录，换桶前请先复制旧对象。') }
+              if (!previous) break // On another device, test a sample without downloading the whole library.
+            }
+          }
+        }
+        if (vault !== this.vault || (!rotating && this.attachments?.count)) throw Error('保险库或待上传图片已变化，请重试。')
+        if (!await this.drafts.savePrivatePreference('cos-v1', { ...config, upload })) {
+          throw Error('本机无法保存加密配置，请检查浏览器存储权限和剩余空间。')
+        }
+        if (vault !== this.vault) return
+        vault.attachMediaStore(store, upload)
+      }
+      this.update({ mediaRevision: (this.snapshot.mediaRevision ?? 0) + 1 })
+      if (rotating && this.attachments?.count) void this.checkSync(true)
+    } finally { this.mediaBusy = false }
+  }
+
+  repositoryImageCount() {
+    return this.vault?.imageRefs().filter(ref => !isExternalMediaRef(ref)).length ?? 0
+  }
+
+  private migrationReady() {
+    const vault = this.vault
+    if (!vault || this.unverified || this.attachments?.count || this.snapshot.syncing || this.pendingSaves ||
+        vault.hasPendingWrites || vault.conflictCopies) throw Error('请先完成同步并处理冲突，再迁移图片。')
+    return vault
+  }
+
+  /** The backup step hands the confirmation UI a one-use operation bound to
+   * that exact vault, its attachment routing and the backed-up note revisions. */
+  async prepareMediaMigration(writer: ArchiveWriter) {
+    const vault = this.migrationReady()
+    if (this.mediaBusy) throw Error('正在处理图片，请稍后再试。')
+    const versions = new Map<string, string>()
+    const { memos, trashed, mediaRevision } = this.snapshot
+    const ensureCurrent = () => {
+      if (vault !== this.migrationReady() || memos !== this.snapshot.memos || trashed !== this.snapshot.trashed ||
+          mediaRevision !== this.snapshot.mediaRevision) throw Error('笔记或图片设置已变化，请重新备份。')
+    }
+    this.mediaBusy = true
+    try { await this.writeBackup(writer, versions) }
+    finally { this.mediaBusy = false }
+    writer.signal.throwIfAborted()
+    ensureCurrent()
+    let used = false
+    return async (remove: boolean, report: (done: number, total: number) => void) => {
+      if (used) throw Error('请重新备份后再迁移。')
+      ensureCurrent()
+      used = true
+      return this.runMigration(remove, report, versions)
+    }
+  }
+
+  /** {@inheritDoc FlomoSession.migrateMedia} */
+  migrateMedia(onProgress?: (done: number, total: number) => void) {
+    return this.runMigration(false, onProgress)
+  }
+
+  private async runMigration(remove: boolean, onProgress?: (done: number, total: number) => void,
+    versions?: ReadonlyMap<string, string>) {
+    if (this.mediaBusy) throw Error('正在处理图片，请稍后再试。')
+    this.mediaBusy = true
+    try { return await this.copyMedia(remove, onProgress, versions) }
+    finally { this.mediaBusy = false }
+  }
+
+  private async copyMedia(remove: boolean, onProgress?: (done: number, total: number) => void,
+    versions?: ReadonlyMap<string, string>) {
+    const vault = this.migrationReady()
+    const cos = this.savedCos()
+    const media = cos?.upload ? createCosMediaStore(cos) : this.media
+    if (!media) throw Error('请先启用对象存储。')
+    const { memos, trashed } = this.snapshot
+    const ensureCurrent = () => {
+      if (vault !== this.migrationReady() || memos !== this.snapshot.memos || trashed !== this.snapshot.trashed) {
+        throw Error('笔记已变化，原文件已保留，请重新备份。')
+      }
+    }
 
     const refs = vault.imageRefs().filter((ref) => !isExternalMediaRef(ref))
+    if (cos && refs.length) await this.checkCos()
     const replacements = new Map<string, string>()
     const moved: Array<{ ref: string; sha: string }> = []
     let failed = 0
 
     for (const ref of refs) {
+      ensureCurrent()
       try {
         const { bytes, sha } = await vault.readSealedMedia(ref)
-        const slash = ref.lastIndexOf('/')
-        const day = ref.slice(0, slash)
-        const name = ref.slice(slash + 1)
-        replacements.set(ref, await this.media.put(day, name, bytes))
+        // An in-place recompression on another device need not change the note.
+        if (versions && versions.get(ref) !== sha) throw Error('仓库图片在备份后已变化。')
+        await vault.openImagePayload(bytes)
+        // Stable on retry, distinct from existing pictures with the same basename.
+        const hash = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+        const name = 'm-' + Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('') + '.jpg'
+        ensureCurrent()
+        const target = await media.put(ref.split('/')[0]!, name, bytes)
+        ensureCurrent()
+        const copied = await media.get(target)
+        if (bytes.length !== copied.length || !bytes.every((v, i) => v === copied[i])) throw Error('图片读回校验失败。')
+        replacements.set(ref, target)
         moved.push({ ref, sha })
       } catch {
-        // One unreadable picture must not abort the other three hundred.
+        ensureCurrent()
         failed += 1
       }
       onProgress?.(replacements.size + failed, refs.length)
     }
 
+    if (failed) return { migrated: 0, failed, removed: 0 }
+    let removed = 0
     if (replacements.size > 0) {
-      if (vault !== this.vault || this.unverified) throw new Error('同步状态已变化，请重新迁移图片。')
+      ensureCurrent()
       this.mutate(current => current.rewriteMediaRefs(replacements))
       await this.save()
-      if (vault !== this.vault || vault.hasPendingWrites || vault.conflictCopies) {
+      if (vault !== this.vault || this.unverified || vault.hasPendingWrites || vault.conflictCopies || this.snapshot.error) {
         throw new Error('笔记尚未完全同步，请核对图片。原文件已保留。')
       }
       // Only after the refs are persisted: deleting first would leave the body
       // pointing at a file that no longer exists if the flush failed.
-      for (const item of moved) await vault.dropRepositoryMedia(item.ref, item.sha)
+      if (remove) {
+        const remaining = new Set(vault.imageRefs())
+        const after = this.snapshot
+        for (const item of moved) {
+          if (vault !== this.vault || this.unverified || this.snapshot.memos !== after.memos ||
+              this.snapshot.trashed !== after.trashed || this.snapshot.syncing || vault.hasPendingWrites) break
+          if (!remaining.has(item.ref) && await vault.dropRepositoryMedia(item.ref, item.sha)) removed++
+        }
+      }
     }
 
-    return { migrated: replacements.size, failed }
+    return { migrated: replacements.size, failed, removed }
   }
 
   /** {@inheritDoc FlomoSession.recompressMedia} */
   async recompressMedia(
     onProgress?: (done: number, total: number) => void,
   ): Promise<{ compressed: number; skipped: number; failed: number; savedBytes: number }> {
+    if (this.mediaBusy) throw Error('正在处理图片，请稍后再试。')
+    this.mediaBusy = true
+    try { return await this.compressImages(onProgress) }
+    finally { this.mediaBusy = false }
+  }
+
+  private async compressImages(onProgress?: (done: number, total: number) => void) {
     const vault = this.vault
     if (vault === null) throw new Error('请先解锁保险库。')
 
@@ -743,6 +902,7 @@ export class GitHubVaultSession implements FlomoSession {
 
     for (const ref of refs) {
       try {
+        if (vault !== this.vault) break
         const { bytes, mime } = await vault.readImage(ref)
         const name = ref.slice(ref.lastIndexOf('/') + 1)
         const prepared = await prepareImage(
@@ -755,6 +915,7 @@ export class GitHubVaultSession implements FlomoSession {
           // Rewriting costs a new commit (and leaves the old blob in history for
           // repository files), so a rounding-error saving is not worth it.
           if (saved >= 16 * 1024 && saved >= bytes.length * 0.15) {
+            if (vault !== this.vault) break
             await vault.replaceImage(ref, prepared.bytes, prepared.mime)
             this.images.delete(ref)
             await this.cache?.putImage(ref, null)
@@ -782,6 +943,7 @@ export class GitHubVaultSession implements FlomoSession {
     let failed = 0
     let originalBytes = 0
     let storedBytes = 0
+    let externalBytes = 0
     const byMime = new Map<string, { count: number; bytes: number }>()
     // Two alternatives worth quoting; the second keeps today's quality and only
     // shrinks the pixels, so text-heavy screenshots lose the least detail.
@@ -794,8 +956,9 @@ export class GitHubVaultSession implements FlomoSession {
     for (const ref of refs) {
       try {
         const stored = await vault.readStoredPayload(ref)
-        storedBytes += stored.bytes.length
         const { bytes, mime } = await vault.openImagePayload(stored.bytes)
+        storedBytes += stored.bytes.length
+        if (isExternalMediaRef(ref)) externalBytes += stored.bytes.length
         originalBytes += bytes.length
         const bucket = byMime.get(mime) ?? { count: 0, bytes: 0 }
         bucket.count += 1
@@ -820,6 +983,7 @@ export class GitHubVaultSession implements FlomoSession {
       failed,
       originalBytes,
       storedBytes,
+      externalBytes,
       byMime: [...byMime.entries()]
         .map(([mime, value]) => ({ mime, ...value }))
         .sort((a, b) => b.bytes - a.bytes),
@@ -904,11 +1068,21 @@ export class GitHubVaultSession implements FlomoSession {
     if (this.vault !== vault || this.unverified) throw Error('同步状态已变化。')
   }
 
-  async backup(writer: ArchiveWriter) {
+  backup(writer: ArchiveWriter) {
+    return this.writeBackup(writer)
+  }
+
+  private async writeBackup(writer: ArchiveWriter, versions?: Map<string, string>) {
     const vault = this.vault
     if (!vault) throw new Error('保险库尚未解锁。')
     const stars = this.drafts.preference<Bookmark[]>('node-stars', [])
     await vault.backup(writer, async ref => {
+      if (vault !== this.vault) throw Error('保险库已关闭。')
+      if (versions && !isExternalMediaRef(ref)) {
+        const { bytes, sha } = await vault.readSealedMedia(ref)
+        versions.set(ref, sha)
+        return bytes
+      }
       const waiting = await this.attachments?.read(vault, ref)
       if (waiting) return waiting
       // Online backups fetch the current remote bytes, even if an older

@@ -520,6 +520,32 @@ export class EditorDrafts {
     return this.put(slot, { value: JSON.stringify(value), base: '' })
   }
 
+  /** Make a sensitive preference visible only after its encrypted copy
+   * actually reached local storage. A lock cancels an outstanding write. */
+  async savePrivatePreference(name: string, value: unknown): Promise<boolean> {
+    const slot = 'pref:' + name
+    const area = this.area
+    if (!area || !this.vault) return false
+    const key = this.prefix + slot
+    const previous = this.stored.get(slot) ?? null
+    if (value === null) {
+      if (area.getItem(key) !== previous) return false
+      area.removeItem(key)
+      if (area.getItem(key) !== null) return false
+      this.writes.delete(slot)
+      this.stored.delete(slot)
+      this.setEntry(slot)
+      return true
+    }
+    const draft = { value: JSON.stringify(value), base: '' }
+    const revision = this.nextWrite(slot)
+    const generation = this.generation
+    const current = () => generation === this.generation && this.writes.get(slot) === revision
+    if (!await this.write(slot, draft, revision, () => current() && area.getItem(key) === previous) || !current()) return false
+    this.setEntry(slot, draft)
+    return true
+  }
+
   /** Write a draft to storage now. Supersedes any paused backup of the slot. */
   async put(slot: string, draft: EditorDraft, canWrite?: () => boolean): Promise<boolean> {
     this.cancel(slot)

@@ -66,6 +66,7 @@ export interface SessionSnapshot {
   pendingSync?: boolean
   pendingMemoIds?: readonly string[]
   pendingImages?: number
+  mediaRevision?: number
   localSaving?: boolean
   localIssue?: string
   conflictCopies?: number
@@ -136,6 +137,8 @@ export interface ImageStats {
   originalBytes: number
   /** Sum of payload bytes as stored (JSON envelope + base64). */
   storedBytes: number
+  /** Sealed bytes of the referenced images stored outside GitHub. */
+  externalBytes: number
   /** Breakdown by current MIME type, largest first. */
   byMime: ImageStatsBucket[]
   /**
@@ -185,9 +188,8 @@ export interface FlomoSession {
   /**
    * Move every image still in the repository into object storage.
    *
-   * Uploads the sealed ciphertext as-is, rewrites the refs that point at it, and
-   * only then removes the repository copies — in that order, so an interrupted
-   * run leaves the notebook readable rather than half-migrated.
+   * Verifies remote ciphertext before updating refs. The web UI offers
+   * optional repository cleanup only after making an encrypted backup.
    *
    * Absent on backends that have no bucket to move pictures to.
    * @param onProgress - called after each image with the running count.

@@ -197,6 +197,7 @@ export {
   isExternalMediaRef,
 } from './r2.ts'
 export type { ExternalMediaStore, R2Config } from './r2.ts'
+export { cosConfig, createCosMediaStore, type CosConfig, type CosMediaStore } from './cos.ts'
 
 export type {
   CreatedVault,

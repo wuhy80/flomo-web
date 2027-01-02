@@ -211,6 +211,17 @@ describe('migrating repository media', () => {
     assert.equal(refs.length, 2)
   })
 
+  it('leaves code, literal paths, external URLs and existing bucket refs intact', async () => {
+    const { vault, inline, legacy } = await seeded()
+    const literal = [inline, '`![](' + inline + ')`', '![url](https://example.org/' + inline + ')',
+      '![bucket](r2/' + inline + ')', '```md', '![](2026-12-03/other.jpg)', '```'].join('\n')
+    const memo = vault.add(literal + '\n![alt](' + inline + '){width=320}')
+    assert.deepEqual(new Set(vault.imageRefs()), new Set([inline, legacy, 'r2/' + inline]))
+    const target = 'r2/2026-12-01/new.jpg'
+    vault.rewriteMediaRefs(new Map([[inline, target]]))
+    assert.equal(vault.all().find(m => m.id === memo.id)?.content, literal + '\n![alt](' + target + '){width=320}')
+  })
+
   it('reads the sealed bytes without decrypting them', async () => {
     const { vault, inline } = await seeded()
     const { bytes, sha } = await vault.readSealedMedia(inline)

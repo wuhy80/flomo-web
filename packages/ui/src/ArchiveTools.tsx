@@ -5,9 +5,10 @@ import { downloadBlob } from './download.ts'
 import { diaryDayOf } from './views.ts'
 import type { FlomoSession } from './session.ts'
 
-function Pack({ label, disabled, filename, build }: {
+export function Pack({ label, disabled, filename, build, onDownloaded }: {
   label: string; disabled?: boolean; filename: string
   build: (writer: ArchiveWriter) => Promise<void>
+  onDownloaded?: () => void
 }) {
   const job = useRef<AbortController>()
   const [status, setStatus] = useState('')
@@ -25,7 +26,8 @@ function Pack({ label, disabled, filename, build }: {
         if (total) setStatus('正在打包图片 ' + n + ' / ' + total)
       }, controller.signal)
       controller.signal.throwIfAborted()
-      downloadBlob(filename, blob)
+      if (!downloadBlob(filename, blob)) throw Error('请允许浏览器下载后重试。')
+      onDownloaded?.()
       setStatus('已生成 ' + filename + '，请查看浏览器下载。')
     } catch (e) {
       setStatus(controller.signal.aborted ? '已取消打包。' :

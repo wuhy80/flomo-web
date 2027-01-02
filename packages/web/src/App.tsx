@@ -22,9 +22,7 @@ import {
   takeCallback,
 } from './oauth.ts'
 import { SetupForm } from './SetupForm.tsx'
-import { StorageForm } from './StorageForm.tsx'
-import { MediaMigration } from './MediaMigration.tsx'
-import { MediaRecompress } from './MediaRecompress.tsx'
+import { ImageStorage } from './CosStorage.tsx'
 
 /**
  * Renew an OAuth token this far before it lapses, so a save does not race the
@@ -316,22 +314,7 @@ export function App(): React.ReactElement {
           saveConfig(next)
           setConfig(next)
         }
-        return (
-          <div className="fl-card-lg">
-            <div className="fl-recovery-title" style={{ color: 'var(--flomo-text)' }}>
-              图片处理
-            </div>
-            <p className="fl-review-note" style={{ marginTop: 8 }}>
-              图片仍会先在本地加密再上传。这里选择新图放到哪里（对象存储或仓库）、
-              把仓库里的旧图迁到桶里，以及把旧格式重新压成 WebP、查看当前占用。
-            </p>
-            <StorageForm initial={config.storage} onSave={saveStorage} />
-            {config.storage === undefined ? null : (
-              <MediaMigration session={session} enabled />
-            )}
-            <MediaRecompress session={session} />
-          </div>
-        )
+        return <ImageStorage initial={config.storage} onSave={saveStorage} session={session} />
       }}
     />
   )

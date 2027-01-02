@@ -350,6 +350,7 @@ export class FlomoVault {
    * what every vault opened before this setting existed must keep doing.
    */
   private externalMedia: ExternalMediaStore | null = null
+  private uploadToBucket = false
 
   private constructor(store: TextStore, header: VaultHeader, key: CryptoKey, rawKey: Uint8Array) {
     this.store = store
@@ -366,8 +367,9 @@ export class FlomoVault {
    * either way, which is what makes switching storage safe mid-notebook.
    * @param store - the media sink, or null to go back to the repository.
    */
-  attachMediaStore(store: ExternalMediaStore | null): void {
+  attachMediaStore(store: ExternalMediaStore | null, upload = true): void {
     this.externalMedia = store
+    this.uploadToBucket = !!store && upload
   }
 
   /**
@@ -909,7 +911,7 @@ export class FlomoVault {
     const payload = new TextEncoder().encode(
       JSON.stringify({ v: 1, mime, iv: sealed.iv, ct: sealed.ct }),
     )
-    const ref = (this.externalMedia ? EXTERNAL_MEDIA_PREFIX : '') + dayKey + '/' + name
+    const ref = (this.uploadToBucket ? EXTERNAL_MEDIA_PREFIX : '') + dayKey + '/' + name
     return { ref, payload }
   }
 
@@ -1067,11 +1069,10 @@ export class FlomoVault {
   imageRefs(): string[] {
     const seen = new Set<string>()
     for (const memo of this.memos.values()) {
-      for (const ref of memo.images ?? []) seen.add(ref)
-      for (const match of memo.content.matchAll(/!\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
-        const ref = match[1]
-        if (ref !== undefined) seen.add(ref)
-      }
+      mapMemoImages(memo, ref => {
+        if (storedImage(ref)) seen.add(ref)
+        return ref
+      })
     }
     return [...seen]
   }
@@ -1134,11 +1135,7 @@ export class FlomoVault {
     if (replacements.size === 0) return 0
     let changed = 0
     for (const [id, memo] of this.memos) {
-      let content = memo.content
-      for (const [from, to] of replacements) {
-        if (content.includes(from)) content = content.split(from).join(to)
-      }
-      const images = memo.images?.map((ref) => replacements.get(ref) ?? ref)
+      const { content, images } = mapMemoImages(memo, ref => replacements.get(ref) ?? ref)
       const imagesChanged =
         images !== undefined &&
         memo.images !== undefined &&
