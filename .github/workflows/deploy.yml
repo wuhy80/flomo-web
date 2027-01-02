@@ -1,91 +1,35 @@
-# Build the web app and publish it to GitHub Pages.
-#
-# Only the shell is published. It contains no notes: the vault lives encrypted
-# in a separate private repository, and the key is derived from a password in
-# the browser. So this workflow's output is safe to serve publicly.
-#
-# Note that this deploys the *web app*. The DeepSeek Harness plugin is not
-# published anywhere — it is built locally and linked into a DSH profile. Its
-# checks live in ci.yml, which runs on every change rather than only on the paths
-# that affect the published site.
-
+# Only the public web shell is published. Keep Pages write permissions out
+# of the build, test and pull-request jobs.
 name: Deploy web app to GitHub Pages
 
 on:
   push:
     branches: [main]
-    paths:
-      - 'packages/web/**'
-      - 'packages/ui/**'
-      - 'packages/core/**'
-      # The build reads these too: tsconfig for emit-affecting compiler
-      # options, package.json for the build script and the pnpm pin,
-      # pnpm-workspace.yaml for dependency overrides. Without them a change
-      # here lands on main with CI green and the published site silently stale.
-      - 'tsconfig.json'
-      - 'package.json'
-      - 'pnpm-workspace.yaml'
-      - 'pnpm-lock.yaml'
-      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # Group web changes since the curated archive into daily release notes.
-          fetch-depth: 0
-
-      # No `version` input: pnpm/action-setup reads packageManager from
-      # package.json, the one place that can not drift against the lockfile.
-      # Pinning "11" here as well failed the step with "Multiple versions of
-      # pnpm specified".
-      - uses: pnpm/action-setup@v4
-
-      # Node 24, matching development and ci.yml: the test runner executes `.ts`
-      # files via type stripping, which Node 22 only enabled by default from
-      # 22.18.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-
-      - run: pnpm typecheck
-      - run: pnpm test
-
-      - run: pnpm build
-
-      # A build can succeed and still produce a dist/ a browser cannot use: an
-      # asset URL that resolves to nothing, a service worker that was never
-      # copied, an absolute path that breaks under a project subpath. This serves
-      # the output the way Pages does and checks what comes back, so a broken
-      # deploy fails here instead of in someone's browser.
-      - run: pnpm smoke
-
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: packages/web/dist
+  check:
+    uses: ./.github/workflows/ci.yml
+    with:
+      pages: true
 
   deploy:
-    needs: build
+    needs: check
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

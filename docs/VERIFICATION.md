@@ -10,18 +10,19 @@ pnpm --filter @flomo/web interact        # 需要先起 dev server，见下
 
 ---
 
-## 一、每次提交都会跑的
+## 一、拉取请求和主干的检查
 
 | 检查 | 规模 | 结果 |
 |---|---|---|
 | `pnpm typecheck` | `src/` + `test/` + `vite.config.ts` | 干净 |
-| `pnpm test` | **238 个测试 / 46 个套件** | 全通过 |
-| `pnpm build` | 59 个模块 → `packages/web/dist` | 成功 |
+| `pnpm test` | **984 个测试 / 193 个套件** | 全通过 |
+| `pnpm build` | 459 个模块 → `packages/web/dist` | 成功 |
 | `pnpm build:plugin` | `lib/index.js` + `lib/client.js` | 成功 |
-| `pnpm smoke` | **28 项部署检查** | 全通过 |
-| 行覆盖率 | 全部文件 | **97.80%**，且**没有文件低于 90%** |
+| `pnpm smoke` | **44 项部署检查** | 全通过 |
 
-CI 里 `.github/workflows/ci.yml` 跑前四项，`deploy.yml` 另外发布站点。
+早期版本的行覆盖率为 97.80%，当时所有文件均达到 90%。本轮没有重新测量覆盖率。
+
+拉取请求运行 `.github/workflows/ci.yml`。主干的 `deploy.yml` 复用同一组类型检查、测试、构建和部署冒烟测试。插件由产物测试构建。网页有变化或手动发布时，部署任务使用已经验证的产物，只向部署任务授予 Pages 写权限。
 
 ### `pnpm smoke` 检查什么
 
@@ -132,7 +133,7 @@ Invoke-WebRequest -Uri "http://127.0.0.1:19387/flomo-sim/api/state" -UseBasicPar
 
 ## 六、文档本身也审过
 
-代码有 238 个测试盯着，散文没有。所以有一轮专门逐条核对 README 的断言与代码事实，
+代码有自动化测试，文档还要单独核对。所以有一轮专门逐条核对 README 的断言与代码事实，
 **连续五轮查出五处**，每一处都是"读代码看不出来"的（因为它们不是代码）：
 
 | 问题 | 性质 |

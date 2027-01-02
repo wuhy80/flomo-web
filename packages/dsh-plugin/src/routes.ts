@@ -2,10 +2,9 @@
  * The panel's HTTP surface on the DSH web server.
  *
  * Two routes only: `GET /state` to read, `POST /action` to mutate. Both sit
- * behind one guard, which is the same fence the shipped panels use — the
- * request must arrive on the loopback socket *and* carry a browser
- * same-origin signal. A bare local `curl` therefore cannot drive the vault,
- * and neither can a cross-site page.
+ * behind a loopback check and reject foreign browser origins. Local clients
+ * without an Origin header are allowed. An unlocked vault is accessible to
+ * processes on the same machine, including its plaintext through GET /state.
  *
  * @module dsh-flomo/routes
  */

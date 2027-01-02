@@ -43,7 +43,7 @@ packages/
 ```bash
 pnpm install
 pnpm dev                 # 网页版开发服务器 → http://localhost:5273
-pnpm test                # 156 个测试（glob 收集，新增测试文件不用改脚本）
+pnpm test                # 按 glob 收集测试，新增测试文件不用改脚本
 pnpm typecheck           # 覆盖 src/、test/ 和 vite.config.ts
 pnpm build               # 网页版产物
 pnpm build:plugin        # 插件两半
@@ -55,8 +55,10 @@ pnpm smoke               # 部署冒烟测试（需先 build）
 > 另外 `pnpm test` 用 glob 而不是文件清单 —— 清单会漏，而漏掉的测试**不会报错，
 > 只是不跑**。
 >
-> 产物测试会**自己构建 `lib/`**（`lib/` 是 gitignore 的）。所以干净检出能直接跑，
-> 而且测试不可能对着过期产物通过。
+> 产物测试在干净检出时自动构建插件。再次运行前会核对源码、构建配置、依赖锁文件和两个产物的内容哈希。
+> 如有变化或文件缺失，会重新构建。哈希记录保存在已忽略的 `packages/dsh-plugin/lib/` 中。
+>
+> 浏览器会话测试用独立的测试替身缩短密钥派生和网络等待，生产代码仍使用原来的参数。
 
 ### 图标
 
@@ -120,13 +122,17 @@ mock 的 `PUT` 不再丢弃请求体，而是记到 `window.__flomoWrites` —�
 ```bash
 pnpm build
 pnpm bench:editor
+pnpm bench:editor --split
 pnpm bench:editor --mobile --cpu 4
+pnpm bench:rows
 ```
 
 可在命令后追加一份旧版 Web 构建目录，如 `pnpm bench:editor out/baseline`。比较前后版本时保持浏览器、
 窗口和 CPU 降速参数相同，交替运行至少三轮，取各轮结果的中位数。窄屏和 CPU 降速仅用于模拟设备负载。
 
-每轮依次打开 1 万、5 万和 10 万字符的 Markdown 笔记，在正文中部逐字输入。预热 5 次后统计 40 次，
+`bench:rows` 用 500 行大纲和 500 条待办各采样 30 次，输出悬停高亮及输入的同步处理耗时。
+
+`bench:editor` 默认测原位预览，`--split` 切换到分栏预览，并核对跨段待办、脚注和标题跳转。每轮依次打开 1 万、5 万和 10 万字符的 Markdown 笔记，在正文中部逐字输入。预热 5 次后统计 40 次，
 核对全文，再连续 90 帧每帧滚动 80 像素。每篇输出一行 JSON。
 
 - `syncP50ms` 和 `syncP95ms` 记录从 `beforeinput` 到 `input` 冒泡经过 React 的同步处理时间。

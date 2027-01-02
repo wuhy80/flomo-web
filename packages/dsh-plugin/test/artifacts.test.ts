@@ -11,20 +11,19 @@
  * check available without a browser: it exercises the same component tree the
  * DeepSeek Harness mounts into its center column.
  *
- * `lib/` is gitignored, so this suite builds it first. Two reasons, and the
- * second is the important one: a clean clone has no `lib/` at all, and a stale
- * one would let these tests pass against output that no longer matches the
- * source — which is exactly how a corrupted bundle once went unnoticed here.
+ * A clean clone builds both bundles. Local repeats may reuse them only if
+ * the build inputs and both outputs still match the last test build.
  */
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import { after, before, describe, it } from 'node:test'
@@ -49,9 +48,42 @@ after(async () => {
   for (const dir of temporaryDirs) await rm(dir, { recursive: true, force: true })
 })
 
+const stamp = join(pluginRoot, 'lib', '.artifact-test.sha256')
+const root = dirname(dirname(pluginRoot))
+
+async function digest(files: string[]) {
+  const hash = createHash('sha256')
+  const buffers = await Promise.all(files.sort().map(file => readFile(file)))
+  buffers.forEach((data, i) => {
+    hash.update(JSON.stringify([relative(root, files[i]!), data.length]))
+    hash.update(data)
+  })
+  return hash.digest('hex')
+}
+
+async function buildInputs() {
+  const files = ['tsconfig.json', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+    'packages/dsh-plugin/build.mjs', 'packages/ui/minify-styles.mjs'].map(path => join(root, path))
+  for (const name of ['core', 'ui', 'dsh-plugin']) {
+    const pkg = join(root, 'packages', name)
+    files.push(join(pkg, 'package.json'))
+    for (const file of await readdir(join(pkg, 'src'), { recursive: true, withFileTypes: true })) {
+      if (file.isFile()) files.push(join(file.parentPath, file.name))
+    }
+  }
+  return digest(files)
+}
+
+async function fingerprint(inputs: string) {
+  return [process.version, inputs, await digest([hostBundlePath, clientBundlePath])].join(' ')
+}
+
 // Built through the real build script rather than a copy of its configuration,
 // so this cannot drift from what actually ships.
 before(async () => {
+  const inputs = await buildInputs()
+  const prior = await readFile(stamp, 'utf8').catch(() => '')
+  if (prior && prior === await fingerprint(inputs).catch(() => '')) return
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [join(pluginRoot, 'build.mjs')], {
       cwd: pluginRoot,
@@ -64,6 +96,8 @@ before(async () => {
         : rejectPromise(new Error(`build.mjs exited with ${String(code)}`)),
     )
   })
+  // A file edited while the compiler was running must force another build.
+  if (inputs === await buildInputs()) await writeFile(stamp, await fingerprint(inputs))
 })
 
 /** Let queued microtasks and the lazy tool import settle. */
